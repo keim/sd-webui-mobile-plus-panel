@@ -2297,9 +2297,30 @@ export function App() {
   const [maskBlurChanging, setMaskBlurChanging] = useState(false);
 
   const [drawPainted, setDrawPainted] = useState(false);
-  const drawCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  // 画像加工 canvas stack (DOM, bottom to top): lower composite /
+  // current layer / input surface / upper composite. The current
+  // layer canvas IS the working canvas — strokes land on it
+  // directly, there is no offscreen layer or mirror copy. The
+  // lower / upper composites are installed only for now (single
+  // layer: nothing is composited into them yet); a future
+  // multi-layer step fills them from the stored layer images
+  // whenever the active layer changes. The eraser's pinch
+  // rollback keeps its own offscreen snapshot canvas.
+  const drawLowerRef = useRef<HTMLCanvasElement | null>(null);
+  const drawCurrentRef = useRef<HTMLCanvasElement | null>(null);
+  const drawUpperRef = useRef<HTMLCanvasElement | null>(null);
   const drawSnapshotRef = useRef<HTMLCanvasElement | null>(null);
-  const drawDisplayRef = useRef<HTMLCanvasElement | null>(null);
+  // The current layer's painted bounding box, tracked
+  // geometrically from committed pen strokes (points ± brush
+  // radius; the eraser never expands it, and it never shrinks —
+  // it is an upper bound used only to crop the stored image).
+  // Null while nothing has been committed.
+  const drawBBoxRef = useRef<{
+    minX: number;
+    minY: number;
+    maxX: number;
+    maxY: number;
+  } | null>(null);
   // Pen strokes (experimental, 2026-11-28): the path is
   // accumulated as a point list and rendered on the preview
   // canvas while stroking; the layer canvas is touched only on
@@ -3224,12 +3245,16 @@ export function App() {
     return url.split(",")[1] ?? null;
   }
 
-  // --- 画像加工の描画 layer (mirrors the Inpaint mask machinery) ---
-  // The drawing lives in an offscreen canvas at the Editor image's
-  // NATURAL pixel size; the process pane's visible canvas mirrors
-  // it over the image's drawn (object-contain) rectangle. A source
-  // replacement at the same pixel size keeps the drawing; a size
-  // change resets it to fully transparent.
+  // --- 画像加工の描画 layer ---
+  // The drawing lives on the current-layer canvas in the DOM
+  // (see the canvas stack at the refs above), sized to the Editor
+  // image's NATURAL pixels and laid exactly over the image's
+  // drawn (object-contain) rectangle. Entering the pane always
+  // resets the layer (the preview pane's entry button calls
+  // resetDrawLayer), and the canvas element itself is discarded
+  // on unmount, so the layer's lifetime is one pane visit; this
+  // effect only tracks the natural size and clears the layer
+  // state when the source identity changes.
   const drawSourceRef = useRef<string | null>(null);
   useEffect(() => {
     if (drawSourceRef.current === editorSourceIdentity) return;
@@ -3237,11 +3262,11 @@ export function App() {
     drawDrawingRef.current = false;
     drawLastPointRef.current = null;
     discardDrawPreview();
+    drawBBoxRef.current = null;
+    setDrawPainted(false);
     const sizingUrl = editorSource.imageUrl ?? editorSource.displayUrl;
     if (editorSource.kind === "none" || !sizingUrl) {
-      drawCanvasRef.current = null;
       setDrawNatural(null);
-      setDrawPainted(false);
       return;
     }
     let cancelled = false;
@@ -3251,17 +3276,7 @@ export function App() {
       const w = img.naturalWidth;
       const h = img.naturalHeight;
       if (w <= 0 || h <= 0) return;
-      const existing = drawCanvasRef.current;
-      if (existing && existing.width === w && existing.height === h) {
-        setDrawNatural({ w, h });
-        return;
-      }
-      const canvas = document.createElement("canvas");
-      canvas.width = w;
-      canvas.height = h;
-      drawCanvasRef.current = canvas;
       setDrawNatural({ w, h });
-      setDrawPainted(false);
     };
     img.src = sizingUrl;
     return () => {
@@ -3285,40 +3300,78 @@ export function App() {
     return () => observer.disconnect();
   }, [tab]);
 
-  // Mirror the offscreen drawing onto the visible canvas whenever
-  // the process pane (re)mounts or the layer is (re)created. The
-  // preview canvas is sized alongside (it starts empty).
-  useEffect(() => {
-    if (tab !== "process") return;
-    const src = drawCanvasRef.current;
-    if (!src) return;
-    for (const disp of [drawDisplayRef.current, drawPreviewRef.current]) {
-      if (!disp) continue;
-      if (disp.width !== src.width) disp.width = src.width;
-      if (disp.height !== src.height) disp.height = src.height;
+  // Expand the painted bounding box by a committed pen path
+  // (points ± brush radius). Called only on commit — a discarded
+  // preview stroke never expands it, and the eraser never does.
+  function expandDrawBBox(
+    points: { x: number; y: number }[],
+    brush: number,
+  ) {
+    const r = (Number(brush) || 0) / 2;
+    const cur = drawBBoxRef.current;
+    let minX = cur?.minX ?? Infinity;
+    let minY = cur?.minY ?? Infinity;
+    let maxX = cur?.maxX ?? -Infinity;
+    let maxY = cur?.maxY ?? -Infinity;
+    for (const p of points) {
+      if (p.x - r < minX) minX = p.x - r;
+      if (p.y - r < minY) minY = p.y - r;
+      if (p.x + r > maxX) maxX = p.x + r;
+      if (p.y + r > maxY) maxY = p.y + r;
     }
-    const disp = drawDisplayRef.current;
-    if (!disp) return;
-    const ctx = disp.getContext("2d");
-    if (!ctx) return;
-    ctx.clearRect(0, 0, disp.width, disp.height);
-    ctx.drawImage(src, 0, 0);
-  }, [tab, drawNatural, processBox]);
+    if (!Number.isFinite(minX)) return;
+    drawBBoxRef.current = { minX, minY, maxX, maxY };
+  }
 
-  function syncDrawDisplay() {
-    const disp = drawDisplayRef.current;
-    const src = drawCanvasRef.current;
-    if (!disp || !src) return;
-    const ctx = disp.getContext("2d");
-    if (!ctx) return;
-    ctx.clearRect(0, 0, disp.width, disp.height);
-    ctx.drawImage(src, 0, 0);
+  // The layer as a stored image: a copy of the current-layer
+  // canvas cropped to the painted bounding box (plus a 2px
+  // margin against antialiasing fringes, clamped to the canvas),
+  // together with the offset it belongs at. This is the form
+  // inactive layers will be kept in; with a single layer it is
+  // materialized on demand by the eyedropper and the save export,
+  // which draw it back at its offset through drawStoredImage.
+  // Null while nothing has been committed.
+  function materializeDrawLayerImage(): {
+    image: HTMLCanvasElement;
+    x: number;
+    y: number;
+    w: number;
+    h: number;
+  } | null {
+    const src = drawCurrentRef.current;
+    const bbox = drawBBoxRef.current;
+    if (!src || !bbox || src.width <= 0 || src.height <= 0) return null;
+    const x = Math.max(0, Math.floor(bbox.minX) - 2);
+    const y = Math.max(0, Math.floor(bbox.minY) - 2);
+    const x2 = Math.min(src.width, Math.ceil(bbox.maxX) + 2);
+    const y2 = Math.min(src.height, Math.ceil(bbox.maxY) + 2);
+    const w = x2 - x;
+    const h = y2 - y;
+    if (w <= 0 || h <= 0) return null;
+    const image = document.createElement("canvas");
+    image.width = w;
+    image.height = h;
+    const ctx = image.getContext("2d");
+    if (!ctx) return null;
+    ctx.drawImage(src, x, y, w, h, 0, 0, w, h);
+    return { image, x, y, w, h };
+  }
+
+  // Draw a stored layer image onto a full-size context at its
+  // recorded offset — the one compositing path every consumer
+  // (eyedropper, save export, future lower/upper composites)
+  // goes through.
+  function drawStoredImage(
+    ctx: CanvasRenderingContext2D,
+    stored: { image: HTMLCanvasElement; x: number; y: number },
+  ) {
+    ctx.drawImage(stored.image, stored.x, stored.y);
   }
 
   function drawPointFromEvent(
     e: { clientX: number; clientY: number },
   ): { x: number; y: number; scale: number } | null {
-    const disp = drawDisplayRef.current;
+    const disp = drawCurrentRef.current;
     if (!disp) return null;
     const rect = disp.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return null;
@@ -3333,7 +3386,7 @@ export function App() {
     from: { x: number; y: number },
     to: { x: number; y: number },
   ) {
-    const canvas = drawCanvasRef.current;
+    const canvas = drawCurrentRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
@@ -3355,9 +3408,10 @@ export function App() {
     ctx.globalCompositeOperation = "source-over";
     ctx.globalAlpha = 1;
     // A pen stroke always leaves paint behind; the eraser case is
-    // settled exactly on pointer-up (see onDrawPointerUp).
+    // settled exactly on pointer-up (see onDrawPointerUp). The
+    // current-layer canvas is in the DOM, so no mirror sync is
+    // needed — the stroke is already visible.
     if (drawTool !== "eraser") setDrawPainted(true);
-    syncDrawDisplay();
   }
 
   // Strokes a whole point list as ONE path (moveTo the first
@@ -3417,17 +3471,20 @@ export function App() {
   // Pointer-up for a pen stroke: the accumulated path is stroked
   // onto the layer canvas in ONE call — uniform alpha along the
   // stroke, no build-up at segment joints or self-crossings —
-  // then the preview is cleared and the mirror re-synced.
+  // then the preview is cleared and the painted bounding box
+  // grows by the committed path.
   function commitDrawStroke() {
-    const canvas = drawCanvasRef.current;
+    const canvas = drawCurrentRef.current;
     const style = drawStrokeStyleRef.current;
     const points = drawPointsRef.current;
     if (canvas && style && points.length > 0) {
       const ctx = canvas.getContext("2d");
-      if (ctx) strokeDrawPath(ctx, points, style);
+      if (ctx) {
+        strokeDrawPath(ctx, points, style);
+        expandDrawBBox(points, style.brush);
+      }
     }
     discardDrawPreview();
-    syncDrawDisplay();
     setDrawPainted(drawHasPaint());
   }
 
@@ -3444,7 +3501,7 @@ export function App() {
   // layer composited on top — at the pressed point, and adopt
   // it as the pen color.
   async function pickDrawColor(clientX: number, clientY: number) {
-    const disp = drawDisplayRef.current;
+    const disp = drawCurrentRef.current;
     const url = editorSource.imageUrl ?? editorSource.displayUrl;
     if (!disp || !url || disp.width <= 0 || disp.height <= 0) return;
     const point = drawPointFromEvent({ clientX, clientY });
@@ -3476,8 +3533,10 @@ export function App() {
     } catch {
       // ignore
     }
-    const layer = drawCanvasRef.current;
-    if (layer) ctx.drawImage(layer, 0, 0, canvas.width, canvas.height);
+    // The layer goes on as its stored (bbox-cropped) image at
+    // its offset — the same compositing the save export uses.
+    const stored = materializeDrawLayerImage();
+    if (stored) drawStoredImage(ctx, stored);
     const sx = Math.min(
       canvas.width - 1,
       Math.max(0, Math.round((point.x / disp.width) * canvas.width)),
@@ -3520,7 +3579,7 @@ export function App() {
     if (drawTool === "eraser") {
       // The eraser paints immediately (unchanged): snapshot the
       // layer so a pinch can roll this stroke back.
-      const src = drawCanvasRef.current;
+      const src = drawCurrentRef.current;
       if (src) {
         if (!drawSnapshotRef.current) {
           drawSnapshotRef.current = document.createElement("canvas");
@@ -3649,7 +3708,7 @@ export function App() {
       discardDrawPreview();
       return;
     }
-    const canvas = drawCanvasRef.current;
+    const canvas = drawCurrentRef.current;
     const snap = drawSnapshotRef.current;
     if (canvas && snap && canvas.width === snap.width && canvas.height === snap.height) {
       const ctx = canvas.getContext("2d");
@@ -3659,15 +3718,17 @@ export function App() {
         ctx.clearRect(0, 0, canvas.width, canvas.height);
         ctx.drawImage(snap, 0, 0);
       }
-      syncDrawDisplay();
     }
     setDrawPainted(drawHasPaint());
   }
 
   // Wipe the whole drawing layer (pane entry / a successful save).
+  // The canvas element may not be mounted (the entry button sits
+  // in the Preview pane); the state reset applies regardless, and
+  // an unmounted canvas takes its pixels with it.
   function resetDrawLayer() {
     discardDrawPreview();
-    const canvas = drawCanvasRef.current;
+    const canvas = drawCurrentRef.current;
     if (canvas) {
       const ctx = canvas.getContext("2d");
       if (ctx) {
@@ -3678,12 +3739,12 @@ export function App() {
     }
     drawDrawingRef.current = false;
     drawLastPointRef.current = null;
-    syncDrawDisplay();
+    drawBBoxRef.current = null;
     setDrawPainted(false);
   }
 
   function drawHasPaint(): boolean {
-    const canvas = drawCanvasRef.current;
+    const canvas = drawCurrentRef.current;
     if (!canvas) return false;
     const ctx = canvas.getContext("2d");
     if (!ctx) return false;
@@ -3695,11 +3756,26 @@ export function App() {
   }
 
   // The drawing layer as a raw base64 PNG (natural size, real
-  // colors + alpha over transparency) for createEditedJob.
+  // colors + alpha over transparency) for createEditedJob. The
+  // stored (bbox-cropped) image is composited back onto a
+  // full-size transparent canvas at its offset, so the exported
+  // pixels are exactly the layer's; the full-canvas fallback
+  // covers paint without a tracked bbox (defensive only).
   function exportDrawBase64(): string | null {
-    const canvas = drawCanvasRef.current;
+    const canvas = drawCurrentRef.current;
     if (!canvas) return null;
-    const url = canvas.toDataURL("image/png");
+    const stored = materializeDrawLayerImage();
+    if (!stored) {
+      const url = canvas.toDataURL("image/png");
+      return url.split(",")[1] ?? null;
+    }
+    const out = document.createElement("canvas");
+    out.width = canvas.width;
+    out.height = canvas.height;
+    const ctx = out.getContext("2d");
+    if (!ctx) return null;
+    drawStoredImage(ctx, stored);
+    const url = out.toDataURL("image/png");
     return url.split(",")[1] ?? null;
   }
 
@@ -7214,9 +7290,38 @@ export function App() {
                         transform: processZoom.transform,
                       }}
                     />
+                    {/* Canvas stack (bottom to top): lower
+                        composite / current layer / input surface /
+                        upper composite. The lower and upper
+                        composites are installed only — with a
+                        single layer nothing is composited into
+                        them yet. The upper composite sits above
+                        the input surface (so a future in-progress
+                        stroke is correctly occluded by upper
+                        layers) but has pointerEvents: none, so
+                        pointer input still reaches the input
+                        surface below it. */}
                     {drawRect && drawNatural && (
                       <canvas
-                        ref={drawDisplayRef}
+                        ref={drawLowerRef}
+                        data-draw-lower-canvas="true"
+                        aria-hidden="true"
+                        width={drawNatural.w}
+                        height={drawNatural.h}
+                        className="absolute"
+                        style={{
+                          left: drawRect.left,
+                          top: drawRect.top,
+                          width: drawRect.w,
+                          height: drawRect.h,
+                          pointerEvents: "none",
+                          transform: processZoom.transform,
+                        }}
+                      />
+                    )}
+                    {drawRect && drawNatural && (
+                      <canvas
+                        ref={drawCurrentRef}
                         data-draw-canvas="true"
                         aria-hidden="true"
                         width={drawNatural.w}
@@ -7251,6 +7356,24 @@ export function App() {
                           height: drawRect.h,
                           touchAction: "none",
                           cursor: "crosshair",
+                          transform: processZoom.transform,
+                        }}
+                      />
+                    )}
+                    {drawRect && drawNatural && (
+                      <canvas
+                        ref={drawUpperRef}
+                        data-draw-upper-canvas="true"
+                        aria-hidden="true"
+                        width={drawNatural.w}
+                        height={drawNatural.h}
+                        className="absolute"
+                        style={{
+                          left: drawRect.left,
+                          top: drawRect.top,
+                          width: drawRect.w,
+                          height: drawRect.h,
+                          pointerEvents: "none",
                           transform: processZoom.transform,
                         }}
                       />
