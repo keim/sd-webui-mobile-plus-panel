@@ -57,6 +57,28 @@ const RESIZE_MODES = [
 
 type PaneKey = "editor" | "preview" | "inpaint" | "parameters" | "history" | "process";
 
+// --- 画像加工 drawing layers -------------------------------------------
+// A painted bounding box in natural pixels (upper bound, tracked
+// geometrically), a layer stored as an image cropped to that box
+// plus the offset it belongs at, and the per-layer record kept
+// while a layer is inactive.
+type DrawBBox = { minX: number; minY: number; maxX: number; maxY: number };
+type DrawStoredImage = {
+  image: HTMLCanvasElement;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+};
+type DrawLayerData = {
+  stored: DrawStoredImage | null;
+  bbox: DrawBBox | null;
+  painted: boolean;
+};
+// Cap on drawing layers: every layer is a natural-size bitmap
+// once painted, and mobile browsers bound total canvas memory.
+const DRAW_LAYER_MAX = 5;
+
 // --- Polling self-recovery (2026-11-21) ------------------------------
 // Every polling request (the jobs list fetch and each
 // pollGenerationJob call) carries a hard timeout: a request that
@@ -2315,12 +2337,27 @@ export function App() {
   // radius; the eraser never expands it, and it never shrinks —
   // it is an upper bound used only to crop the stored image).
   // Null while nothing has been committed.
-  const drawBBoxRef = useRef<{
-    minX: number;
-    minY: number;
-    maxX: number;
-    maxY: number;
-  } | null>(null);
+  const drawBBoxRef = useRef<DrawBBox | null>(null);
+  // --- drawing layers ---
+  // Layer order is kept bottom -> top. Inactive layers exist
+  // only as their stored (bbox-cropped) image plus their bbox
+  // and painted flag; the active layer lives on the current
+  // canvas. The refs are the source of truth for the imperative
+  // drawing code; the state below only mirrors them for the
+  // layer panel's rendering.
+  const [drawLayers, setDrawLayers] = useState<
+    { id: number; thumb: string | null }[]
+  >([{ id: 1, thumb: null }]);
+  const [activeDrawLayerId, setActiveDrawLayerId] = useState(1);
+  const drawLayerOrderRef = useRef<number[]>([1]);
+  const drawActiveLayerRef = useRef(1);
+  const drawLayerDataRef = useRef<Map<number, DrawLayerData>>(
+    new Map([[1, { stored: null, bbox: null, painted: false }]]),
+  );
+  const drawThumbsRef = useRef<Map<number, string | null>>(
+    new Map([[1, null]]),
+  );
+  const drawLayerSeqRef = useRef(2);
   // Pen strokes (experimental, 2026-11-28): the path is
   // accumulated as a point list and rendered on the preview
   // canvas while stroking; the layer canvas is touched only on
@@ -3262,8 +3299,7 @@ export function App() {
     drawDrawingRef.current = false;
     drawLastPointRef.current = null;
     discardDrawPreview();
-    drawBBoxRef.current = null;
-    setDrawPainted(false);
+    resetDrawLayer();
     const sizingUrl = editorSource.imageUrl ?? editorSource.displayUrl;
     if (editorSource.kind === "none" || !sizingUrl) {
       setDrawNatural(null);
@@ -3300,6 +3336,15 @@ export function App() {
     return () => observer.disconnect();
   }, [tab]);
 
+  // The composite canvases are fresh elements on every mount;
+  // rebuild their contents from the stored layer images whenever
+  // the process pane (re)mounts or the geometry settles.
+  useEffect(() => {
+    if (tab !== "process") return;
+    rebuildDrawComposites();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab, drawNatural, processBox]);
+
   // Expand the painted bounding box by a committed pen path
   // (points ± brush radius). Called only on commit — a discarded
   // preview stroke never expands it, and the eraser never does.
@@ -3331,13 +3376,7 @@ export function App() {
   // materialized on demand by the eyedropper and the save export,
   // which draw it back at its offset through drawStoredImage.
   // Null while nothing has been committed.
-  function materializeDrawLayerImage(): {
-    image: HTMLCanvasElement;
-    x: number;
-    y: number;
-    w: number;
-    h: number;
-  } | null {
+  function materializeDrawLayerImage(): DrawStoredImage | null {
     const src = drawCurrentRef.current;
     const bbox = drawBBoxRef.current;
     if (!src || !bbox || src.width <= 0 || src.height <= 0) return null;
@@ -3359,13 +3398,186 @@ export function App() {
 
   // Draw a stored layer image onto a full-size context at its
   // recorded offset — the one compositing path every consumer
-  // (eyedropper, save export, future lower/upper composites)
-  // goes through.
+  // (eyedropper, save export, lower/upper composites) goes
+  // through.
   function drawStoredImage(
     ctx: CanvasRenderingContext2D,
     stored: { image: HTMLCanvasElement; x: number; y: number },
   ) {
     ctx.drawImage(stored.image, stored.x, stored.y);
+  }
+
+  // --- layer management (order bottom -> top) ---
+
+  function syncDrawLayerUI() {
+    setDrawLayers(
+      drawLayerOrderRef.current.map((id) => ({
+        id,
+        thumb: drawThumbsRef.current.get(id) ?? null,
+      })),
+    );
+    setActiveDrawLayerId(drawActiveLayerRef.current);
+  }
+
+  function anyDrawLayerPainted(): boolean {
+    for (const d of drawLayerDataRef.current.values()) {
+      if (d.painted) return true;
+    }
+    return false;
+  }
+
+  // A small PNG of the current canvas's whole layer, for the
+  // layer panel's row thumbnails.
+  function makeDrawThumb(): string | null {
+    const src = drawCurrentRef.current;
+    if (!src || src.width <= 0 || src.height <= 0) return null;
+    const scale = Math.min(56 / src.width, 56 / src.height, 1);
+    const w = Math.max(1, Math.round(src.width * scale));
+    const h = Math.max(1, Math.round(src.height * scale));
+    const c = document.createElement("canvas");
+    c.width = w;
+    c.height = h;
+    const ctx = c.getContext("2d");
+    if (!ctx) return null;
+    ctx.drawImage(src, 0, 0, w, h);
+    return c.toDataURL("image/png");
+  }
+
+  // Settle the active layer's painted flag / thumbnail / the
+  // shared drawPainted state after a stroke ends. Called from
+  // every path that used to end with setDrawPainted(drawHasPaint()).
+  function noteActiveDrawLayerPainted() {
+    const id = drawActiveLayerRef.current;
+    const data = drawLayerDataRef.current.get(id);
+    const painted = drawHasPaint();
+    if (data) data.painted = painted;
+    drawThumbsRef.current.set(id, painted ? makeDrawThumb() : null);
+    setDrawPainted(anyDrawLayerPainted());
+    syncDrawLayerUI();
+  }
+
+  // Park the active layer into its record (stored image + bbox +
+  // painted flag + thumbnail) before another layer takes over
+  // the current canvas.
+  function stashActiveDrawLayer() {
+    const id = drawActiveLayerRef.current;
+    const data = drawLayerDataRef.current.get(id);
+    if (!data) return;
+    data.stored = materializeDrawLayerImage();
+    data.bbox = drawBBoxRef.current;
+    data.painted = drawHasPaint();
+    drawThumbsRef.current.set(id, data.painted ? makeDrawThumb() : null);
+  }
+
+  // Bring a layer's stored image onto the current canvas and
+  // restore its bbox as the live one.
+  function loadDrawLayerToCanvas(id: number) {
+    const data = drawLayerDataRef.current.get(id);
+    drawBBoxRef.current = data?.bbox ?? null;
+    const canvas = drawCurrentRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    ctx.globalCompositeOperation = "source-over";
+    ctx.globalAlpha = 1;
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    if (data?.stored) drawStoredImage(ctx, data.stored);
+  }
+
+  // Rebuild the lower / upper composite canvases from the stored
+  // images of the layers below / above the active one. Runs on
+  // layer switches, reorders, additions, deletions and pane
+  // (re)mounts — never per stroke (strokes touch only the
+  // current canvas).
+  function rebuildDrawComposites() {
+    const order = drawLayerOrderRef.current;
+    const ai = order.indexOf(drawActiveLayerRef.current);
+    const paint = (
+      canvas: HTMLCanvasElement | null,
+      ids: number[],
+    ) => {
+      if (!canvas) return;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return;
+      ctx.globalCompositeOperation = "source-over";
+      ctx.globalAlpha = 1;
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      for (const id of ids) {
+        const d = drawLayerDataRef.current.get(id);
+        if (d?.stored) drawStoredImage(ctx, d.stored);
+      }
+    };
+    paint(drawLowerRef.current, ai > 0 ? order.slice(0, ai) : []);
+    paint(drawUpperRef.current, ai >= 0 ? order.slice(ai + 1) : []);
+  }
+
+  function selectDrawLayer(id: number) {
+    if (id === drawActiveLayerRef.current) return;
+    if (drawDrawingRef.current) cancelDrawStrokeForPinch();
+    stashActiveDrawLayer();
+    drawActiveLayerRef.current = id;
+    loadDrawLayerToCanvas(id);
+    setDrawPainted(anyDrawLayerPainted());
+    syncDrawLayerUI();
+    rebuildDrawComposites();
+  }
+
+  // Add a new empty layer directly above the active one and
+  // make it active.
+  function addDrawLayer() {
+    const order = drawLayerOrderRef.current;
+    if (order.length >= DRAW_LAYER_MAX) return;
+    if (drawDrawingRef.current) cancelDrawStrokeForPinch();
+    stashActiveDrawLayer();
+    const id = drawLayerSeqRef.current++;
+    const ai = order.indexOf(drawActiveLayerRef.current);
+    order.splice(ai + 1, 0, id);
+    drawLayerDataRef.current.set(id, {
+      stored: null,
+      bbox: null,
+      painted: false,
+    });
+    drawThumbsRef.current.set(id, null);
+    drawActiveLayerRef.current = id;
+    loadDrawLayerToCanvas(id);
+    setDrawPainted(anyDrawLayerPainted());
+    syncDrawLayerUI();
+    rebuildDrawComposites();
+  }
+
+  // dir +1 moves the layer up (toward the top), -1 down.
+  function moveDrawLayer(id: number, dir: 1 | -1) {
+    const order = drawLayerOrderRef.current;
+    const i = order.indexOf(id);
+    const j = i + dir;
+    if (i < 0 || j < 0 || j >= order.length) return;
+    const tmp = order[i] as number;
+    order[i] = order[j] as number;
+    order[j] = tmp;
+    syncDrawLayerUI();
+    rebuildDrawComposites();
+  }
+
+  function deleteDrawLayer(id: number) {
+    const order = drawLayerOrderRef.current;
+    if (order.length <= 1) return;
+    const i = order.indexOf(id);
+    if (i < 0) return;
+    const wasActive = id === drawActiveLayerRef.current;
+    if (wasActive && drawDrawingRef.current) cancelDrawStrokeForPinch();
+    order.splice(i, 1);
+    drawLayerDataRef.current.delete(id);
+    drawThumbsRef.current.delete(id);
+    if (wasActive) {
+      // Prefer the layer below; fall back to the one above.
+      const next =
+        order[i - 1] ?? order[i] ?? (order[order.length - 1] as number);
+      drawActiveLayerRef.current = next;
+      loadDrawLayerToCanvas(next);
+    }
+    setDrawPainted(anyDrawLayerPainted());
+    syncDrawLayerUI();
+    rebuildDrawComposites();
   }
 
   function drawPointFromEvent(
@@ -3485,7 +3697,7 @@ export function App() {
       }
     }
     discardDrawPreview();
-    setDrawPainted(drawHasPaint());
+    noteActiveDrawLayerPainted();
   }
 
   function clearDrawLongPress() {
@@ -3533,10 +3745,16 @@ export function App() {
     } catch {
       // ignore
     }
-    // The layer goes on as its stored (bbox-cropped) image at
-    // its offset — the same compositing the save export uses.
-    const stored = materializeDrawLayerImage();
-    if (stored) drawStoredImage(ctx, stored);
+    // The whole layer stack goes on top, in stack order: the
+    // lower composite, the current layer, the upper composite —
+    // the same compositing the save export uses.
+    for (const c of [
+      drawLowerRef.current,
+      drawCurrentRef.current,
+      drawUpperRef.current,
+    ]) {
+      if (c) ctx.drawImage(c, 0, 0, canvas.width, canvas.height);
+    }
     const sx = Math.min(
       canvas.width - 1,
       Math.max(0, Math.round((point.x / disp.width) * canvas.width)),
@@ -3671,7 +3889,7 @@ export function App() {
     }
     if (!wasDrawing) return;
     if (drawTool === "eraser") {
-      setDrawPainted(drawHasPaint());
+      noteActiveDrawLayerPainted();
     } else {
       commitDrawStroke();
     }
@@ -3689,7 +3907,7 @@ export function App() {
     if (!wasDrawing) return;
     if (drawTool === "eraser") {
       // Unchanged: a cancel settles an eraser stroke like an up.
-      setDrawPainted(drawHasPaint());
+      noteActiveDrawLayerPainted();
     } else {
       // A cancelled pen stroke is discarded, never committed.
       discardDrawPreview();
@@ -3719,28 +3937,40 @@ export function App() {
         ctx.drawImage(snap, 0, 0);
       }
     }
-    setDrawPainted(drawHasPaint());
+    noteActiveDrawLayerPainted();
   }
 
-  // Wipe the whole drawing layer (pane entry / a successful save).
-  // The canvas element may not be mounted (the entry button sits
-  // in the Preview pane); the state reset applies regardless, and
-  // an unmounted canvas takes its pixels with it.
+  // Wipe the whole drawing layer stack (pane entry / a
+  // successful save): back to a single fresh empty layer. The
+  // canvas elements may not be mounted (the entry button sits in
+  // the Preview pane); the state reset applies regardless, and
+  // unmounted canvases take their pixels with them.
   function resetDrawLayer() {
     discardDrawPreview();
-    const canvas = drawCurrentRef.current;
-    if (canvas) {
+    const clear = (canvas: HTMLCanvasElement | null) => {
+      if (!canvas) return;
       const ctx = canvas.getContext("2d");
       if (ctx) {
         ctx.globalCompositeOperation = "source-over";
         ctx.globalAlpha = 1;
         ctx.clearRect(0, 0, canvas.width, canvas.height);
       }
-    }
+    };
+    clear(drawCurrentRef.current);
+    clear(drawLowerRef.current);
+    clear(drawUpperRef.current);
     drawDrawingRef.current = false;
     drawLastPointRef.current = null;
     drawBBoxRef.current = null;
+    const id = drawLayerSeqRef.current++;
+    drawLayerOrderRef.current = [id];
+    drawActiveLayerRef.current = id;
+    drawLayerDataRef.current = new Map([
+      [id, { stored: null, bbox: null, painted: false }],
+    ]);
+    drawThumbsRef.current = new Map([[id, null]]);
     setDrawPainted(false);
+    syncDrawLayerUI();
   }
 
   function drawHasPaint(): boolean {
@@ -3755,26 +3985,28 @@ export function App() {
     return false;
   }
 
-  // The drawing layer as a raw base64 PNG (natural size, real
-  // colors + alpha over transparency) for createEditedJob. The
-  // stored (bbox-cropped) image is composited back onto a
-  // full-size transparent canvas at its offset, so the exported
-  // pixels are exactly the layer's; the full-canvas fallback
-  // covers paint without a tracked bbox (defensive only).
+  // The drawing layers as a raw base64 PNG (natural size, real
+  // colors + alpha over transparency) for createEditedJob: the
+  // whole stack flattened in order — lower composite, current
+  // layer, upper composite — onto a full-size transparent
+  // canvas. The composites are rebuilt first so the flatten can
+  // never run on a stale split.
   function exportDrawBase64(): string | null {
     const canvas = drawCurrentRef.current;
     if (!canvas) return null;
-    const stored = materializeDrawLayerImage();
-    if (!stored) {
-      const url = canvas.toDataURL("image/png");
-      return url.split(",")[1] ?? null;
-    }
+    rebuildDrawComposites();
     const out = document.createElement("canvas");
     out.width = canvas.width;
     out.height = canvas.height;
     const ctx = out.getContext("2d");
     if (!ctx) return null;
-    drawStoredImage(ctx, stored);
+    for (const c of [
+      drawLowerRef.current,
+      canvas,
+      drawUpperRef.current,
+    ]) {
+      if (c) ctx.drawImage(c, 0, 0);
+    }
     const url = out.toDataURL("image/png");
     return url.split(",")[1] ?? null;
   }
@@ -7575,6 +7807,140 @@ export function App() {
                       aria-label="レイヤーパネル"
                       style={{ bottom: "4.25rem" }}
                     >
+                      <div
+                        className="overflow-y-auto"
+                        style={{ maxHeight: "42vh" }}
+                      >
+                        {drawLayers
+                          .map((layer, orderIdx) => ({ layer, orderIdx }))
+                          .reverse()
+                          .map(({ layer, orderIdx }) => {
+                          const isActive = layer.id === activeDrawLayerId;
+                          const isTop = orderIdx === drawLayers.length - 1;
+                          const isBottom = orderIdx === 0;
+                          const iconBtn =
+                            "flex items-center justify-center rounded-full border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] disabled:opacity-30";
+                          const iconStyle = {
+                            width: "2.25rem",
+                            height: "2.25rem",
+                            minHeight: "2.25rem",
+                          } as const;
+                          return (
+                            <div
+                              key={layer.id}
+                              role="button"
+                              aria-label={`レイヤー ${orderIdx + 1}`}
+                              aria-pressed={isActive}
+                              data-layer-row={layer.id}
+                              data-layer-active={isActive || undefined}
+                              onClick={() => selectDrawLayer(layer.id)}
+                              className="flex w-full cursor-pointer items-center gap-2 px-2 py-1"
+                              style={{
+                                minHeight: "3.25rem",
+                                backgroundColor: isActive
+                                  ? "var(--surface-alt)"
+                                  : undefined,
+                                borderBottom:
+                                  "1px solid var(--border)",
+                              }}
+                            >
+                              <span
+                                aria-hidden="true"
+                                className="flex shrink-0 items-center justify-center overflow-hidden border border-[var(--border)]"
+                                style={{
+                                  width: "3rem",
+                                  height: "3rem",
+                                  backgroundColor: "#fff",
+                                  backgroundImage:
+                                    "repeating-conic-gradient(#d4d4d4 0% 25%, #f4f4f4 0% 50%)",
+                                  backgroundSize: "12px 12px",
+                                }}
+                              >
+                                {layer.thumb ? (
+                                  <img
+                                    src={layer.thumb}
+                                    alt=""
+                                    draggable={false}
+                                    className="max-h-full max-w-full object-contain"
+                                  />
+                                ) : (
+                                  <span className="text-[10px] text-neutral-500">
+                                    空
+                                  </span>
+                                )}
+                              </span>
+                              <span className="min-w-0 flex-1 text-left text-xs font-semibold">
+                                {`レイヤー ${orderIdx + 1}`}
+                                {isActive ? "（編集中）" : ""}
+                              </span>
+                              <button
+                                type="button"
+                                aria-label="レイヤーを上に移動"
+                                disabled={isTop}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  moveDrawLayer(layer.id, 1);
+                                }}
+                                className={iconBtn}
+                                style={iconStyle}
+                              >
+                                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                  <path d="m6 15 6-6 6 6" />
+                                </svg>
+                              </button>
+                              <button
+                                type="button"
+                                aria-label="レイヤーを下に移動"
+                                disabled={isBottom}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  moveDrawLayer(layer.id, -1);
+                                }}
+                                className={iconBtn}
+                                style={iconStyle}
+                              >
+                                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                  <path d="m6 9 6 6 6-6" />
+                                </svg>
+                              </button>
+                              <button
+                                type="button"
+                                aria-label="レイヤー削除"
+                                disabled={drawLayers.length <= 1}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  deleteDrawLayer(layer.id);
+                                }}
+                                className={iconBtn}
+                                style={iconStyle}
+                              >
+                                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                  <path d="M4 7h16" />
+                                  <path d="M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2" />
+                                  <path d="M6 7l1 13a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1l1-13" />
+                                </svg>
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                      <button
+                        type="button"
+                        aria-label="レイヤーを追加"
+                        disabled={drawLayers.length >= DRAW_LAYER_MAX}
+                        onClick={() => addDrawLayer()}
+                        className="flex w-full items-center justify-center gap-1 px-1 py-0 text-sm font-semibold disabled:opacity-50"
+                        style={{
+                          minHeight: "3.25rem",
+                          borderBottom: "1px solid var(--border)",
+                        }}
+                      >
+                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" aria-hidden="true">
+                          <path d="M12 5v14" />
+                          <path d="M5 12h14" />
+                        </svg>
+                        レイヤーを追加
+                      </button>
                       <button
                         type="button"
                         aria-label="加工を保存"
