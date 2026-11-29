@@ -2445,6 +2445,13 @@ export function App() {
   // coordinates (points may sit outside the image), drawn
   // above the canvas stack with pointer-events: none.
   const cropOverlayRef = useRef<HTMLCanvasElement | null>(null);
+  const drawBBoxOverlayRef = useRef<HTMLCanvasElement | null>(null);
+  // The crop tool's hidden clipboard: cut / copy park the
+  // extracted region here (it is never a layer and is never
+  // displayed); paste duplicates it into a new top layer.
+  // It lives for one pane visit, like the layers themselves.
+  const drawClipboardRef = useRef<DrawStoredImage | null>(null);
+  const [hasDrawClipboard, setHasDrawClipboard] = useState(false);
   const drawPointsRef = useRef<{ x: number; y: number }[]>([]);
   // Free-range selection （切り取り）: the tapped polygon points
   // in natural coordinates, whether it is closed, the tap
@@ -2488,6 +2495,15 @@ export function App() {
   useEffect(() => {
     if (cropOpen) renderCropOverlay();
   }, [processZoom.transform, cropOpen, processBox]);
+  // The active layer's bbox overlay is screen-sized like the
+  // crop overlay: redraw on view changes and on the layer UI
+  // syncs that follow every bbox recalculation (stroke
+  // commits, layer switches, layer operations) — never per
+  // pointer move while drawing.
+  useEffect(() => {
+    if (tab === "process") renderDrawBBoxOverlay();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [processZoom.transform, processBox, drawLayers, activeDrawLayerId, tab]);
   const inpaintZoom = useImageZoom(
     tab === "inpaint" ? (sourceImage.displayUrl ?? "none") : null,
     { onPinchStart: cancelMaskStrokeForPinch },
@@ -4112,6 +4128,76 @@ export function App() {
     });
   }
 
+  // --- Active layer bounding box overlay ---
+  // A full-area screen-space canvas like the crop overlay:
+  // the active layer's painted bbox (drawBBoxRef, the live
+  // geometric one) is outlined with a 1px black/white dashed
+  // line, with 5px white squares (1px black frame) on its
+  // four corners. The bbox only changes when a stroke
+  // commits or layers switch, so this redraws on those
+  // settle points and on view changes, not while drawing.
+  function renderDrawBBoxOverlay() {
+    const overlay = drawBBoxOverlayRef.current;
+    const area = processBoxRef.current;
+    const disp = drawCurrentRef.current;
+    if (!overlay || !area || !disp) return;
+    const ctx = overlay.getContext("2d");
+    if (!ctx) return;
+    const aw = area.clientWidth;
+    const ah = area.clientHeight;
+    if (aw <= 0 || ah <= 0) return;
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const pw = Math.round(aw * dpr);
+    const ph = Math.round(ah * dpr);
+    if (overlay.width !== pw || overlay.height !== ph) {
+      overlay.width = pw;
+      overlay.height = ph;
+    }
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, aw, ah);
+    const bbox = drawBBoxRef.current;
+    if (!bbox || disp.width <= 0) return;
+    const aRect = area.getBoundingClientRect();
+    const cRect = disp.getBoundingClientRect();
+    if (cRect.width <= 0) return;
+    const kx = cRect.width / disp.width;
+    const ky = cRect.height / disp.height;
+    const ox = cRect.left - aRect.left;
+    const oy = cRect.top - aRect.top;
+    const x0 = ox + bbox.minX * kx;
+    const y0 = oy + bbox.minY * ky;
+    const x1 = ox + bbox.maxX * kx;
+    const y1 = oy + bbox.maxY * ky;
+    // 1px black/white dashed outline: two passes, the white
+    // one offset by half a period (as on the crop overlay).
+    ctx.lineWidth = 1;
+    ctx.setLineDash([4, 4]);
+    ctx.strokeStyle = "#000000";
+    ctx.lineDashOffset = 0;
+    ctx.strokeRect(x0, y0, x1 - x0, y1 - y0);
+    ctx.strokeStyle = "#ffffff";
+    ctx.lineDashOffset = 4;
+    ctx.strokeRect(x0, y0, x1 - x0, y1 - y0);
+    ctx.setLineDash([]);
+    ctx.lineDashOffset = 0;
+    // Corner squares: 5px side, white fill, 1px black frame,
+    // centered on each vertex.
+    for (const [cx, cy] of [
+      [x0, y0],
+      [x1, y0],
+      [x0, y1],
+      [x1, y1],
+    ] as const) {
+      const x = cx - 2.5;
+      const y = cy - 2.5;
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(x, y, 5, 5);
+      ctx.strokeStyle = "#000000";
+      ctx.lineWidth = 1;
+      ctx.strokeRect(x, y, 5, 5);
+    }
+  }
+
   function clearCropSelection() {
     cropPointsRef.current = [];
     cropClosedRef.current = false;
@@ -4328,14 +4414,51 @@ export function App() {
     noteActiveDrawLayerPainted();
   }
 
-  // Cut / copy land the extracted image on a new layer (the
-  // clipboard layer) directly above the source layer, which
-  // becomes the active layer; the selection is cleared.
-  function createClipboardLayer(stored: DrawStoredImage) {
+  // Cut / copy park the extracted region on the hidden
+  // clipboard — no layer is created. Paste duplicates the
+  // clipboard into a NEW layer at the very top of the stack
+  // and makes it active (the clipboard itself is kept, so
+  // paste can repeat). Cut also erases the region from the
+  // source layer. The selection is cleared either way.
+  function doCropCut() {
+    if (!cropClosedRef.current) return;
+    const stored = extractCropStored();
+    if (!stored) return;
+    drawClipboardRef.current = stored;
+    setHasDrawClipboard(true);
+    eraseCropRegion();
+    clearCropSelection();
+  }
+
+  function doCropCopy() {
+    if (!cropClosedRef.current) return;
+    const stored = extractCropStored();
+    if (!stored) return;
+    drawClipboardRef.current = stored;
+    setHasDrawClipboard(true);
+    clearCropSelection();
+  }
+
+  function doCropPaste() {
+    const clip = drawClipboardRef.current;
+    if (!clip) return;
     const order = drawLayerOrderRef.current;
     if (order.length >= DRAW_LAYER_MAX) return;
+    if (drawDrawingRef.current) cancelDrawStrokeForPinch();
     stashActiveDrawLayer();
-    const srcId = drawActiveLayerRef.current;
+    const image = document.createElement("canvas");
+    image.width = clip.w;
+    image.height = clip.h;
+    const ictx = image.getContext("2d");
+    if (!ictx) return;
+    ictx.drawImage(clip.image, 0, 0);
+    const stored: DrawStoredImage = {
+      image,
+      x: clip.x,
+      y: clip.y,
+      w: clip.w,
+      h: clip.h,
+    };
     const id = drawLayerSeqRef.current++;
     drawLayerDataRef.current.set(id, {
       stored,
@@ -4350,31 +4473,13 @@ export function App() {
       blend: "source-over",
       alpha: 100,
     });
-    const ai = order.indexOf(srcId);
-    order.splice(ai + 1, 0, id);
+    order.push(id);
     drawActiveLayerRef.current = id;
     loadDrawLayerToCanvas(id);
     drawThumbsRef.current.set(id, makeDrawThumb());
     setDrawPainted(anyDrawLayerPainted());
     syncDrawLayerUI();
     rebuildDrawComposites();
-  }
-
-  function doCropCut() {
-    if (!cropClosedRef.current) return;
-    const stored = extractCropStored();
-    if (!stored) return;
-    eraseCropRegion();
-    createClipboardLayer(stored);
-    clearCropSelection();
-  }
-
-  function doCropCopy() {
-    if (!cropClosedRef.current) return;
-    const stored = extractCropStored();
-    if (!stored) return;
-    createClipboardLayer(stored);
-    clearCropSelection();
   }
 
   function doCropDelete() {
@@ -4682,6 +4787,8 @@ export function App() {
     ]);
     drawThumbsRef.current = new Map([[id, null]]);
     setDrawPainted(false);
+    drawClipboardRef.current = null;
+    setHasDrawClipboard(false);
     drawSourceInitPendingRef.current = true;
     syncDrawLayerUI();
   }
@@ -8369,6 +8476,13 @@ export function App() {
                         style={{ width: "100%", height: "100%" }}
                       />
                     )}
+                    <canvas
+                      ref={drawBBoxOverlayRef}
+                      data-draw-bbox-overlay="true"
+                      aria-hidden="true"
+                      className="pointer-events-none absolute inset-0"
+                      style={{ width: "100%", height: "100%" }}
+                    />
                     {drawBrushChanging && (
                       <div
                         aria-hidden="true"
@@ -8385,6 +8499,77 @@ export function App() {
                         }}
                       />
                     )}
+                    {/* Layer thumbnail rail: always shown at
+                        the area's bottom-right, one row per
+                        layer (top layer first, mirroring the
+                        layer panel), each row the same height
+                        as a layer panel row and holding only
+                        the layer's thumbnail. Tapping a
+                        thumbnail activates that layer; the
+                        active row is grayed and its thumbnail
+                        is framed in thick black. */}
+                    <div
+                      role="group"
+                      aria-label="レイヤーサムネイル"
+                      className="absolute z-10 flex flex-col border border-[var(--border)] bg-[var(--surface)]"
+                      style={{ right: "0.5rem", bottom: "0.5rem" }}
+                    >
+                      {drawLayers
+                        .map((layer, orderIdx) => ({ layer, orderIdx }))
+                        .reverse()
+                        .map(({ layer, orderIdx }) => {
+                          const isActive = layer.id === activeDrawLayerId;
+                          return (
+                            <button
+                              key={layer.id}
+                              type="button"
+                              aria-label={`レイヤー ${orderIdx + 1} を選択`}
+                              aria-pressed={isActive}
+                              data-layer-rail-thumb={layer.id}
+                              data-layer-active={isActive || undefined}
+                              onPointerDown={(e) => e.stopPropagation()}
+                              onClick={() => selectDrawLayer(layer.id)}
+                              className="flex items-center justify-center px-1 py-1"
+                              style={{
+                                minHeight: "3.25rem",
+                                borderBottom:
+                                  "1px solid var(--border)",
+                                backgroundColor: isActive
+                                  ? "#a3a3a3"
+                                  : undefined,
+                              }}
+                            >
+                              <span
+                                aria-hidden="true"
+                                className="flex shrink-0 items-center justify-center overflow-hidden"
+                                style={{
+                                  width: "3rem",
+                                  height: "3rem",
+                                  backgroundColor: "#fff",
+                                  backgroundImage:
+                                    "repeating-conic-gradient(#d4d4d4 0% 25%, #f4f4f4 0% 50%)",
+                                  backgroundSize: "12px 12px",
+                                  opacity: layer.visible
+                                    ? undefined
+                                    : 0.4,
+                                  border: isActive
+                                    ? "3px solid #000"
+                                    : "1px solid var(--border)",
+                                }}
+                              >
+                                {layer.thumb ? (
+                                  <img
+                                    src={layer.thumb}
+                                    alt=""
+                                    draggable={false}
+                                    className="max-h-full max-w-full object-contain"
+                                  />
+                                ) : null}
+                              </span>
+                            </button>
+                          );
+                        })}
+                    </div>
                   </div>
                   {imageNamePlate("left-0", true)}
                   <svg aria-hidden="true" style={{ position: "absolute", width: 0, height: 0 }}>
@@ -8621,7 +8806,7 @@ export function App() {
                         <button
                           type="button"
                           aria-label="選択範囲を切り取り"
-                          disabled={!cropClosed || !cropUsable || drawLayers.length >= DRAW_LAYER_MAX}
+                          disabled={!cropClosed || !cropUsable}
                           onClick={doCropCut}
                           className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 text-xs font-semibold disabled:opacity-50"
                           style={{ minHeight: "3.25rem" }}
@@ -8638,7 +8823,7 @@ export function App() {
                         <button
                           type="button"
                           aria-label="選択範囲をコピー"
-                          disabled={!cropClosed || !cropUsable || drawLayers.length >= DRAW_LAYER_MAX}
+                          disabled={!cropClosed || !cropUsable}
                           onClick={doCropCopy}
                           className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 text-xs font-semibold disabled:opacity-50"
                           style={{ minHeight: "3.25rem" }}
@@ -8652,7 +8837,8 @@ export function App() {
                         <button
                           type="button"
                           aria-label="貼り付け"
-                          disabled
+                          disabled={!hasDrawClipboard || drawLayers.length >= DRAW_LAYER_MAX}
+                          onClick={doCropPaste}
                           className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 text-xs font-semibold disabled:opacity-50"
                           style={{ minHeight: "3.25rem" }}
                         >
@@ -8752,6 +8938,9 @@ export function App() {
                                   style={{
                                     width: "3rem",
                                     height: "3rem",
+                                    border: isActive
+                                      ? "3px solid #000"
+                                      : "1px solid var(--border)",
                                     backgroundColor: "#fff",
                                     backgroundImage:
                                       "repeating-conic-gradient(#d4d4d4 0% 25%, #f4f4f4 0% 50%)",
