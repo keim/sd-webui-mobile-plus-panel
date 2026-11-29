@@ -8379,9 +8379,8 @@ export function App() {
                           className="flex w-full cursor-pointer items-center gap-2 px-2 py-1"
                           style={{
                             minHeight: "3.25rem",
-                            backgroundColor: "var(--surface-alt)",
-                            boxShadow: drawBaseActive
-                              ? "inset 0 0 0 2px var(--accent)"
+                            backgroundColor: drawBaseActive
+                              ? "var(--surface-alt)"
                               : undefined,
                           }}
                         >
@@ -8427,10 +8426,11 @@ export function App() {
                             </span>
                           </button>
                           <span
-                            className="min-w-0 flex-1 text-left text-xs font-semibold"
+                            className="min-w-0 flex-1 truncate text-left text-xs font-semibold"
                             style={{ opacity: drawBaseVisible ? undefined : 0.4 }}
+                            title={editorImageName || "元画像"}
                           >
-                            元画像
+                            {editorImageName || "元画像"}
                           </span>
                           <button
                             type="button"
