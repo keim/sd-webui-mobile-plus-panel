@@ -2341,9 +2341,7 @@ export function App() {
       ? tool
       : tool === "draw"
         ? null
-        : drawBaseActive
-          ? null
-          : "draw";
+        : "draw";
     if (cropOpen && next !== "crop") clearCropSelection();
     setDrawOpen(next === "draw");
     setAdjustOpen(next === "adjust");
@@ -2416,15 +2414,11 @@ export function App() {
     { id: number; thumb: string | null; visible: boolean; blend: string; alpha: number }[]
   >([{ id: 1, thumb: null, visible: true, blend: "source-over", alpha: 100 }]);
   const [activeDrawLayerId, setActiveDrawLayerId] = useState(1);
-  // The source image sits below the drawing layers as a fixed
-  // base "layer": it can be selected (but not moved or deleted)
-  // and hidden like any layer (hiding is display only — saving
-  // always bakes the edits onto the source on the backend).
-  // While it is selected, the draw / adjust tools are disabled
-  // and only 色調 and レイヤー operate.
-  const [drawBaseVisible, setDrawBaseVisible] = useState(true);
-  const [drawBaseActive, setDrawBaseActive] = useState(false);
-  const drawBaseActiveRef = useRef(false);
+  // There is no fixed base image any more: on pane entry the
+  // source image is copied into the single initial layer (an
+  // ordinary layer in every respect), and the bottom of the
+  // stack is a checkerboard backdrop (a repeating CSS pattern,
+  // never edited, so it costs no image memory).
   const drawLayerOrderRef = useRef<number[]>([1]);
   const drawActiveLayerRef = useRef(1);
   const drawLayerDataRef = useRef<Map<number, DrawLayerData>>(
@@ -2458,6 +2452,9 @@ export function App() {
     point: { x: number; y: number; scale: number };
   } | null>(null);
   const cropScaleRef = useRef(1);
+  // Armed by resetDrawLayer: the next pane mount fills the
+  // fresh initial layer with a copy of the source image.
+  const drawSourceInitPendingRef = useRef(false);
   const drawStrokeStyleRef = useRef<{
     color: string;
     alpha: number;
@@ -3430,10 +3427,13 @@ export function App() {
 
   // The composite canvases are fresh elements on every mount;
   // rebuild their contents from the stored layer images whenever
-  // the process pane (re)mounts or the geometry settles.
+  // the process pane (re)mounts or the geometry settles. The
+  // same pass fills the initial layer with the source image
+  // copy on a fresh pane entry.
   useEffect(() => {
     if (tab !== "process") return;
     rebuildDrawComposites();
+    initDrawSourceLayer();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab, drawNatural, processBox]);
 
@@ -3518,9 +3518,7 @@ export function App() {
         alpha: drawLayerDataRef.current.get(id)?.alpha ?? 100,
       })),
     );
-    setActiveDrawLayerId(
-      drawBaseActiveRef.current ? 0 : drawActiveLayerRef.current,
-    );
+    setActiveDrawLayerId(drawActiveLayerRef.current);
   }
 
   function anyDrawLayerPainted(): boolean {
@@ -3595,11 +3593,7 @@ export function App() {
   // current canvas).
   function rebuildDrawComposites() {
     const order = drawLayerOrderRef.current;
-    // With the base image selected there is no current drawing
-    // layer: everything sits in the upper composite.
-    const ai = drawBaseActiveRef.current
-      ? -1
-      : order.indexOf(drawActiveLayerRef.current);
+    const ai = order.indexOf(drawActiveLayerRef.current);
     const paint = (
       canvas: HTMLCanvasElement | null,
       ids: number[],
@@ -3630,24 +3624,14 @@ export function App() {
     paint(drawLowerRef.current, ai > 0 ? order.slice(0, ai) : []);
     paint(
       drawUpperRef.current,
-      drawBaseActiveRef.current
-        ? order.slice()
-        : ai >= 0
-          ? order.slice(ai + 1)
-          : [],
+      ai >= 0 ? order.slice(ai + 1) : [],
     );
   }
 
   function selectDrawLayer(id: number) {
-    if (id === drawActiveLayerRef.current && !drawBaseActiveRef.current)
-      return;
+    if (id === drawActiveLayerRef.current) return;
     if (drawDrawingRef.current) cancelDrawStrokeForPinch();
-    const wasBase = drawBaseActiveRef.current;
-    drawBaseActiveRef.current = false;
-    setDrawBaseActive(false);
-    // From the base there is nothing to stash: the previous
-    // layer was already parked when the base was selected.
-    if (!wasBase) stashActiveDrawLayer();
+    stashActiveDrawLayer();
     drawActiveLayerRef.current = id;
     loadDrawLayerToCanvas(id);
     setDrawPainted(anyDrawLayerPainted());
@@ -3655,39 +3639,16 @@ export function App() {
     rebuildDrawComposites();
   }
 
-  // Select the base image "layer": the active drawing layer is
-  // parked, the current canvas clears, and every drawing layer
-  // moves into the upper composite. Only 色調 and レイヤー stay
-  // available while the base is selected.
-  function selectBaseDrawLayer() {
-    if (drawBaseActiveRef.current) return;
-    if (drawDrawingRef.current) cancelDrawStrokeForPinch();
-    stashActiveDrawLayer();
-    drawBaseActiveRef.current = true;
-    setDrawBaseActive(true);
-    const canvas = drawCurrentRef.current;
-    const ctx = canvas?.getContext("2d");
-    if (canvas && ctx) ctx.clearRect(0, 0, canvas.width, canvas.height);
-    drawBBoxRef.current = null;
-    setDrawPainted(anyDrawLayerPainted());
-    syncDrawLayerUI();
-    rebuildDrawComposites();
-  }
-
   // Add a new empty layer directly above the active one and
-  // make it active. From the base image, the new layer goes
-  // directly above the base (the bottom of the stack).
+  // make it active.
   function addDrawLayer() {
     const order = drawLayerOrderRef.current;
     if (order.length >= DRAW_LAYER_MAX) return;
     if (drawDrawingRef.current) cancelDrawStrokeForPinch();
-    const fromBase = drawBaseActiveRef.current;
-    if (!fromBase) stashActiveDrawLayer();
+    stashActiveDrawLayer();
     const id = drawLayerSeqRef.current++;
-    const ai = fromBase ? -1 : order.indexOf(drawActiveLayerRef.current);
+    const ai = order.indexOf(drawActiveLayerRef.current);
     order.splice(ai + 1, 0, id);
-    drawBaseActiveRef.current = false;
-    setDrawBaseActive(false);
     drawLayerDataRef.current.set(id, {
       stored: null,
       bbox: null,
@@ -3732,9 +3693,7 @@ export function App() {
       const next =
         order[i - 1] ?? order[i] ?? (order[order.length - 1] as number);
       drawActiveLayerRef.current = next;
-      // While the base is selected the current canvas stays
-      // parked empty; the next layer only becomes the parked one.
-      if (!drawBaseActiveRef.current) loadDrawLayerToCanvas(next);
+      loadDrawLayerToCanvas(next);
     }
     setDrawPainted(anyDrawLayerPainted());
     syncDrawLayerUI();
@@ -3784,7 +3743,7 @@ export function App() {
       if (!d || !d.visible) continue;
       ctx.globalAlpha = Math.max(0, Math.min(100, d.alpha)) / 100;
       ctx.globalCompositeOperation = d.blend as GlobalCompositeOperation;
-      if (id === drawActiveLayerRef.current && !drawBaseActiveRef.current) {
+      if (id === drawActiveLayerRef.current) {
         const c = drawCurrentRef.current;
         if (c) ctx.drawImage(c, 0, 0, w, h);
       } else if (d.stored) {
@@ -3795,73 +3754,77 @@ export function App() {
     }
   }
 
-  // Duplicate the base image into a new drawing layer directly
-  // above the base; the copy becomes the active layer. The copy
-  // holds the raw source image (tone is a save-time adjustment
-  // of the source itself, not of drawing layers).
-  async function duplicateBaseDrawLayer() {
-    const order = drawLayerOrderRef.current;
-    if (order.length >= DRAW_LAYER_MAX) return;
+  // Fill the single initial layer with a copy of the source
+  // image. Runs from the pane-mount effect; resetDrawLayer arms
+  // the one-shot flag so only a fresh entry's initial layer is
+  // filled (never a layer the user added later), a layer that
+  // already has content is left alone, and a load that finishes
+  // after a newer reset finds its layer record gone and drops
+  // out.
+  function initDrawSourceLayer() {
+    if (!drawSourceInitPendingRef.current) return;
+    const id = drawActiveLayerRef.current;
+    const data = drawLayerDataRef.current.get(id);
     const canvas = drawCurrentRef.current;
     const url = editorSource.imageUrl ?? editorSource.displayUrl;
-    if (!canvas || !url) return;
-    let img =
-      pickImageRef.current?.url === url ? pickImageRef.current.img : null;
-    if (!img) {
-      img = new Image();
-      img.src = url;
-      try {
-        await img.decode();
-      } catch {
-        return;
+    if (!data || data.stored || data.painted || !canvas || !url) return;
+    drawSourceInitPendingRef.current = false;
+    void (async () => {
+      let img =
+        pickImageRef.current?.url === url ? pickImageRef.current.img : null;
+      if (!img) {
+        img = new Image();
+        img.src = url;
+        try {
+          await img.decode();
+        } catch {
+          return;
+        }
+        pickImageRef.current = { url, img };
       }
-      pickImageRef.current = { url, img };
-    }
-    const full = document.createElement("canvas");
-    full.width = canvas.width;
-    full.height = canvas.height;
-    const fctx = full.getContext("2d");
-    if (!fctx) return;
-    fctx.drawImage(img, 0, 0, full.width, full.height);
-    const id = drawLayerSeqRef.current++;
-    drawLayerDataRef.current.set(id, {
-      stored: {
+      const live = drawLayerDataRef.current.get(id);
+      const target = drawCurrentRef.current;
+      if (!live || live.stored || live.painted || !target) return;
+      if (drawHasPaint()) return;
+      const full = document.createElement("canvas");
+      full.width = target.width;
+      full.height = target.height;
+      const fctx = full.getContext("2d");
+      if (!fctx) return;
+      fctx.drawImage(img, 0, 0, full.width, full.height);
+      live.stored = {
         image: full,
         x: 0,
         y: 0,
         w: full.width,
         h: full.height,
-      },
-      bbox: {
+      };
+      live.bbox = {
         minX: 0,
         minY: 0,
         maxX: full.width - 1,
         maxY: full.height - 1,
-      },
-      painted: true,
-      visible: true,
-      blend: "source-over",
-      alpha: 100,
-    });
-    order.splice(0, 0, id);
-    drawBaseActiveRef.current = false;
-    setDrawBaseActive(false);
-    drawActiveLayerRef.current = id;
-    loadDrawLayerToCanvas(id);
-    drawThumbsRef.current.set(id, makeDrawThumb());
-    setDrawPainted(anyDrawLayerPainted());
-    syncDrawLayerUI();
-    rebuildDrawComposites();
+      };
+      live.painted = true;
+      // The init layer is the active one: its live bbox follows
+      // (a later stash materializes from it).
+      drawBBoxRef.current = live.bbox;
+      const ctx = target.getContext("2d");
+      if (ctx) {
+        ctx.globalCompositeOperation = "source-over";
+        ctx.globalAlpha = 1;
+        ctx.clearRect(0, 0, target.width, target.height);
+        ctx.drawImage(full, 0, 0);
+      }
+      drawThumbsRef.current.set(id, makeDrawThumb());
+      setDrawPainted(true);
+      syncDrawLayerUI();
+    })();
   }
 
   // Duplicate the active layer directly above itself; the copy
-  // becomes the active layer. With the base image selected, the
-  // base is duplicated into a drawing layer instead.
+  // becomes the active layer.
   function duplicateDrawLayer() {
-    if (drawBaseActiveRef.current) {
-      void duplicateBaseDrawLayer();
-      return;
-    }
     const order = drawLayerOrderRef.current;
     if (order.length >= DRAW_LAYER_MAX) return;
     if (drawDrawingRef.current) cancelDrawStrokeForPinch();
@@ -3903,7 +3866,6 @@ export function App() {
   // pixels) into a single stored image under the below layer's
   // id, which becomes the active layer.
   function mergeDrawLayerDown() {
-    if (drawBaseActiveRef.current) return;
     const order = drawLayerOrderRef.current;
     const ai = order.indexOf(drawActiveLayerRef.current);
     if (ai <= 0) return;
@@ -4308,7 +4270,7 @@ export function App() {
   }
 
   function doCropCut() {
-    if (!cropClosedRef.current || drawBaseActiveRef.current) return;
+    if (!cropClosedRef.current) return;
     const stored = extractCropStored();
     if (!stored) return;
     eraseCropRegion();
@@ -4317,7 +4279,7 @@ export function App() {
   }
 
   function doCropCopy() {
-    if (!cropClosedRef.current || drawBaseActiveRef.current) return;
+    if (!cropClosedRef.current) return;
     const stored = extractCropStored();
     if (!stored) return;
     createClipboardLayer(stored);
@@ -4325,7 +4287,7 @@ export function App() {
   }
 
   function doCropDelete() {
-    if (!cropClosedRef.current || drawBaseActiveRef.current) return;
+    if (!cropClosedRef.current) return;
     eraseCropRegion();
     clearCropSelection();
   }
@@ -4358,67 +4320,33 @@ export function App() {
     }
   }
 
-  // Eyedropper: sample what the user actually sees — the source
-  // image with the current tone filter applied and the drawing
-  // layer composited on top — at the pressed point, and adopt
-  // it as the pen color.
-  async function pickDrawColor(clientX: number, clientY: number) {
+  // Eyedropper: sample what the user actually sees — the
+  // visible layer stack flattened (the source image lives in
+  // the initial layer, so the flatten IS the whole picture) —
+  // at the pressed point, and adopt it as the pen color.
+  function pickDrawColor(clientX: number, clientY: number) {
     const disp = drawCurrentRef.current;
-    const url = editorSource.imageUrl ?? editorSource.displayUrl;
-    if (!disp || !url || disp.width <= 0 || disp.height <= 0) return;
+    if (!disp || disp.width <= 0 || disp.height <= 0) return;
     const point = drawPointFromEvent({ clientX, clientY });
     if (!point) return;
-    let img = pickImageRef.current?.url === url ? pickImageRef.current.img : null;
-    if (!img) {
-      img = new Image();
-      img.src = url;
-      try {
-        await img.decode();
-      } catch {
-        return;
-      }
-      pickImageRef.current = { url, img };
-    }
     const canvas = document.createElement("canvas");
-    canvas.width = img.naturalWidth;
-    canvas.height = img.naturalHeight;
+    canvas.width = disp.width;
+    canvas.height = disp.height;
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
-    try {
-      ctx.filter = `brightness(${1 + tone.brightness / 100}) contrast(${1 + tone.contrast / 100}) saturate(${1 + tone.saturation / 100})`;
-    } catch {
-      // Canvas filters are best-effort; sampling proceeds without.
-    }
-    // A hidden base image is not sampled either — the eyedropper
-    // reads what the user actually sees.
-    if (drawBaseVisible) ctx.drawImage(img, 0, 0);
-    try {
-      ctx.filter = "none";
-    } catch {
-      // ignore
-    }
-    // The visible layer stack goes on top, bottom to top, each
-    // layer with its blend mode and opacity — the same
-    // compositing the save export uses.
     compositeDrawLayers(ctx, canvas.width, canvas.height);
     const sx = Math.min(
       canvas.width - 1,
-      Math.max(0, Math.round((point.x / disp.width) * canvas.width)),
+      Math.max(0, Math.round(point.x)),
     );
     const sy = Math.min(
       canvas.height - 1,
-      Math.max(0, Math.round((point.y / disp.height) * canvas.height)),
+      Math.max(0, Math.round(point.y)),
     );
     const d = ctx.getImageData(sx, sy, 1, 1).data;
-    // Canvas filters cannot reference the SVG temperature
-    // filter, so its channel gains are applied to the sampled
-    // pixel directly.
-    const gains = temperatureGains(tone.temperature);
-    const ch = (v: number | undefined, g: number) =>
-      Math.max(0, Math.min(255, Math.round((v ?? 0) * g)));
     const hex =
       "#" +
-      [ch(d[0], gains.r), ch(d[1], gains.g), ch(d[2], gains.b)]
+      [d[0] ?? 0, d[1] ?? 0, d[2] ?? 0]
         .map((v) => v.toString(16).padStart(2, "0"))
         .join("");
     setDrawColor(hex);
@@ -4617,9 +4545,7 @@ export function App() {
     ]);
     drawThumbsRef.current = new Map([[id, null]]);
     setDrawPainted(false);
-    setDrawBaseVisible(true);
-    drawBaseActiveRef.current = false;
-    setDrawBaseActive(false);
+    drawSourceInitPendingRef.current = true;
     syncDrawLayerUI();
   }
 
@@ -8190,17 +8116,13 @@ export function App() {
                         }}
                       />
                     )}
-                    <img
-                      src={editorSource.displayUrl}
-                      alt="加工対象の画像"
-                      draggable={false}
-                      className="h-full w-full object-contain"
-                      style={{
-                        filter: `brightness(${1 + tone.brightness / 100}) contrast(${1 + tone.contrast / 100}) saturate(${1 + tone.saturation / 100})${tone.temperature !== 0 ? " url(#tone-temp-filter)" : ""}`,
-                        transform: processZoom.transform,
-                        display: drawBaseVisible ? undefined : "none",
-                      }}
-                    />
+                    {/* The bottom of the stack is the
+                        checkerboard backdrop above (a repeating
+                        CSS pattern at the source image's size —
+                        never edited, so it costs no image
+                        memory). There is no base <img>: the
+                        source image itself is the initial layer
+                        in the canvas stack. */}
                     {/* Canvas stack (bottom to top): lower
                         composite / current layer / input surface /
                         upper composite. The lower and upper
@@ -8761,102 +8683,6 @@ export function App() {
                             </div>
                           );
                         })}
-                        <div
-                          data-layer-base-row="true"
-                          data-layer-base-active={drawBaseActive || undefined}
-                          onClick={() => selectBaseDrawLayer()}
-                          className="flex w-full cursor-pointer items-center gap-2 px-2 py-1"
-                          style={{
-                            minHeight: "3.25rem",
-                            backgroundColor: drawBaseActive
-                              ? "var(--surface-alt)"
-                              : undefined,
-                          }}
-                        >
-                          <button
-                            type="button"
-                            aria-label="元画像の表示切替"
-                            aria-pressed={drawBaseVisible}
-                            data-layer-base-toggle="true"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setDrawBaseVisible((v) => !v);
-                            }}
-                            className="flex shrink-0 items-center gap-1"
-                          >
-                            <span
-                              aria-hidden="true"
-                              className="flex shrink-0 items-center justify-center rounded-sm border border-[var(--border)] bg-[var(--surface)]"
-                              style={{ width: "1.125rem", height: "1.125rem" }}
-                            >
-                              {drawBaseVisible && (
-                                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                                  <path d="M20 6 9 17l-5-5" />
-                                </svg>
-                              )}
-                            </span>
-                            <span
-                              aria-hidden="true"
-                              className="block shrink-0 overflow-hidden border border-[var(--border)]"
-                              style={{
-                                width: "3rem",
-                                height: "3rem",
-                                opacity: drawBaseVisible ? undefined : 0.4,
-                              }}
-                            >
-                              {editorSource.displayUrl && (
-                                <img
-                                  src={editorSource.displayUrl}
-                                  alt=""
-                                  draggable={false}
-                                  className="h-full w-full object-cover"
-                                />
-                              )}
-                            </span>
-                          </button>
-                          <span
-                            className="min-w-0 flex-1 truncate text-left text-xs font-semibold"
-                            style={{ opacity: drawBaseVisible ? undefined : 0.4 }}
-                            title={editorImageName || "元画像"}
-                          >
-                            {editorImageName || "元画像"}
-                          </span>
-                          <button
-                            type="button"
-                            aria-label="レイヤーを上に移動"
-                            disabled
-                            className="flex items-center justify-center rounded-full border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] disabled:opacity-30"
-                            style={{ width: "2.25rem", height: "2.25rem", minHeight: "2.25rem" }}
-                          >
-                            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                              <path d="m6 15 6-6 6 6" />
-                            </svg>
-                          </button>
-                          <button
-                            type="button"
-                            aria-label="レイヤーを下に移動"
-                            disabled
-                            className="flex items-center justify-center rounded-full border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] disabled:opacity-30"
-                            style={{ width: "2.25rem", height: "2.25rem", minHeight: "2.25rem" }}
-                          >
-                            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                              <path d="m6 9 6 6 6-6" />
-                            </svg>
-                          </button>
-                          <button
-                            type="button"
-                            aria-label="レイヤー削除"
-                            disabled
-                            className="flex items-center justify-center rounded-full border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] disabled:opacity-30"
-                            style={{ width: "2.25rem", height: "2.25rem", minHeight: "2.25rem" }}
-                          >
-                            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                              <path d="M4 7h16" />
-                              <path d="M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2" />
-                              <path d="M6 7l1 13a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1l1-13" />
-                            </svg>
-                          </button>
-                        </div>
                       </div>
                       <div
                         className="grid"
@@ -8929,6 +8755,7 @@ export function App() {
                               contrast: tone.contrast,
                               temperature: tone.temperature,
                               drawing,
+                              drawingFull: true,
                             });
                           } else if (
                             editorSource.kind === "upload" &&
@@ -8942,6 +8769,7 @@ export function App() {
                               contrast: tone.contrast,
                               temperature: tone.temperature,
                               drawing,
+                              drawingFull: true,
                             });
                           }
                         }}
@@ -8971,7 +8799,6 @@ export function App() {
                       type="button"
                       aria-label="描画"
                       aria-pressed={drawOpen}
-                      disabled={drawBaseActive}
                       onClick={() => selectProcessTool("draw")}
                       className="flex items-center justify-center rounded-full disabled:opacity-50"
                       style={{
@@ -8991,7 +8818,6 @@ export function App() {
                       type="button"
                       aria-label="調整"
                       aria-pressed={adjustOpen}
-                      disabled={drawBaseActive}
                       onClick={() => selectProcessTool("adjust")}
                       className="flex items-center justify-center rounded-full disabled:opacity-50"
                       style={{
@@ -9018,7 +8844,6 @@ export function App() {
                       type="button"
                       aria-label="切り抜き"
                       aria-pressed={cropOpen}
-                      disabled={drawBaseActive}
                       onClick={() => selectProcessTool("crop")}
                       className="flex items-center justify-center rounded-full disabled:opacity-50"
                       style={{
@@ -9050,16 +8875,9 @@ export function App() {
                     <button
                       type="button"
                       aria-label="色調"
-                      aria-pressed={toneOpen}
-                      onClick={() => selectProcessTool("tone")}
-                      className="flex items-center justify-center rounded-full"
-                      style={{
-                        width: "3rem",
-                        height: "3rem",
-                        ...(toneOpen
-                          ? { backgroundColor: "var(--accent)", color: "var(--accent-text)" }
-                          : {}),
-                      }}
+                      disabled
+                      className="flex items-center justify-center rounded-full text-[var(--dim)] disabled:opacity-50"
+                      style={{ width: "3rem", height: "3rem" }}
                     >
                       <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                         <path d="M12 22C6.49 22 2 17.51 2 12S6.49 2 12 2s10 4.04 10 9c0 3.31-2.69 6-6 6h-1.77c-.28 0-.5.22-.5.5 0 .12.05.23.13.33.41.47.64 1.06.64 1.67A2.5 2.5 0 0 1 12 22z" />

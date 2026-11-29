@@ -310,6 +310,11 @@ export interface Actions {
       // size, transparent background); composited over the
       // tone-adjusted image when present.
       drawing?: string;
+      // When true, `drawing` is the complete flattened image
+      // (the source image itself is one of the layers): the
+      // backend takes it as the result as-is, without applying
+      // tone or compositing over the source.
+      drawingFull?: boolean;
     };
     response: CreateJobResponse;
   };

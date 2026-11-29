@@ -630,6 +630,7 @@ const ACTIONS = {
         sourceUploadId: srcUpload?.id ?? null,
         brightness, saturation, contrast, temperature,
         drawing,
+        drawingFull: args.drawingFull === true,
         mock: true,
       }),
       loraHashes: null, error: null,
