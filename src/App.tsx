@@ -2308,12 +2308,21 @@ export function App() {
   // The process pane's floating tool menu is exclusive: zero or
   // one tool (draw / adjust / tone / layer) is active at a time.
   // 調整 edits the active layer (blend mode / opacity); 色調 is
-  // the image tone panel.
+  // the image tone panel. Toggling a tool off falls back to the
+  // draw tool — except toggling draw itself off, which leaves
+  // nothing selected.
   function selectProcessTool(tool: "draw" | "adjust" | "tone" | "layer") {
-    setDrawOpen(tool === "draw" ? !drawOpen : false);
-    setAdjustOpen(tool === "adjust" ? !adjustOpen : false);
-    setToneOpen(tool === "tone" ? !toneOpen : false);
-    setLayerOpen(tool === "layer" ? !layerOpen : false);
+    const open = {
+      draw: drawOpen,
+      adjust: adjustOpen,
+      tone: toneOpen,
+      layer: layerOpen,
+    }[tool];
+    const next = !open ? tool : tool === "draw" ? null : "draw";
+    setDrawOpen(next === "draw");
+    setAdjustOpen(next === "adjust");
+    setToneOpen(next === "tone");
+    setLayerOpen(next === "layer");
     setColorPickerOpen(false);
   }
   const [tone, setTone] = useState({ brightness: 0, saturation: 0, contrast: 0, temperature: 0 });
