@@ -8201,7 +8201,7 @@ export function App() {
             {!promptExpanded && (
             <div data-popup-area="true" className="relative shrink-0 border-t border-[var(--border)] bg-[var(--surface)]">
               {editorPopup != null && (
-                <div className="absolute inset-x-0 bottom-full">{editorPopupContent}</div>
+                <div className="absolute inset-x-0 bottom-full z-20">{editorPopupContent}</div>
               )}
               <div
                 className="grid"
@@ -8500,7 +8500,10 @@ export function App() {
                       />
                     )}
                     {/* Layer thumbnail rail: always shown at
-                        the area's bottom-right, one row per
+                        the area's bottom-right, lifted one
+                        popup row height (53px) above the area's
+                        bottom edge so an open tool popup never
+                        covers it. One row per
                         layer (top layer first, mirroring the
                         layer panel), each row the same height
                         as a layer panel row and holding only
@@ -8512,7 +8515,7 @@ export function App() {
                       role="group"
                       aria-label="レイヤーサムネイル"
                       className="absolute z-10 flex flex-col border border-[var(--border)] bg-[var(--surface)]"
-                      style={{ right: "0.5rem", bottom: "0.5rem" }}
+                      style={{ right: "0.5rem", bottom: "calc(0.5rem + 53px)" }}
                     >
                       {drawLayers
                         .map((layer, orderIdx) => ({ layer, orderIdx }))
