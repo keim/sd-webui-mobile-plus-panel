@@ -75,7 +75,32 @@ type DrawLayerData = {
   bbox: DrawBBox | null;
   painted: boolean;
   visible: boolean;
+  // Compositing against the layers below: a canvas
+  // globalCompositeOperation value and an opacity percent.
+  blend: string;
+  alpha: number;
 };
+// Layer blend modes (value = canvas globalCompositeOperation;
+// the CSS mix-blend-mode name is the same except source-over,
+// which is "normal" in CSS).
+const DRAW_BLEND_MODES = [
+  { value: "source-over", label: "通常" },
+  { value: "multiply", label: "乗算" },
+  { value: "screen", label: "スクリーン" },
+  { value: "overlay", label: "オーバーレイ" },
+  { value: "darken", label: "暗い方" },
+  { value: "lighten", label: "明るい方" },
+  { value: "color-dodge", label: "覆い焼き" },
+  { value: "color-burn", label: "焼き込み" },
+  { value: "hard-light", label: "ハードライト" },
+  { value: "soft-light", label: "ソフトライト" },
+  { value: "difference", label: "差分" },
+  { value: "exclusion", label: "除外" },
+  { value: "hue", label: "色相" },
+  { value: "saturation", label: "彩度" },
+  { value: "color", label: "カラー" },
+  { value: "luminosity", label: "輝度" },
+] as const;
 // Cap on drawing layers: every layer is a natural-size bitmap
 // once painted, and mobile browsers bound total canvas memory.
 const DRAW_LAYER_MAX = 5;
@@ -2114,6 +2139,7 @@ export function App() {
       void queryClient.invalidateQueries({ queryKey: ["editorSource"] });
       setTone({ brightness: 0, saturation: 0, contrast: 0, temperature: 0 });
       setToneOpen(false);
+      setAdjustOpen(false);
       setDrawOpen(false);
       setLayerOpen(false);
       resetDrawLayer();
@@ -2276,12 +2302,16 @@ export function App() {
   // percent (-100..100, 0 = untouched). Reset on every entry
   // from the Preview pane.
   const [toneOpen, setToneOpen] = useState(false);
+  const [adjustOpen, setAdjustOpen] = useState(false);
   const [layerOpen, setLayerOpen] = useState(false);
 
   // The process pane's floating tool menu is exclusive: zero or
-  // one tool (draw / tone / layer) is active at a time.
-  function selectProcessTool(tool: "draw" | "tone" | "layer") {
+  // one tool (draw / adjust / tone / layer) is active at a time.
+  // 調整 edits the active layer (blend mode / opacity); 色調 is
+  // the image tone panel.
+  function selectProcessTool(tool: "draw" | "adjust" | "tone" | "layer") {
     setDrawOpen(tool === "draw" ? !drawOpen : false);
+    setAdjustOpen(tool === "adjust" ? !adjustOpen : false);
     setToneOpen(tool === "tone" ? !toneOpen : false);
     setLayerOpen(tool === "layer" ? !layerOpen : false);
     setColorPickerOpen(false);
@@ -2347,8 +2377,8 @@ export function App() {
   // drawing code; the state below only mirrors them for the
   // layer panel's rendering.
   const [drawLayers, setDrawLayers] = useState<
-    { id: number; thumb: string | null; visible: boolean }[]
-  >([{ id: 1, thumb: null, visible: true }]);
+    { id: number; thumb: string | null; visible: boolean; blend: string; alpha: number }[]
+  >([{ id: 1, thumb: null, visible: true, blend: "source-over", alpha: 100 }]);
   const [activeDrawLayerId, setActiveDrawLayerId] = useState(1);
   // The source image sits below the drawing layers as a fixed
   // base "layer": it cannot be selected, moved or deleted, but
@@ -2359,7 +2389,7 @@ export function App() {
   const drawActiveLayerRef = useRef(1);
   const drawLayerDataRef = useRef<Map<number, DrawLayerData>>(
     new Map([
-      [1, { stored: null, bbox: null, painted: false, visible: true }],
+      [1, { stored: null, bbox: null, painted: false, visible: true, blend: "source-over", alpha: 100 }],
     ]),
   );
   const drawThumbsRef = useRef<Map<number, string | null>>(
@@ -3430,6 +3460,8 @@ export function App() {
         id,
         thumb: drawThumbsRef.current.get(id) ?? null,
         visible: drawLayerDataRef.current.get(id)?.visible ?? true,
+        blend: drawLayerDataRef.current.get(id)?.blend ?? "source-over",
+        alpha: drawLayerDataRef.current.get(id)?.alpha ?? 100,
       })),
     );
     setActiveDrawLayerId(drawActiveLayerRef.current);
@@ -3520,7 +3552,19 @@ export function App() {
       ctx.clearRect(0, 0, canvas.width, canvas.height);
       for (const id of ids) {
         const d = drawLayerDataRef.current.get(id);
-        if (d?.stored && d.visible) drawStoredImage(ctx, d.stored);
+        if (d?.stored && d.visible) {
+          // Each layer blends / fades against what is already in
+          // the composite below it. (The composite is later drawn
+          // over the rest of the stack as-is, so the bottom layer
+          // of a composite does not blend against the content
+          // under the composite itself.)
+          ctx.globalAlpha = Math.max(0, Math.min(100, d.alpha)) / 100;
+          ctx.globalCompositeOperation =
+            d.blend as GlobalCompositeOperation;
+          drawStoredImage(ctx, d.stored);
+          ctx.globalAlpha = 1;
+          ctx.globalCompositeOperation = "source-over";
+        }
       }
     };
     paint(drawLowerRef.current, ai > 0 ? order.slice(0, ai) : []);
@@ -3553,6 +3597,8 @@ export function App() {
       bbox: null,
       painted: false,
       visible: true,
+      blend: "source-over",
+      alpha: 100,
     });
     drawThumbsRef.current.set(id, null);
     drawActiveLayerRef.current = id;
@@ -3608,11 +3654,47 @@ export function App() {
     rebuildDrawComposites();
   }
 
-  function activeDrawLayerVisible(): boolean {
-    return (
-      drawLayerDataRef.current.get(drawActiveLayerRef.current)?.visible ??
-      true
-    );
+  // The active layer's blend mode / opacity, edited from the
+  // 調整 panel. The record is written directly and the UI mirror
+  // re-renders; the active canvas follows through its style.
+  function setActiveDrawBlend(blend: string) {
+    const data = drawLayerDataRef.current.get(drawActiveLayerRef.current);
+    if (!data) return;
+    data.blend = blend;
+    syncDrawLayerUI();
+  }
+
+  function setActiveDrawAlpha(alpha: number) {
+    const data = drawLayerDataRef.current.get(drawActiveLayerRef.current);
+    if (!data) return;
+    data.alpha = Math.max(0, Math.min(100, Math.round(alpha) || 0));
+    syncDrawLayerUI();
+  }
+
+  // Composite every visible drawing layer, bottom to top, onto
+  // a full-size context, each with its own blend mode and
+  // opacity (the active layer from its live canvas, the others
+  // from their stored images). Shared by the save export and the
+  // eyedropper so the flattened result always matches.
+  function compositeDrawLayers(
+    ctx: CanvasRenderingContext2D,
+    w: number,
+    h: number,
+  ) {
+    for (const id of drawLayerOrderRef.current) {
+      const d = drawLayerDataRef.current.get(id);
+      if (!d || !d.visible) continue;
+      ctx.globalAlpha = Math.max(0, Math.min(100, d.alpha)) / 100;
+      ctx.globalCompositeOperation = d.blend as GlobalCompositeOperation;
+      if (id === drawActiveLayerRef.current) {
+        const c = drawCurrentRef.current;
+        if (c) ctx.drawImage(c, 0, 0, w, h);
+      } else if (d.stored) {
+        drawStoredImage(ctx, d.stored);
+      }
+      ctx.globalAlpha = 1;
+      ctx.globalCompositeOperation = "source-over";
+    }
   }
 
   // Duplicate the active layer directly above itself; the copy
@@ -3641,6 +3723,8 @@ export function App() {
       bbox: src.bbox ? { ...src.bbox } : null,
       painted: src.painted,
       visible: src.visible,
+      blend: src.blend,
+      alpha: src.alpha,
     });
     drawThumbsRef.current.set(id, drawThumbsRef.current.get(srcId) ?? null);
     const ai = order.indexOf(srcId);
@@ -3872,17 +3956,10 @@ export function App() {
     } catch {
       // ignore
     }
-    // The visible layer stack goes on top, in stack order: the
-    // lower composite, the current layer (when visible), the
-    // upper composite — the same compositing the save export
-    // uses.
-    for (const c of [
-      drawLowerRef.current,
-      activeDrawLayerVisible() ? drawCurrentRef.current : null,
-      drawUpperRef.current,
-    ]) {
-      if (c) ctx.drawImage(c, 0, 0, canvas.width, canvas.height);
-    }
+    // The visible layer stack goes on top, bottom to top, each
+    // layer with its blend mode and opacity — the same
+    // compositing the save export uses.
+    compositeDrawLayers(ctx, canvas.width, canvas.height);
     const sx = Math.min(
       canvas.width - 1,
       Math.max(0, Math.round((point.x / disp.width) * canvas.width)),
@@ -4094,7 +4171,7 @@ export function App() {
     drawLayerOrderRef.current = [id];
     drawActiveLayerRef.current = id;
     drawLayerDataRef.current = new Map([
-      [id, { stored: null, bbox: null, painted: false, visible: true }],
+      [id, { stored: null, bbox: null, painted: false, visible: true, blend: "source-over", alpha: 100 }],
     ]);
     drawThumbsRef.current = new Map([[id, null]]);
     setDrawPainted(false);
@@ -4116,26 +4193,17 @@ export function App() {
 
   // The drawing layers as a raw base64 PNG (natural size, real
   // colors + alpha over transparency) for createEditedJob: the
-  // whole stack flattened in order — lower composite, current
-  // layer, upper composite — onto a full-size transparent
-  // canvas. The composites are rebuilt first so the flatten can
-  // never run on a stale split.
+  // whole visible stack flattened bottom to top, each layer
+  // with its own blend mode and opacity.
   function exportDrawBase64(): string | null {
     const canvas = drawCurrentRef.current;
     if (!canvas) return null;
-    rebuildDrawComposites();
     const out = document.createElement("canvas");
     out.width = canvas.width;
     out.height = canvas.height;
     const ctx = out.getContext("2d");
     if (!ctx) return null;
-    for (const c of [
-      drawLowerRef.current,
-      activeDrawLayerVisible() ? canvas : null,
-      drawUpperRef.current,
-    ]) {
-      if (c) ctx.drawImage(c, 0, 0);
-    }
+    compositeDrawLayers(ctx, out.width, out.height);
     const url = out.toDataURL("image/png");
     return url.split(",")[1] ?? null;
   }
@@ -6713,6 +6781,20 @@ export function App() {
   // composites bake hidden inactive layers out at rebuild time.
   const activeLayerVisible =
     drawLayers.find((l) => l.id === activeDrawLayerId)?.visible ?? true;
+  // The active layer's blend mode / opacity: the current and
+  // input canvases carry them as style (opacity + mix-blend-mode,
+  // whose "normal" is canvas's "source-over").
+  const activeLayerEntry = drawLayers.find(
+    (l) => l.id === activeDrawLayerId,
+  );
+  const activeBlend = activeLayerEntry?.blend ?? "source-over";
+  const activeAlpha = activeLayerEntry?.alpha ?? 100;
+  const activeBlendStyle = {
+    opacity: activeAlpha / 100,
+    mixBlendMode: (activeBlend === "source-over"
+      ? "normal"
+      : activeBlend) as React.CSSProperties["mixBlendMode"],
+  };
 
   // Color-temperature preview: an SVG feColorMatrix with the
   // shared channel gains, referenced from the image's CSS filter
@@ -7722,6 +7804,7 @@ export function App() {
                           visibility: activeLayerVisible
                             ? undefined
                             : "hidden",
+                          ...activeBlendStyle,
                         }}
                       />
                     )}
@@ -7748,6 +7831,7 @@ export function App() {
                           visibility: activeLayerVisible
                             ? undefined
                             : "hidden",
+                          ...activeBlendStyle,
                         }}
                       />
                     )}
@@ -7924,6 +8008,55 @@ export function App() {
                     >
                       {editError}
                     </p>
+                  )}
+                  {adjustOpen && (
+                    <div
+                      className="absolute inset-x-0 z-10 grid items-end border-t border-[var(--border)] bg-[var(--surface)] px-4 py-3"
+                      role="group"
+                      aria-label="レイヤー調整"
+                      style={{
+                        bottom: "4.25rem",
+                        gridTemplateColumns: "1fr 2fr",
+                        gap: "0.75rem",
+                      }}
+                    >
+                      <label className="grid gap-1">
+                        <span className="text-[10px] leading-tight text-[var(--dim)]">
+                          演算方法
+                        </span>
+                        <select
+                          aria-label="レイヤーの演算方法"
+                          value={activeBlend}
+                          onChange={(e) => setActiveDrawBlend(e.target.value)}
+                          className="w-full border border-[var(--border)] bg-[var(--surface)] px-2 text-sm text-[var(--fg)]"
+                          style={{ height: "2.5rem" }}
+                        >
+                          {DRAW_BLEND_MODES.map((m) => (
+                            <option key={m.value} value={m.value}>
+                              {m.label}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      <div className="grid gap-1">
+                        <span className="text-[10px] leading-tight text-[var(--dim)]">
+                          アルファ {activeAlpha}%
+                        </span>
+                        <input
+                          type="range"
+                          min={0}
+                          max={100}
+                          step={1}
+                          aria-label="レイヤーのアルファ"
+                          value={activeAlpha}
+                          onChange={(e) =>
+                            setActiveDrawAlpha(Number(e.target.value))
+                          }
+                          className="w-full"
+                          style={{ height: "2.5rem" }}
+                        />
+                      </div>
+                    </div>
                   )}
                   {toneOpen && (
                     <div
@@ -8329,13 +8462,13 @@ export function App() {
                     <button
                       type="button"
                       aria-label="調整"
-                      aria-pressed={toneOpen}
-                      onClick={() => selectProcessTool("tone")}
+                      aria-pressed={adjustOpen}
+                      onClick={() => selectProcessTool("adjust")}
                       className="flex items-center justify-center rounded-full"
                       style={{
                         width: "3rem",
                         height: "3rem",
-                        ...(toneOpen
+                        ...(adjustOpen
                           ? { backgroundColor: "var(--accent)", color: "var(--accent-text)" }
                           : {}),
                       }}
@@ -8375,6 +8508,28 @@ export function App() {
                         <rect x="3" y="3" width="18" height="18" rx="1" />
                         <path d="M3 12h18" />
                         <path d="M12 12v9" />
+                      </svg>
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="色調"
+                      aria-pressed={toneOpen}
+                      onClick={() => selectProcessTool("tone")}
+                      className="flex items-center justify-center rounded-full"
+                      style={{
+                        width: "3rem",
+                        height: "3rem",
+                        ...(toneOpen
+                          ? { backgroundColor: "var(--accent)", color: "var(--accent-text)" }
+                          : {}),
+                      }}
+                    >
+                      <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                        <path d="M12 22C6.49 22 2 17.51 2 12S6.49 2 12 2s10 4.04 10 9c0 3.31-2.69 6-6 6h-1.77c-.28 0-.5.22-.5.5 0 .12.05.23.13.33.41.47.64 1.06.64 1.67A2.5 2.5 0 0 1 12 22z" />
+                        <circle cx="13.5" cy="6.5" r="1" fill="currentColor" stroke="none" />
+                        <circle cx="17.5" cy="10.5" r="1" fill="currentColor" stroke="none" />
+                        <circle cx="8.5" cy="7.5" r="1" fill="currentColor" stroke="none" />
+                        <circle cx="6.5" cy="12.5" r="1" fill="currentColor" stroke="none" />
                       </svg>
                     </button>
                     <button
@@ -8609,6 +8764,7 @@ export function App() {
                     onClick={() => {
                       setTone({ brightness: 0, saturation: 0, contrast: 0, temperature: 0 });
                       setToneOpen(false);
+                      setAdjustOpen(false);
                       setDrawOpen(false);
                       setLayerOpen(false);
                       setColorPickerOpen(false);
