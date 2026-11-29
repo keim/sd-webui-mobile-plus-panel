@@ -2152,6 +2152,7 @@ export function App() {
       setAdjustOpen(false);
       setDrawOpen(false);
       setLayerOpen(false);
+      setCropOpen(false);
       resetDrawLayer();
       setEditError(null);
       switchTab("editor");
@@ -2314,19 +2315,27 @@ export function App() {
   const [toneOpen, setToneOpen] = useState(false);
   const [adjustOpen, setAdjustOpen] = useState(false);
   const [layerOpen, setLayerOpen] = useState(false);
+  const [cropOpen, setCropOpen] = useState(false);
+  // Free-range selection （切り取り）: whether the polygon has
+  // been closed (the cut / copy / delete buttons enable on it).
+  const [cropClosed, setCropClosed] = useState(false);
 
   // The process pane's floating tool menu is exclusive: zero or
-  // one tool (draw / adjust / tone / layer) is active at a time.
-  // 調整 edits the active layer (blend mode / opacity); 色調 is
-  // the image tone panel. Toggling a tool off falls back to the
-  // draw tool — except toggling draw itself off, which leaves
-  // nothing selected.
-  function selectProcessTool(tool: "draw" | "adjust" | "tone" | "layer") {
+  // one tool (draw / adjust / tone / layer / crop) is active at
+  // a time. 調整 edits the active layer (blend mode / opacity);
+  // 色調 is the image tone panel. Toggling a tool off falls
+  // back to the draw tool — except toggling draw itself off,
+  // which leaves nothing selected. Leaving the crop tool
+  // discards the in-progress selection.
+  function selectProcessTool(
+    tool: "draw" | "adjust" | "tone" | "layer" | "crop",
+  ) {
     const open = {
       draw: drawOpen,
       adjust: adjustOpen,
       tone: toneOpen,
       layer: layerOpen,
+      crop: cropOpen,
     }[tool];
     const next = !open
       ? tool
@@ -2335,10 +2344,12 @@ export function App() {
         : drawBaseActive
           ? null
           : "draw";
+    if (cropOpen && next !== "crop") clearCropSelection();
     setDrawOpen(next === "draw");
     setAdjustOpen(next === "adjust");
     setToneOpen(next === "tone");
     setLayerOpen(next === "layer");
+    setCropOpen(next === "crop");
     setColorPickerOpen(false);
   }
   const [tone, setTone] = useState({ brightness: 0, saturation: 0, contrast: 0, temperature: 0 });
@@ -2433,6 +2444,20 @@ export function App() {
   // original immediate per-segment painting.
   const drawPreviewRef = useRef<HTMLCanvasElement | null>(null);
   const drawPointsRef = useRef<{ x: number; y: number }[]>([]);
+  // Free-range selection （切り取り）: the tapped polygon points
+  // in natural coordinates, whether it is closed, the tap
+  // candidate in progress (a second finger or real movement
+  // cancels it — pinch zoom stays live, long-press does
+  // nothing), and the natural-px-per-display-px scale used to
+  // size the overlay markers.
+  const cropPointsRef = useRef<{ x: number; y: number }[]>([]);
+  const cropClosedRef = useRef(false);
+  const cropPointersRef = useRef<Set<number>>(new Set());
+  const cropTapRef = useRef<{
+    pointerId: number;
+    point: { x: number; y: number; scale: number };
+  } | null>(null);
+  const cropScaleRef = useRef(1);
   const drawStrokeStyleRef = useRef<{
     color: string;
     alpha: number;
@@ -4027,6 +4052,284 @@ export function App() {
     }
   }
 
+  // --- Free-range selection （切り取り） ---
+  // The polygon overlay lives on the preview canvas in natural
+  // coordinates, so the CSS zoom transform carries it with the
+  // image and pinching needs no redraw.
+  function renderCropOverlay() {
+    const disp = drawPreviewRef.current;
+    if (!disp) return;
+    const ctx = disp.getContext("2d");
+    if (!ctx) return;
+    ctx.globalCompositeOperation = "source-over";
+    ctx.globalAlpha = 1;
+    ctx.clearRect(0, 0, disp.width, disp.height);
+    const points = cropPointsRef.current;
+    if (points.length === 0) return;
+    const s = cropScaleRef.current || 1;
+    const closed = cropClosedRef.current;
+    const firstPoint = points[0];
+    if (!firstPoint) return;
+    ctx.lineJoin = "round";
+    ctx.lineCap = "round";
+    ctx.beginPath();
+    ctx.moveTo(firstPoint.x, firstPoint.y);
+    for (let i = 1; i < points.length; i++) {
+      const p = points[i];
+      if (p) ctx.lineTo(p.x, p.y);
+    }
+    if (closed) ctx.closePath();
+    if (closed) {
+      ctx.fillStyle = "rgba(255, 255, 255, 0.16)";
+      ctx.fill();
+    }
+    // Double stroke (dark under, white over) so the outline
+    // reads on any image content.
+    ctx.strokeStyle = "rgba(0, 0, 0, 0.55)";
+    ctx.lineWidth = 3.5 * s;
+    ctx.stroke();
+    ctx.strokeStyle = "#ffffff";
+    ctx.lineWidth = 1.75 * s;
+    ctx.stroke();
+    points.forEach((p, i) => {
+      const hint = i === 0 && !closed && points.length >= 3;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, (hint ? 7 : 4.5) * s, 0, Math.PI * 2);
+      ctx.fillStyle = "#ffffff";
+      ctx.fill();
+      ctx.strokeStyle = "rgba(0, 0, 0, 0.55)";
+      ctx.lineWidth = 1.75 * s;
+      ctx.stroke();
+    });
+  }
+
+  function clearCropSelection() {
+    cropPointsRef.current = [];
+    cropClosedRef.current = false;
+    cropTapRef.current = null;
+    cropPointersRef.current.clear();
+    setCropClosed(false);
+    const disp = drawPreviewRef.current;
+    if (disp) {
+      const ctx = disp.getContext("2d");
+      if (ctx) ctx.clearRect(0, 0, disp.width, disp.height);
+    }
+  }
+
+  function registerCropTap(point: { x: number; y: number; scale: number }) {
+    if (cropClosedRef.current) return;
+    const points = cropPointsRef.current;
+    const first = points[0];
+    // Tapping near the first point (within 24 display px) with
+    // 3+ points closes the polygon into the selection.
+    if (first && points.length >= 3) {
+      const displayDist =
+        Math.hypot(point.x - first.x, point.y - first.y) /
+        (point.scale || 1);
+      if (displayDist <= 24) {
+        cropClosedRef.current = true;
+        setCropClosed(true);
+        renderCropOverlay();
+        return;
+      }
+    }
+    points.push({ x: point.x, y: point.y });
+    renderCropOverlay();
+  }
+
+  function onCropPointerDown(e: ReactPointerEvent<HTMLCanvasElement>) {
+    if (!cropOpen) return;
+    cropPointersRef.current.add(e.pointerId);
+    // A second finger is a pinch, never a tap.
+    if (cropPointersRef.current.size > 1) {
+      cropTapRef.current = null;
+      return;
+    }
+    const point = drawPointFromEvent(e);
+    if (!point) return;
+    e.preventDefault();
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // Synthetic or already-released pointer: taps still work.
+    }
+    cropScaleRef.current = point.scale || 1;
+    cropTapRef.current = { pointerId: e.pointerId, point };
+  }
+
+  function onCropPointerMove(e: ReactPointerEvent<HTMLCanvasElement>) {
+    const tap = cropTapRef.current;
+    if (!tap || tap.pointerId !== e.pointerId) return;
+    // Real movement is a pan/pinch gesture, not a tap.
+    const point = drawPointFromEvent(e);
+    if (
+      point &&
+      Math.hypot(point.x - tap.point.x, point.y - tap.point.y) /
+        (tap.point.scale || 1) >
+        12
+    ) {
+      cropTapRef.current = null;
+    }
+  }
+
+  function onCropPointerUp(e: ReactPointerEvent<HTMLCanvasElement>) {
+    cropPointersRef.current.delete(e.pointerId);
+    const tap = cropTapRef.current;
+    cropTapRef.current = null;
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+    if (tap && tap.pointerId === e.pointerId) registerCropTap(tap.point);
+  }
+
+  function onCropPointerCancel(e: ReactPointerEvent<HTMLCanvasElement>) {
+    cropPointersRef.current.delete(e.pointerId);
+    if (cropTapRef.current?.pointerId === e.pointerId) {
+      cropTapRef.current = null;
+    }
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+  }
+
+  function cropPolygonBBox(points: { x: number; y: number }[]): DrawBBox {
+    const canvas = drawCurrentRef.current;
+    const w = canvas?.width ?? 0;
+    const h = canvas?.height ?? 0;
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const p of points) {
+      minX = Math.min(minX, p.x);
+      minY = Math.min(minY, p.y);
+      maxX = Math.max(maxX, p.x);
+      maxY = Math.max(maxY, p.y);
+    }
+    return {
+      minX: Math.max(0, Math.floor(minX)),
+      minY: Math.max(0, Math.floor(minY)),
+      maxX: Math.min(w, Math.ceil(maxX)),
+      maxY: Math.min(h, Math.ceil(maxY)),
+    };
+  }
+
+  function traceCropPath(
+    ctx: CanvasRenderingContext2D,
+    points: { x: number; y: number }[],
+    dx: number,
+    dy: number,
+  ) {
+    const firstPoint = points[0];
+    if (!firstPoint) return;
+    ctx.beginPath();
+    ctx.moveTo(firstPoint.x + dx, firstPoint.y + dy);
+    for (let i = 1; i < points.length; i++) {
+      const p = points[i];
+      if (p) ctx.lineTo(p.x + dx, p.y + dy);
+    }
+    ctx.closePath();
+  }
+
+  // The cutout image: the active layer's pixels inside the
+  // polygon, cropped to the polygon's bounding box with the
+  // polygon applied as alpha — exactly a stored layer image.
+  function extractCropStored(): DrawStoredImage | null {
+    const src = drawCurrentRef.current;
+    const points = cropPointsRef.current;
+    if (!src || points.length < 3) return null;
+    const bb = cropPolygonBBox(points);
+    const w = bb.maxX - bb.minX;
+    const h = bb.maxY - bb.minY;
+    if (w <= 0 || h <= 0) return null;
+    const out = document.createElement("canvas");
+    out.width = w;
+    out.height = h;
+    const octx = out.getContext("2d");
+    if (!octx) return null;
+    octx.drawImage(src, -bb.minX, -bb.minY);
+    const mask = document.createElement("canvas");
+    mask.width = w;
+    mask.height = h;
+    const mctx = mask.getContext("2d");
+    if (!mctx) return null;
+    traceCropPath(mctx, points, -bb.minX, -bb.minY);
+    mctx.fillStyle = "#ffffff";
+    mctx.fill();
+    octx.globalCompositeOperation = "destination-in";
+    octx.drawImage(mask, 0, 0);
+    octx.globalCompositeOperation = "source-over";
+    return { image: out, x: bb.minX, y: bb.minY, w, h };
+  }
+
+  // Make the selected region of the active layer transparent.
+  function eraseCropRegion() {
+    const canvas = drawCurrentRef.current;
+    const ctx = canvas?.getContext("2d");
+    if (!canvas || !ctx || cropPointsRef.current.length < 3) return;
+    traceCropPath(ctx, cropPointsRef.current, 0, 0);
+    ctx.globalCompositeOperation = "destination-out";
+    ctx.fillStyle = "#000000";
+    ctx.fill();
+    ctx.globalCompositeOperation = "source-over";
+    noteActiveDrawLayerPainted();
+  }
+
+  // Cut / copy land the extracted image on a new layer (the
+  // clipboard layer) directly above the source layer, which
+  // becomes the active layer; the selection is cleared.
+  function createClipboardLayer(stored: DrawStoredImage) {
+    const order = drawLayerOrderRef.current;
+    if (order.length >= DRAW_LAYER_MAX) return;
+    stashActiveDrawLayer();
+    const srcId = drawActiveLayerRef.current;
+    const id = drawLayerSeqRef.current++;
+    drawLayerDataRef.current.set(id, {
+      stored,
+      bbox: {
+        minX: stored.x,
+        minY: stored.y,
+        maxX: stored.x + stored.w,
+        maxY: stored.y + stored.h,
+      },
+      painted: true,
+      visible: true,
+      blend: "source-over",
+      alpha: 100,
+    });
+    const ai = order.indexOf(srcId);
+    order.splice(ai + 1, 0, id);
+    drawActiveLayerRef.current = id;
+    loadDrawLayerToCanvas(id);
+    drawThumbsRef.current.set(id, makeDrawThumb());
+    setDrawPainted(anyDrawLayerPainted());
+    syncDrawLayerUI();
+    rebuildDrawComposites();
+  }
+
+  function doCropCut() {
+    if (!cropClosedRef.current || drawBaseActiveRef.current) return;
+    const stored = extractCropStored();
+    if (!stored) return;
+    eraseCropRegion();
+    createClipboardLayer(stored);
+    clearCropSelection();
+  }
+
+  function doCropCopy() {
+    if (!cropClosedRef.current || drawBaseActiveRef.current) return;
+    const stored = extractCropStored();
+    if (!stored) return;
+    createClipboardLayer(stored);
+    clearCropSelection();
+  }
+
+  function doCropDelete() {
+    if (!cropClosedRef.current || drawBaseActiveRef.current) return;
+    eraseCropRegion();
+    clearCropSelection();
+  }
+
   // Pointer-up for a pen stroke: the accumulated path is stroked
   // onto the layer canvas in ONE call — uniform alpha along the
   // stroke, no build-up at segment joints or self-crossings —
@@ -4290,6 +4593,7 @@ export function App() {
   // unmounted canvases take their pixels with them.
   function resetDrawLayer() {
     discardDrawPreview();
+    clearCropSelection();
     const clear = (canvas: HTMLCanvasElement | null) => {
       if (!canvas) return;
       const ctx = canvas.getContext("2d");
@@ -7955,10 +8259,10 @@ export function App() {
                         aria-label="描画エリア"
                         width={drawNatural.w}
                         height={drawNatural.h}
-                        onPointerDown={onDrawPointerDown}
-                        onPointerMove={onDrawPointerMove}
-                        onPointerUp={onDrawPointerUp}
-                        onPointerCancel={onDrawPointerCancel}
+                        onPointerDown={cropOpen ? onCropPointerDown : onDrawPointerDown}
+                        onPointerMove={cropOpen ? onCropPointerMove : onDrawPointerMove}
+                        onPointerUp={cropOpen ? onCropPointerUp : onDrawPointerUp}
+                        onPointerCancel={cropOpen ? onCropPointerCancel : onDrawPointerCancel}
                         className="absolute"
                         style={{
                           left: drawRect.left,
@@ -7971,7 +8275,12 @@ export function App() {
                           visibility: activeLayerVisible
                             ? undefined
                             : "hidden",
-                          ...activeBlendStyle,
+                          // In crop mode this canvas carries the
+                          // selection overlay, which must render
+                          // unblended at full opacity.
+                          ...(cropOpen
+                            ? { opacity: 1, mixBlendMode: "normal" as const }
+                            : activeBlendStyle),
                         }}
                       />
                     )}
@@ -8230,6 +8539,76 @@ export function App() {
                           />
                         </div>
                       ))}
+                    </div>
+                  )}
+                  {cropOpen && (
+                    <div
+                      className="absolute inset-x-0 z-10 border-t border-[var(--border)] bg-[var(--surface)] px-4 py-3"
+                      role="group"
+                      aria-label="切り取り操作"
+                      style={{ bottom: "4.25rem" }}
+                    >
+                      <div className="grid grid-cols-4 gap-2">
+                        <button
+                          type="button"
+                          aria-label="選択範囲を切り取り"
+                          disabled={!cropClosed || drawLayers.length >= DRAW_LAYER_MAX}
+                          onClick={doCropCut}
+                          className="flex flex-col items-center justify-center gap-1 rounded-[var(--radius)] border border-[var(--border)] px-1 py-2 text-[11px] leading-tight text-[var(--text)] disabled:opacity-40"
+                          style={{ minHeight: "3.25rem" }}
+                        >
+                          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                            <circle cx="6" cy="6" r="3" />
+                            <path d="M8.12 8.12 12 12" />
+                            <path d="M20 4 8.12 15.88" />
+                            <circle cx="6" cy="18" r="3" />
+                            <path d="M14.8 14.8 20 20" />
+                          </svg>
+                          切り取り
+                        </button>
+                        <button
+                          type="button"
+                          aria-label="選択範囲をコピー"
+                          disabled={!cropClosed || drawLayers.length >= DRAW_LAYER_MAX}
+                          onClick={doCropCopy}
+                          className="flex flex-col items-center justify-center gap-1 rounded-[var(--radius)] border border-[var(--border)] px-1 py-2 text-[11px] leading-tight text-[var(--text)] disabled:opacity-40"
+                          style={{ minHeight: "3.25rem" }}
+                        >
+                          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                            <rect x="9" y="9" width="12" height="12" rx="2" />
+                            <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+                          </svg>
+                          コピー
+                        </button>
+                        <button
+                          type="button"
+                          aria-label="貼り付け"
+                          disabled
+                          className="flex flex-col items-center justify-center gap-1 rounded-[var(--radius)] border border-[var(--border)] px-1 py-2 text-[11px] leading-tight text-[var(--text)] disabled:opacity-40"
+                          style={{ minHeight: "3.25rem" }}
+                        >
+                          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                            <rect x="8" y="2" width="8" height="4" rx="1" />
+                            <path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2" />
+                          </svg>
+                          貼り付け
+                        </button>
+                        <button
+                          type="button"
+                          aria-label="選択範囲を削除"
+                          disabled={!cropClosed}
+                          onClick={doCropDelete}
+                          className="flex flex-col items-center justify-center gap-1 rounded-[var(--radius)] border border-[var(--border)] px-1 py-2 text-[11px] leading-tight text-[var(--text)] disabled:opacity-40"
+                          style={{ minHeight: "3.25rem" }}
+                        >
+                          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                            <path d="M3 6h18" />
+                            <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6" />
+                            <path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
+                          </svg>
+                          削除
+                        </button>
+                      </div>
                     </div>
                   )}
                   {layerOpen && (
@@ -8638,9 +9017,17 @@ export function App() {
                     <button
                       type="button"
                       aria-label="切り抜き"
-                      disabled
-                      className="flex items-center justify-center rounded-full text-[var(--dim)] disabled:opacity-50"
-                      style={{ width: "3rem", height: "3rem" }}
+                      aria-pressed={cropOpen}
+                      disabled={drawBaseActive}
+                      onClick={() => selectProcessTool("crop")}
+                      className="flex items-center justify-center rounded-full disabled:opacity-50"
+                      style={{
+                        width: "3rem",
+                        height: "3rem",
+                        ...(cropOpen
+                          ? { backgroundColor: "var(--accent)", color: "var(--accent-text)" }
+                          : {}),
+                      }}
                     >
                       <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                         <path d="M6 2v14a2 2 0 0 0 2 2h14" />
@@ -8917,6 +9304,7 @@ export function App() {
                       setAdjustOpen(false);
                       setDrawOpen(false);
                       setLayerOpen(false);
+                      setCropOpen(false);
                       setColorPickerOpen(false);
                       setDrawTool("pen");
                       resetDrawLayer();
