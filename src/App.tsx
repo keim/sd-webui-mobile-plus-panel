@@ -8444,10 +8444,10 @@ export function App() {
                         aria-label="描画色"
                         aria-pressed={colorPickerOpen}
                         onClick={() => setColorPickerOpen((v) => !v)}
-                        className="flex flex-col items-center justify-center gap-1 px-1 py-1"
+                        className="flex flex-col items-center justify-center gap-0.5 px-1 py-0"
                         style={{ minHeight: "3.25rem" }}
                       >
-                        <span className="text-[10px] leading-tight text-[var(--dim)]">色</span>
+                        <span className="text-xs font-semibold leading-none">色</span>
                         <span
                           aria-hidden="true"
                           data-draw-swatch="true"
@@ -8456,10 +8456,10 @@ export function App() {
                         />
                       </button>
                       <label
-                        className="flex flex-col items-center justify-center gap-1 px-2 py-1"
+                        className="flex flex-col items-center justify-center gap-0.5 px-2 py-0"
                         style={{ minHeight: "3.25rem" }}
                       >
-                        <span className="text-[10px] leading-tight text-[var(--dim)]">
+                        <span className="text-xs font-semibold leading-none">
                           アルファ {drawAlpha}%
                         </span>
                         <input
@@ -8474,10 +8474,10 @@ export function App() {
                         />
                       </label>
                       <label
-                        className="flex flex-col items-center justify-center gap-1 px-2 py-1"
+                        className="flex flex-col items-center justify-center gap-0.5 px-2 py-0"
                         style={{ minHeight: "3.25rem" }}
                       >
-                        <span className="text-[10px] leading-tight text-[var(--dim)]">
+                        <span className="text-xs font-semibold leading-none">
                           太さ {drawBrush}
                         </span>
                         <input
@@ -8506,10 +8506,10 @@ export function App() {
                         onClick={() =>
                           setDrawTool((t) => (t === "pen" ? "eraser" : "pen"))
                         }
-                        className="flex flex-col items-center justify-center gap-1 px-1 py-1"
+                        className="flex flex-col items-center justify-center gap-0.5 px-1 py-0"
                         style={{ minHeight: "3.25rem" }}
                       >
-                        <span className="text-[10px] leading-tight text-[var(--dim)]">モード</span>
+                        <span className="text-xs font-semibold leading-none">モード</span>
                         <span className="text-sm font-semibold leading-tight">
                           {drawTool === "eraser" ? "消しゴム" : "ペン"}
                         </span>
@@ -8527,17 +8527,16 @@ export function App() {
                   )}
                   {adjustOpen && (
                     <div
-                      className="absolute inset-x-0 z-10 grid items-end border-t border-[var(--border)] bg-[var(--surface)] px-4 py-3"
+                      className="absolute inset-x-0 z-10 grid border-t border-[var(--border)] bg-[var(--surface)]"
                       role="group"
                       aria-label="レイヤー調整"
                       style={{
                         bottom: "4.25rem",
                         gridTemplateColumns: "1fr 2fr",
-                        gap: "0.75rem",
                       }}
                     >
-                      <label className="grid gap-1">
-                        <span className="text-[10px] leading-tight text-[var(--dim)]">
+                      <label className="flex flex-col items-center justify-center gap-0.5 px-1" style={{ minHeight: "3.25rem" }}>
+                        <span className="text-xs font-semibold leading-none">
                           演算方法
                         </span>
                         <select
@@ -8545,7 +8544,7 @@ export function App() {
                           value={activeBlend}
                           onChange={(e) => setActiveDrawBlend(e.target.value)}
                           className="w-full border border-[var(--border)] bg-[var(--surface)] px-2 text-sm text-[var(--fg)]"
-                          style={{ height: "2.5rem" }}
+                          
                         >
                           {DRAW_BLEND_MODES.map((m) => (
                             <option key={m.value} value={m.value}>
@@ -8554,8 +8553,8 @@ export function App() {
                           ))}
                         </select>
                       </label>
-                      <div className="grid gap-1">
-                        <span className="text-[10px] leading-tight text-[var(--dim)]">
+                      <div className="flex flex-col items-center justify-center gap-0.5 px-1" style={{ minHeight: "3.25rem" }}>
+                        <span className="text-xs font-semibold leading-none">
                           アルファ {activeAlpha}%
                         </span>
                         <input
@@ -8569,16 +8568,16 @@ export function App() {
                             setActiveDrawAlpha(Number(e.target.value))
                           }
                           className="w-full"
-                          style={{ height: "2.5rem" }}
+                          
                         />
                       </div>
                     </div>
                   )}
                   {toneOpen && (
                     <div
-                      className="absolute inset-x-0 z-10 grid gap-3 border-t border-[var(--border)] bg-[var(--surface)] px-4 py-3"
+                      className="absolute inset-x-0 z-10 grid border-t border-[var(--border)] bg-[var(--surface)]"
                       aria-label="色調調整"
-                      style={{ bottom: "4.25rem" }}
+                      style={{ bottom: "4.25rem", gridTemplateColumns: "repeat(4, minmax(0, 1fr))" }}
                     >
                       {(
                         [
@@ -8588,8 +8587,8 @@ export function App() {
                           ["temperature", "色温度"],
                         ] as const
                       ).map(([key, label]) => (
-                        <div key={key} className="grid gap-1">
-                          <span className="text-[10px] leading-tight text-[var(--dim)]">
+                        <div key={key} className="flex flex-col items-center justify-center gap-0.5 px-1" style={{ minHeight: "3.25rem" }}>
+                          <span className="text-xs font-semibold leading-none">
                             {label} {tone[key] > 0 ? `+${tone[key]}%` : `${tone[key]}%`}
                           </span>
                           <input
@@ -8610,18 +8609,18 @@ export function App() {
                   )}
                   {cropOpen && (
                     <div
-                      className="absolute inset-x-0 z-10 border-t border-[var(--border)] bg-[var(--surface)] px-4 py-3"
+                      className="absolute inset-x-0 z-10 border-t border-[var(--border)] bg-[var(--surface)]"
                       role="group"
                       aria-label="切り取り操作"
                       style={{ bottom: "4.25rem" }}
                     >
-                      <div className="grid grid-cols-4 gap-2">
+                      <div className="grid grid-cols-4">
                         <button
                           type="button"
                           aria-label="選択範囲を切り取り"
                           disabled={!cropClosed || !cropUsable || drawLayers.length >= DRAW_LAYER_MAX}
                           onClick={doCropCut}
-                          className="flex flex-col items-center justify-center gap-1 rounded-[var(--radius)] border border-[var(--border)] px-1 py-2 text-[11px] leading-tight text-[var(--text)] disabled:opacity-40"
+                          className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 text-xs font-semibold disabled:opacity-50"
                           style={{ minHeight: "3.25rem" }}
                         >
                           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -8638,7 +8637,7 @@ export function App() {
                           aria-label="選択範囲をコピー"
                           disabled={!cropClosed || !cropUsable || drawLayers.length >= DRAW_LAYER_MAX}
                           onClick={doCropCopy}
-                          className="flex flex-col items-center justify-center gap-1 rounded-[var(--radius)] border border-[var(--border)] px-1 py-2 text-[11px] leading-tight text-[var(--text)] disabled:opacity-40"
+                          className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 text-xs font-semibold disabled:opacity-50"
                           style={{ minHeight: "3.25rem" }}
                         >
                           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -8651,7 +8650,7 @@ export function App() {
                           type="button"
                           aria-label="貼り付け"
                           disabled
-                          className="flex flex-col items-center justify-center gap-1 rounded-[var(--radius)] border border-[var(--border)] px-1 py-2 text-[11px] leading-tight text-[var(--text)] disabled:opacity-40"
+                          className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 text-xs font-semibold disabled:opacity-50"
                           style={{ minHeight: "3.25rem" }}
                         >
                           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -8665,7 +8664,7 @@ export function App() {
                           aria-label="選択範囲を削除"
                           disabled={!cropClosed || !cropUsable}
                           onClick={doCropDelete}
-                          className="flex flex-col items-center justify-center gap-1 rounded-[var(--radius)] border border-[var(--border)] px-1 py-2 text-[11px] leading-tight text-[var(--text)] disabled:opacity-40"
+                          className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 text-xs font-semibold disabled:opacity-50"
                           style={{ minHeight: "3.25rem" }}
                         >
                           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
