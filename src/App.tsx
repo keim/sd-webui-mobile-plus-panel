@@ -8471,6 +8471,7 @@ export function App() {
                           value={drawAlpha}
                           onChange={(e) => setDrawAlpha(Number(e.target.value))}
                           className="w-full min-w-0"
+                          style={{ height: "1.25rem", minHeight: "1.25rem", padding: 0, margin: 0 }}
                         />
                       </label>
                       <label
@@ -8497,6 +8498,7 @@ export function App() {
                           onFocus={() => setDrawBrushChanging(true)}
                           onBlur={() => setDrawBrushChanging(false)}
                           className="w-full min-w-0"
+                          style={{ height: "1.25rem", minHeight: "1.25rem", padding: 0, margin: 0 }}
                         />
                       </label>
                       <button
@@ -8543,8 +8545,8 @@ export function App() {
                           aria-label="レイヤーの演算方法"
                           value={activeBlend}
                           onChange={(e) => setActiveDrawBlend(e.target.value)}
-                          className="w-full border border-[var(--border)] bg-[var(--surface)] px-2 text-sm text-[var(--fg)]"
-                          
+                          className="w-full border border-[var(--border)] bg-[var(--surface)] px-2 text-xs text-[var(--fg)]"
+                          style={{ height: "1.25rem", minHeight: "1.25rem", padding: "0 0.5rem", margin: 0 }}
                         >
                           {DRAW_BLEND_MODES.map((m) => (
                             <option key={m.value} value={m.value}>
@@ -8568,7 +8570,7 @@ export function App() {
                             setActiveDrawAlpha(Number(e.target.value))
                           }
                           className="w-full"
-                          
+                          style={{ height: "1.25rem", minHeight: "1.25rem", padding: 0, margin: 0 }}
                         />
                       </div>
                     </div>
@@ -8602,6 +8604,7 @@ export function App() {
                               setTone((t) => ({ ...t, [key]: Number(e.target.value) }))
                             }
                             className="w-full"
+                            style={{ height: "1.25rem", minHeight: "1.25rem", padding: 0, margin: 0 }}
                           />
                         </div>
                       ))}
