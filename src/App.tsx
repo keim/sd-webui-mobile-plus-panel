@@ -2319,6 +2319,10 @@ export function App() {
   // Free-range selection （切り取り）: whether the polygon has
   // been closed (the cut / copy / delete buttons enable on it).
   const [cropClosed, setCropClosed] = useState(false);
+  // Whether the closed polygon intersects the image at all
+  // (points may sit outside it; the effective selection is
+  // the intersection). Cut / copy / delete disable without it.
+  const [cropUsable, setCropUsable] = useState(false);
 
   // The process pane's floating tool menu is exclusive: zero or
   // one tool (draw / adjust / tone / layer / crop) is active at
@@ -2437,6 +2441,10 @@ export function App() {
   // pinch simply discards the preview. The eraser keeps the
   // original immediate per-segment painting.
   const drawPreviewRef = useRef<HTMLCanvasElement | null>(null);
+  // The crop selection overlay: a full-area canvas in screen
+  // coordinates (points may sit outside the image), drawn
+  // above the canvas stack with pointer-events: none.
+  const cropOverlayRef = useRef<HTMLCanvasElement | null>(null);
   const drawPointsRef = useRef<{ x: number; y: number }[]>([]);
   // Free-range selection （切り取り）: the tapped polygon points
   // in natural coordinates, whether it is closed, the tap
@@ -2451,7 +2459,6 @@ export function App() {
     pointerId: number;
     point: { x: number; y: number; scale: number };
   } | null>(null);
-  const cropScaleRef = useRef(1);
   // Armed by resetDrawLayer: the next pane mount fills the
   // fresh initial layer with a copy of the source image.
   const drawSourceInitPendingRef = useRef(false);
@@ -2480,7 +2487,7 @@ export function App() {
   // its boundary and points keep their screen size.
   useEffect(() => {
     if (cropOpen) renderCropOverlay();
-  }, [processZoom.transform, cropOpen]);
+  }, [processZoom.transform, cropOpen, processBox]);
   const inpaintZoom = useImageZoom(
     tab === "inpaint" ? (sourceImage.displayUrl ?? "none") : null,
     { onPinchStart: cancelMaskStrokeForPinch },
@@ -4021,35 +4028,54 @@ export function App() {
   }
 
   // --- Free-range selection （切り取り） ---
-  // The polygon overlay lives on the preview canvas in natural
-  // coordinates, so the CSS zoom transform carries it with the
-  // image. Its styling is screen-constant (2px black/white
-  // dashed boundary, 5px square points): the scale factor is
-  // measured at draw time and the overlay is redrawn on every
+  // The polygon overlay lives on a dedicated full-area canvas
+  // in SCREEN coordinates: points are stored in natural image
+  // coordinates (they may sit outside the image — the effective
+  // selection is the intersection with it) and projected at
+  // draw time from the image canvas's bounding rect, so
+  // markers outside the image stay visible in the margin. The
+  // styling is screen-constant (2px black/white dashed
+  // boundary, 5px square points); the overlay redraws on every
   // view change (see the effect by the zoom hooks), so the
   // screen size holds at any zoom.
   function renderCropOverlay() {
-    const disp = drawPreviewRef.current;
-    if (!disp) return;
-    const ctx = disp.getContext("2d");
+    const overlay = cropOverlayRef.current;
+    const area = processBoxRef.current;
+    const disp = drawCurrentRef.current;
+    if (!overlay || !area || !disp) return;
+    const ctx = overlay.getContext("2d");
     if (!ctx) return;
-    ctx.globalCompositeOperation = "source-over";
-    ctx.globalAlpha = 1;
-    ctx.clearRect(0, 0, disp.width, disp.height);
+    const aw = area.clientWidth;
+    const ah = area.clientHeight;
+    if (aw <= 0 || ah <= 0) return;
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const pw = Math.round(aw * dpr);
+    const ph = Math.round(ah * dpr);
+    if (overlay.width !== pw || overlay.height !== ph) {
+      overlay.width = pw;
+      overlay.height = ph;
+    }
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, aw, ah);
     const points = cropPointsRef.current;
-    if (points.length === 0) return;
-    const rect = disp.getBoundingClientRect();
-    const s =
-      rect.width > 0 ? disp.width / rect.width : cropScaleRef.current || 1;
+    if (points.length === 0 || disp.width <= 0) return;
+    const aRect = area.getBoundingClientRect();
+    const cRect = disp.getBoundingClientRect();
+    if (cRect.width <= 0) return;
+    const kx = cRect.width / disp.width;
+    const ky = cRect.height / disp.height;
+    const ox = cRect.left - aRect.left;
+    const oy = cRect.top - aRect.top;
+    const pts = points.map((p) => ({ x: ox + p.x * kx, y: oy + p.y * ky }));
     const closed = cropClosedRef.current;
-    const firstPoint = points[0];
+    const firstPoint = pts[0];
     if (!firstPoint) return;
     ctx.lineJoin = "round";
     ctx.lineCap = "round";
     ctx.beginPath();
     ctx.moveTo(firstPoint.x, firstPoint.y);
-    for (let i = 1; i < points.length; i++) {
-      const p = points[i];
+    for (let i = 1; i < pts.length; i++) {
+      const p = pts[i];
       if (p) ctx.lineTo(p.x, p.y);
     }
     if (closed) ctx.closePath();
@@ -4060,28 +4086,28 @@ export function App() {
     // Black/white dashed boundary: 2 screen px wide, 4+4
     // screen px dash. Canvas has no two-tone dash, so the
     // white pass is offset by half a period over the black.
-    ctx.lineWidth = 2 * s;
-    ctx.setLineDash([4 * s, 4 * s]);
+    ctx.lineWidth = 2;
+    ctx.setLineDash([4, 4]);
     ctx.strokeStyle = "#000000";
     ctx.lineDashOffset = 0;
     ctx.stroke();
     ctx.strokeStyle = "#ffffff";
-    ctx.lineDashOffset = 4 * s;
+    ctx.lineDashOffset = 4;
     ctx.stroke();
     ctx.setLineDash([]);
     ctx.lineDashOffset = 0;
-    // Points are squares with a white fill and a 1 screen px
-    // black frame: 5px side, 7px for the first point while it
-    // is the close target.
-    points.forEach((p, i) => {
-      const hint = i === 0 && !closed && points.length >= 3;
-      const size = (hint ? 7 : 5) * s;
+    // Points are squares with a white fill and a 1px black
+    // frame: 5px side, 7px for the first point while it is
+    // the close target.
+    pts.forEach((p, i) => {
+      const hint = i === 0 && !closed && pts.length >= 3;
+      const size = hint ? 7 : 5;
       const x = p.x - size / 2;
       const y = p.y - size / 2;
       ctx.fillStyle = "#ffffff";
       ctx.fillRect(x, y, size, size);
       ctx.strokeStyle = "#000000";
-      ctx.lineWidth = 1 * s;
+      ctx.lineWidth = 1;
       ctx.strokeRect(x, y, size, size);
     });
   }
@@ -4092,10 +4118,14 @@ export function App() {
     cropTapRef.current = null;
     cropPointersRef.current.clear();
     setCropClosed(false);
-    const disp = drawPreviewRef.current;
-    if (disp) {
-      const ctx = disp.getContext("2d");
-      if (ctx) ctx.clearRect(0, 0, disp.width, disp.height);
+    setCropUsable(false);
+    const overlay = cropOverlayRef.current;
+    if (overlay) {
+      const ctx = overlay.getContext("2d");
+      if (ctx) {
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.clearRect(0, 0, overlay.width, overlay.height);
+      }
     }
   }
 
@@ -4112,6 +4142,8 @@ export function App() {
       if (displayDist <= 24) {
         cropClosedRef.current = true;
         setCropClosed(true);
+        const bb = cropPolygonBBox(points);
+        setCropUsable(bb.maxX - bb.minX > 0 && bb.maxY - bb.minY > 0);
         renderCropOverlay();
         return;
       }
@@ -4120,7 +4152,7 @@ export function App() {
     renderCropOverlay();
   }
 
-  function onCropPointerDown(e: ReactPointerEvent<HTMLCanvasElement>) {
+  function onCropPointerDown(e: ReactPointerEvent<HTMLElement>) {
     if (!cropOpen) return;
     cropPointersRef.current.add(e.pointerId);
     // A second finger is a pinch, never a tap.
@@ -4136,11 +4168,10 @@ export function App() {
     } catch {
       // Synthetic or already-released pointer: taps still work.
     }
-    cropScaleRef.current = point.scale || 1;
     cropTapRef.current = { pointerId: e.pointerId, point };
   }
 
-  function onCropPointerMove(e: ReactPointerEvent<HTMLCanvasElement>) {
+  function onCropPointerMove(e: ReactPointerEvent<HTMLElement>) {
     const tap = cropTapRef.current;
     if (!tap || tap.pointerId !== e.pointerId) return;
     // Real movement is a pan/pinch gesture, not a tap.
@@ -4155,7 +4186,7 @@ export function App() {
     }
   }
 
-  function onCropPointerUp(e: ReactPointerEvent<HTMLCanvasElement>) {
+  function onCropPointerUp(e: ReactPointerEvent<HTMLElement>) {
     cropPointersRef.current.delete(e.pointerId);
     const tap = cropTapRef.current;
     cropTapRef.current = null;
@@ -4165,7 +4196,7 @@ export function App() {
     if (tap && tap.pointerId === e.pointerId) registerCropTap(tap.point);
   }
 
-  function onCropPointerCancel(e: ReactPointerEvent<HTMLCanvasElement>) {
+  function onCropPointerCancel(e: ReactPointerEvent<HTMLElement>) {
     cropPointersRef.current.delete(e.pointerId);
     if (cropTapRef.current?.pointerId === e.pointerId) {
       cropTapRef.current = null;
@@ -4173,6 +4204,45 @@ export function App() {
     if (e.currentTarget.hasPointerCapture(e.pointerId)) {
       e.currentTarget.releasePointerCapture(e.pointerId);
     }
+  }
+
+  // Pointer input for the process pane is captured on the
+  // whole zoom area, not just the image canvas: pen strokes
+  // and crop points may start in the margin around the image
+  // (the handlers below are the area-level copies; the canvas
+  // keeps its own). An event that lands on the canvas stack
+  // bubbles through the area with the canvas as its target and
+  // is handled there, so the area copies only take events
+  // whose target is the area itself — no double handling, and
+  // a stroke captured by one element is never seen by the
+  // other. The zoom hook's handlers run first either way
+  // (pinch bookkeeping / stroke cancellation).
+  function onProcessAreaPointerDown(e: ReactPointerEvent<HTMLDivElement>) {
+    processZoom.handlers.onPointerDown(e);
+    if (e.target !== e.currentTarget) return;
+    if (cropOpen) onCropPointerDown(e);
+    else onDrawPointerDown(e);
+  }
+
+  function onProcessAreaPointerMove(e: ReactPointerEvent<HTMLDivElement>) {
+    processZoom.handlers.onPointerMove(e);
+    if (e.target !== e.currentTarget) return;
+    if (cropOpen) onCropPointerMove(e);
+    else onDrawPointerMove(e);
+  }
+
+  function onProcessAreaPointerUp(e: ReactPointerEvent<HTMLDivElement>) {
+    processZoom.handlers.onPointerUp(e);
+    if (e.target !== e.currentTarget) return;
+    if (cropOpen) onCropPointerUp(e);
+    else onDrawPointerUp(e);
+  }
+
+  function onProcessAreaPointerCancel(e: ReactPointerEvent<HTMLDivElement>) {
+    processZoom.handlers.onPointerCancel(e);
+    if (e.target !== e.currentTarget) return;
+    if (cropOpen) onCropPointerCancel(e);
+    else onDrawPointerCancel(e);
   }
 
   function cropPolygonBBox(points: { x: number; y: number }[]): DrawBBox {
@@ -4322,15 +4392,38 @@ export function App() {
     const canvas = drawCurrentRef.current;
     const style = drawStrokeStyleRef.current;
     const points = drawPointsRef.current;
+    let committed = false;
     if (canvas && style && points.length > 0) {
-      const ctx = canvas.getContext("2d");
-      if (ctx) {
-        strokeDrawPath(ctx, points, style);
-        expandDrawBBox(points, style.brush);
+      // A stroke whose brush never touches the image (it ran
+      // entirely in the margin) is discarded: it must not mark
+      // the layer painted or grow its bounding box.
+      const r = (Number(style.brush) || 0) / 2;
+      let minX = Infinity;
+      let minY = Infinity;
+      let maxX = -Infinity;
+      let maxY = -Infinity;
+      for (const p of points) {
+        if (p.x < minX) minX = p.x;
+        if (p.y < minY) minY = p.y;
+        if (p.x > maxX) maxX = p.x;
+        if (p.y > maxY) maxY = p.y;
+      }
+      const touches =
+        maxX + r >= 0 &&
+        minX - r <= canvas.width &&
+        maxY + r >= 0 &&
+        minY - r <= canvas.height;
+      if (touches) {
+        const ctx = canvas.getContext("2d");
+        if (ctx) {
+          strokeDrawPath(ctx, points, style);
+          expandDrawBBox(points, style.brush);
+          committed = true;
+        }
       }
     }
     discardDrawPreview();
-    noteActiveDrawLayerPainted();
+    if (committed) noteActiveDrawLayerPainted();
   }
 
   function clearDrawLongPress() {
@@ -4350,6 +4443,17 @@ export function App() {
     if (!disp || disp.width <= 0 || disp.height <= 0) return;
     const point = drawPointFromEvent({ clientX, clientY });
     if (!point) return;
+    // Never sample outside the image (defense in depth: the
+    // long-press is only armed inside, and an outside point
+    // must not be clamped onto an edge pixel).
+    if (
+      point.x < 0 ||
+      point.y < 0 ||
+      point.x >= disp.width ||
+      point.y >= disp.height
+    ) {
+      return;
+    }
     const canvas = document.createElement("canvas");
     canvas.width = disp.width;
     canvas.height = disp.height;
@@ -4374,7 +4478,7 @@ export function App() {
     setDrawTool("pen");
   }
 
-  function onDrawPointerDown(e: ReactPointerEvent<HTMLCanvasElement>) {
+  function onDrawPointerDown(e: ReactPointerEvent<HTMLElement>) {
     if (!drawOpen) return;
     // A second finger is the start of a pinch, never a stroke.
     if (drawDrawingRef.current) return;
@@ -4418,7 +4522,19 @@ export function App() {
     }
     // Arm the long-press eyedropper. If it fires, the stroke in
     // progress is abandoned (pinch-cancel path) and the color
-    // under the finger is adopted instead of painting.
+    // under the finger is adopted instead of painting. Outside
+    // the image there is nothing to sample, so the timer is
+    // only armed for points inside it.
+    const bounds = drawCurrentRef.current;
+    if (
+      !bounds ||
+      point.x < 0 ||
+      point.y < 0 ||
+      point.x >= bounds.width ||
+      point.y >= bounds.height
+    ) {
+      return;
+    }
     const lp = drawLongPressRef.current;
     clearDrawLongPress();
     lp.x = e.clientX;
@@ -4432,7 +4548,7 @@ export function App() {
     }, 500);
   }
 
-  function onDrawPointerMove(e: ReactPointerEvent<HTMLCanvasElement>) {
+  function onDrawPointerMove(e: ReactPointerEvent<HTMLElement>) {
     if (!drawDrawingRef.current) return;
     // Moving more than a few px is a stroke, not a long-press.
     const lp = drawLongPressRef.current;
@@ -4473,7 +4589,7 @@ export function App() {
     if (appended) renderDrawPreview();
   }
 
-  function onDrawPointerUp(e: ReactPointerEvent<HTMLCanvasElement>) {
+  function onDrawPointerUp(e: ReactPointerEvent<HTMLElement>) {
     clearDrawLongPress();
     drawLongPressRef.current.fired = false;
     const wasDrawing = drawDrawingRef.current;
@@ -4490,7 +4606,7 @@ export function App() {
     }
   }
 
-  function onDrawPointerCancel(e: ReactPointerEvent<HTMLCanvasElement>) {
+  function onDrawPointerCancel(e: ReactPointerEvent<HTMLElement>) {
     clearDrawLongPress();
     drawLongPressRef.current.fired = false;
     const wasDrawing = drawDrawingRef.current;
@@ -8110,6 +8226,10 @@ export function App() {
                       processZoom.areaRef.current = el;
                     }}
                     {...processZoom.handlers}
+                    onPointerDown={onProcessAreaPointerDown}
+                    onPointerMove={onProcessAreaPointerMove}
+                    onPointerUp={onProcessAreaPointerUp}
+                    onPointerCancel={onProcessAreaPointerCancel}
                     className="absolute inset-0 flex items-center justify-center overflow-hidden bg-[var(--surface-alt)]"
                     style={{
                       touchAction: "none",
@@ -8218,12 +8338,7 @@ export function App() {
                           visibility: activeLayerVisible
                             ? undefined
                             : "hidden",
-                          // In crop mode this canvas carries the
-                          // selection overlay, which must render
-                          // unblended at full opacity.
-                          ...(cropOpen
-                            ? { opacity: 1, mixBlendMode: "normal" as const }
-                            : activeBlendStyle),
+                          ...activeBlendStyle,
                         }}
                       />
                     )}
@@ -8243,6 +8358,15 @@ export function App() {
                           pointerEvents: "none",
                           transform: processZoom.transform,
                         }}
+                      />
+                    )}
+                    {cropOpen && (
+                      <canvas
+                        ref={cropOverlayRef}
+                        data-crop-overlay="true"
+                        aria-hidden="true"
+                        className="pointer-events-none absolute inset-0"
+                        style={{ width: "100%", height: "100%" }}
                       />
                     )}
                     {drawBrushChanging && (
@@ -8495,7 +8619,7 @@ export function App() {
                         <button
                           type="button"
                           aria-label="選択範囲を切り取り"
-                          disabled={!cropClosed || drawLayers.length >= DRAW_LAYER_MAX}
+                          disabled={!cropClosed || !cropUsable || drawLayers.length >= DRAW_LAYER_MAX}
                           onClick={doCropCut}
                           className="flex flex-col items-center justify-center gap-1 rounded-[var(--radius)] border border-[var(--border)] px-1 py-2 text-[11px] leading-tight text-[var(--text)] disabled:opacity-40"
                           style={{ minHeight: "3.25rem" }}
@@ -8512,7 +8636,7 @@ export function App() {
                         <button
                           type="button"
                           aria-label="選択範囲をコピー"
-                          disabled={!cropClosed || drawLayers.length >= DRAW_LAYER_MAX}
+                          disabled={!cropClosed || !cropUsable || drawLayers.length >= DRAW_LAYER_MAX}
                           onClick={doCropCopy}
                           className="flex flex-col items-center justify-center gap-1 rounded-[var(--radius)] border border-[var(--border)] px-1 py-2 text-[11px] leading-tight text-[var(--text)] disabled:opacity-40"
                           style={{ minHeight: "3.25rem" }}
@@ -8539,7 +8663,7 @@ export function App() {
                         <button
                           type="button"
                           aria-label="選択範囲を削除"
-                          disabled={!cropClosed}
+                          disabled={!cropClosed || !cropUsable}
                           onClick={doCropDelete}
                           className="flex flex-col items-center justify-center gap-1 rounded-[var(--radius)] border border-[var(--border)] px-1 py-2 text-[11px] leading-tight text-[var(--text)] disabled:opacity-40"
                           style={{ minHeight: "3.25rem" }}
