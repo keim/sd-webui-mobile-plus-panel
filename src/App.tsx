@@ -2475,6 +2475,12 @@ export function App() {
     tab === "process" ? (editorSource.displayUrl ?? "none") : null,
     { onPinchStart: cancelDrawStrokeForPinch },
   );
+  // The crop overlay is sized in screen px: redraw it on every
+  // process view change (pinch, wheel, double-tap reset) so
+  // its boundary and points keep their screen size.
+  useEffect(() => {
+    if (cropOpen) renderCropOverlay();
+  }, [processZoom.transform, cropOpen]);
   const inpaintZoom = useImageZoom(
     tab === "inpaint" ? (sourceImage.displayUrl ?? "none") : null,
     { onPinchStart: cancelMaskStrokeForPinch },
@@ -4017,7 +4023,11 @@ export function App() {
   // --- Free-range selection （切り取り） ---
   // The polygon overlay lives on the preview canvas in natural
   // coordinates, so the CSS zoom transform carries it with the
-  // image and pinching needs no redraw.
+  // image. Its styling is screen-constant (2px black/white
+  // dashed boundary, 5px square points): the scale factor is
+  // measured at draw time and the overlay is redrawn on every
+  // view change (see the effect by the zoom hooks), so the
+  // screen size holds at any zoom.
   function renderCropOverlay() {
     const disp = drawPreviewRef.current;
     if (!disp) return;
@@ -4028,7 +4038,9 @@ export function App() {
     ctx.clearRect(0, 0, disp.width, disp.height);
     const points = cropPointsRef.current;
     if (points.length === 0) return;
-    const s = cropScaleRef.current || 1;
+    const rect = disp.getBoundingClientRect();
+    const s =
+      rect.width > 0 ? disp.width / rect.width : cropScaleRef.current || 1;
     const closed = cropClosedRef.current;
     const firstPoint = points[0];
     if (!firstPoint) return;
@@ -4045,23 +4057,32 @@ export function App() {
       ctx.fillStyle = "rgba(255, 255, 255, 0.16)";
       ctx.fill();
     }
-    // Double stroke (dark under, white over) so the outline
-    // reads on any image content.
-    ctx.strokeStyle = "rgba(0, 0, 0, 0.55)";
-    ctx.lineWidth = 3.5 * s;
+    // Black/white dashed boundary: 2 screen px wide, 4+4
+    // screen px dash. Canvas has no two-tone dash, so the
+    // white pass is offset by half a period over the black.
+    ctx.lineWidth = 2 * s;
+    ctx.setLineDash([4 * s, 4 * s]);
+    ctx.strokeStyle = "#000000";
+    ctx.lineDashOffset = 0;
     ctx.stroke();
     ctx.strokeStyle = "#ffffff";
-    ctx.lineWidth = 1.75 * s;
+    ctx.lineDashOffset = 4 * s;
     ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.lineDashOffset = 0;
+    // Points are squares with a white fill and a 1 screen px
+    // black frame: 5px side, 7px for the first point while it
+    // is the close target.
     points.forEach((p, i) => {
       const hint = i === 0 && !closed && points.length >= 3;
-      ctx.beginPath();
-      ctx.arc(p.x, p.y, (hint ? 7 : 4.5) * s, 0, Math.PI * 2);
+      const size = (hint ? 7 : 5) * s;
+      const x = p.x - size / 2;
+      const y = p.y - size / 2;
       ctx.fillStyle = "#ffffff";
-      ctx.fill();
-      ctx.strokeStyle = "rgba(0, 0, 0, 0.55)";
-      ctx.lineWidth = 1.75 * s;
-      ctx.stroke();
+      ctx.fillRect(x, y, size, size);
+      ctx.strokeStyle = "#000000";
+      ctx.lineWidth = 1 * s;
+      ctx.strokeRect(x, y, size, size);
     });
   }
 
