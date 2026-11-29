@@ -2318,7 +2318,13 @@ export function App() {
       tone: toneOpen,
       layer: layerOpen,
     }[tool];
-    const next = !open ? tool : tool === "draw" ? null : "draw";
+    const next = !open
+      ? tool
+      : tool === "draw"
+        ? null
+        : drawBaseActive
+          ? null
+          : "draw";
     setDrawOpen(next === "draw");
     setAdjustOpen(next === "adjust");
     setToneOpen(next === "tone");
@@ -2390,10 +2396,14 @@ export function App() {
   >([{ id: 1, thumb: null, visible: true, blend: "source-over", alpha: 100 }]);
   const [activeDrawLayerId, setActiveDrawLayerId] = useState(1);
   // The source image sits below the drawing layers as a fixed
-  // base "layer": it cannot be selected, moved or deleted, but
-  // it can be hidden like any layer (display only — saving
+  // base "layer": it can be selected (but not moved or deleted)
+  // and hidden like any layer (hiding is display only — saving
   // always bakes the edits onto the source on the backend).
+  // While it is selected, the draw / adjust tools are disabled
+  // and only 色調 and レイヤー operate.
   const [drawBaseVisible, setDrawBaseVisible] = useState(true);
+  const [drawBaseActive, setDrawBaseActive] = useState(false);
+  const drawBaseActiveRef = useRef(false);
   const drawLayerOrderRef = useRef<number[]>([1]);
   const drawActiveLayerRef = useRef(1);
   const drawLayerDataRef = useRef<Map<number, DrawLayerData>>(
@@ -3473,7 +3483,9 @@ export function App() {
         alpha: drawLayerDataRef.current.get(id)?.alpha ?? 100,
       })),
     );
-    setActiveDrawLayerId(drawActiveLayerRef.current);
+    setActiveDrawLayerId(
+      drawBaseActiveRef.current ? 0 : drawActiveLayerRef.current,
+    );
   }
 
   function anyDrawLayerPainted(): boolean {
@@ -3548,7 +3560,11 @@ export function App() {
   // current canvas).
   function rebuildDrawComposites() {
     const order = drawLayerOrderRef.current;
-    const ai = order.indexOf(drawActiveLayerRef.current);
+    // With the base image selected there is no current drawing
+    // layer: everything sits in the upper composite.
+    const ai = drawBaseActiveRef.current
+      ? -1
+      : order.indexOf(drawActiveLayerRef.current);
     const paint = (
       canvas: HTMLCanvasElement | null,
       ids: number[],
@@ -3577,13 +3593,26 @@ export function App() {
       }
     };
     paint(drawLowerRef.current, ai > 0 ? order.slice(0, ai) : []);
-    paint(drawUpperRef.current, ai >= 0 ? order.slice(ai + 1) : []);
+    paint(
+      drawUpperRef.current,
+      drawBaseActiveRef.current
+        ? order.slice()
+        : ai >= 0
+          ? order.slice(ai + 1)
+          : [],
+    );
   }
 
   function selectDrawLayer(id: number) {
-    if (id === drawActiveLayerRef.current) return;
+    if (id === drawActiveLayerRef.current && !drawBaseActiveRef.current)
+      return;
     if (drawDrawingRef.current) cancelDrawStrokeForPinch();
-    stashActiveDrawLayer();
+    const wasBase = drawBaseActiveRef.current;
+    drawBaseActiveRef.current = false;
+    setDrawBaseActive(false);
+    // From the base there is nothing to stash: the previous
+    // layer was already parked when the base was selected.
+    if (!wasBase) stashActiveDrawLayer();
     drawActiveLayerRef.current = id;
     loadDrawLayerToCanvas(id);
     setDrawPainted(anyDrawLayerPainted());
@@ -3591,16 +3620,39 @@ export function App() {
     rebuildDrawComposites();
   }
 
+  // Select the base image "layer": the active drawing layer is
+  // parked, the current canvas clears, and every drawing layer
+  // moves into the upper composite. Only 色調 and レイヤー stay
+  // available while the base is selected.
+  function selectBaseDrawLayer() {
+    if (drawBaseActiveRef.current) return;
+    if (drawDrawingRef.current) cancelDrawStrokeForPinch();
+    stashActiveDrawLayer();
+    drawBaseActiveRef.current = true;
+    setDrawBaseActive(true);
+    const canvas = drawCurrentRef.current;
+    const ctx = canvas?.getContext("2d");
+    if (canvas && ctx) ctx.clearRect(0, 0, canvas.width, canvas.height);
+    drawBBoxRef.current = null;
+    setDrawPainted(anyDrawLayerPainted());
+    syncDrawLayerUI();
+    rebuildDrawComposites();
+  }
+
   // Add a new empty layer directly above the active one and
-  // make it active.
+  // make it active. From the base image, the new layer goes
+  // directly above the base (the bottom of the stack).
   function addDrawLayer() {
     const order = drawLayerOrderRef.current;
     if (order.length >= DRAW_LAYER_MAX) return;
     if (drawDrawingRef.current) cancelDrawStrokeForPinch();
-    stashActiveDrawLayer();
+    const fromBase = drawBaseActiveRef.current;
+    if (!fromBase) stashActiveDrawLayer();
     const id = drawLayerSeqRef.current++;
-    const ai = order.indexOf(drawActiveLayerRef.current);
+    const ai = fromBase ? -1 : order.indexOf(drawActiveLayerRef.current);
     order.splice(ai + 1, 0, id);
+    drawBaseActiveRef.current = false;
+    setDrawBaseActive(false);
     drawLayerDataRef.current.set(id, {
       stored: null,
       bbox: null,
@@ -3645,7 +3697,9 @@ export function App() {
       const next =
         order[i - 1] ?? order[i] ?? (order[order.length - 1] as number);
       drawActiveLayerRef.current = next;
-      loadDrawLayerToCanvas(next);
+      // While the base is selected the current canvas stays
+      // parked empty; the next layer only becomes the parked one.
+      if (!drawBaseActiveRef.current) loadDrawLayerToCanvas(next);
     }
     setDrawPainted(anyDrawLayerPainted());
     syncDrawLayerUI();
@@ -3695,7 +3749,7 @@ export function App() {
       if (!d || !d.visible) continue;
       ctx.globalAlpha = Math.max(0, Math.min(100, d.alpha)) / 100;
       ctx.globalCompositeOperation = d.blend as GlobalCompositeOperation;
-      if (id === drawActiveLayerRef.current) {
+      if (id === drawActiveLayerRef.current && !drawBaseActiveRef.current) {
         const c = drawCurrentRef.current;
         if (c) ctx.drawImage(c, 0, 0, w, h);
       } else if (d.stored) {
@@ -3706,9 +3760,73 @@ export function App() {
     }
   }
 
+  // Duplicate the base image into a new drawing layer directly
+  // above the base; the copy becomes the active layer. The copy
+  // holds the raw source image (tone is a save-time adjustment
+  // of the source itself, not of drawing layers).
+  async function duplicateBaseDrawLayer() {
+    const order = drawLayerOrderRef.current;
+    if (order.length >= DRAW_LAYER_MAX) return;
+    const canvas = drawCurrentRef.current;
+    const url = editorSource.imageUrl ?? editorSource.displayUrl;
+    if (!canvas || !url) return;
+    let img =
+      pickImageRef.current?.url === url ? pickImageRef.current.img : null;
+    if (!img) {
+      img = new Image();
+      img.src = url;
+      try {
+        await img.decode();
+      } catch {
+        return;
+      }
+      pickImageRef.current = { url, img };
+    }
+    const full = document.createElement("canvas");
+    full.width = canvas.width;
+    full.height = canvas.height;
+    const fctx = full.getContext("2d");
+    if (!fctx) return;
+    fctx.drawImage(img, 0, 0, full.width, full.height);
+    const id = drawLayerSeqRef.current++;
+    drawLayerDataRef.current.set(id, {
+      stored: {
+        image: full,
+        x: 0,
+        y: 0,
+        w: full.width,
+        h: full.height,
+      },
+      bbox: {
+        minX: 0,
+        minY: 0,
+        maxX: full.width - 1,
+        maxY: full.height - 1,
+      },
+      painted: true,
+      visible: true,
+      blend: "source-over",
+      alpha: 100,
+    });
+    order.splice(0, 0, id);
+    drawBaseActiveRef.current = false;
+    setDrawBaseActive(false);
+    drawActiveLayerRef.current = id;
+    loadDrawLayerToCanvas(id);
+    drawThumbsRef.current.set(id, makeDrawThumb());
+    setDrawPainted(anyDrawLayerPainted());
+    syncDrawLayerUI();
+    rebuildDrawComposites();
+  }
+
   // Duplicate the active layer directly above itself; the copy
-  // becomes the active layer.
+  // becomes the active layer. With the base image selected, the
+  // base is duplicated into a drawing layer instead.
   function duplicateDrawLayer() {
+    if (drawBaseActiveRef.current) {
+      void duplicateBaseDrawLayer();
+      return;
+    }
     const order = drawLayerOrderRef.current;
     if (order.length >= DRAW_LAYER_MAX) return;
     if (drawDrawingRef.current) cancelDrawStrokeForPinch();
@@ -3750,6 +3868,7 @@ export function App() {
   // pixels) into a single stored image under the below layer's
   // id, which becomes the active layer.
   function mergeDrawLayerDown() {
+    if (drawBaseActiveRef.current) return;
     const order = drawLayerOrderRef.current;
     const ai = order.indexOf(drawActiveLayerRef.current);
     if (ai <= 0) return;
@@ -4185,6 +4304,8 @@ export function App() {
     drawThumbsRef.current = new Map([[id, null]]);
     setDrawPainted(false);
     setDrawBaseVisible(true);
+    drawBaseActiveRef.current = false;
+    setDrawBaseActive(false);
     syncDrawLayerUI();
   }
 
@@ -8253,10 +8374,15 @@ export function App() {
                         })}
                         <div
                           data-layer-base-row="true"
-                          className="flex w-full items-center gap-2 px-2 py-1"
+                          data-layer-base-active={drawBaseActive || undefined}
+                          onClick={() => selectBaseDrawLayer()}
+                          className="flex w-full cursor-pointer items-center gap-2 px-2 py-1"
                           style={{
                             minHeight: "3.25rem",
                             backgroundColor: "var(--surface-alt)",
+                            boxShadow: drawBaseActive
+                              ? "inset 0 0 0 2px var(--accent)"
+                              : undefined,
                           }}
                         >
                           <button
@@ -8264,7 +8390,10 @@ export function App() {
                             aria-label="元画像の表示切替"
                             aria-pressed={drawBaseVisible}
                             data-layer-base-toggle="true"
-                            onClick={() => setDrawBaseVisible((v) => !v)}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setDrawBaseVisible((v) => !v);
+                            }}
                             className="flex shrink-0 items-center gap-1"
                           >
                             <span
@@ -8453,8 +8582,9 @@ export function App() {
                       type="button"
                       aria-label="描画"
                       aria-pressed={drawOpen}
+                      disabled={drawBaseActive}
                       onClick={() => selectProcessTool("draw")}
-                      className="flex items-center justify-center rounded-full"
+                      className="flex items-center justify-center rounded-full disabled:opacity-50"
                       style={{
                         width: "3rem",
                         height: "3rem",
@@ -8472,8 +8602,9 @@ export function App() {
                       type="button"
                       aria-label="調整"
                       aria-pressed={adjustOpen}
+                      disabled={drawBaseActive}
                       onClick={() => selectProcessTool("adjust")}
-                      className="flex items-center justify-center rounded-full"
+                      className="flex items-center justify-center rounded-full disabled:opacity-50"
                       style={{
                         width: "3rem",
                         height: "3rem",
