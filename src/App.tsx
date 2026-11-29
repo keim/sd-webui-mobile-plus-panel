@@ -490,11 +490,13 @@ const SIZE_PRESETS: { key: string; label: string; w: number; h: number }[] = [
   { key: "9:21", label: "9:21", w: 832, h: 1984 },
   { key: "9:16", label: "9:16", w: 960, h: 1728 },
   { key: "2:3", label: "2:3", w: 1024, h: 1536 },
+  { key: "1:√2", label: "1:√2", w: 1088, h: 1536 },
   { key: "3:4", label: "3:4", w: 1088, h: 1472 },
   { key: "4:5", label: "4:5", w: 1152, h: 1408 },
   { key: "1:1", label: "1:1", w: 1280, h: 1280 },
   { key: "5:4", label: "5:4", w: 1408, h: 1152 },
   { key: "4:3", label: "4:3", w: 1472, h: 1088 },
+  { key: "√2:1", label: "√2:1", w: 1536, h: 1088 },
   { key: "3:2", label: "3:2", w: 1536, h: 1024 },
   { key: "16:9", label: "16:9", w: 1728, h: 960 },
   { key: "21:9", label: "21:9", w: 1984, h: 832 },
@@ -502,10 +504,10 @@ const SIZE_PRESETS: { key: string; label: string; w: number; h: number }[] = [
 
 // Button layout for the size selector, ported from SD WebUI Mobile
 // Plus (scripts/panel.html #sspp-size-selector, style.css
-// .sspp-size-aspect-grid): a 6-column grid whose top row holds the
+// .sspp-size-aspect-grid): a 7-column grid whose top row holds the
 // landscape ratios and whose left column holds the portrait ratios;
-// the remaining wide area (columns 2–6, rows 2–6) is the ratio
-// preview canvas. The grid has 6 rows — there is no FREE/custom
+// the remaining wide area (columns 2–7, rows 2–7) is the ratio
+// preview canvas. The grid has 7 rows — there is no FREE/custom
 // button or placeholder cell: hand-editing the width/height inputs
 // simply clears both the aspect-ratio and the pixel-count
 // selections. The `sub` values are the original's second label
@@ -514,6 +516,7 @@ const SIZE_LANDSCAPE_ROW: { key: string; sub?: string }[] = [
   { key: "1:1" },
   { key: "5:4" },
   { key: "4:3", sub: "Standard" },
+  { key: "√2:1" },
   { key: "3:2", sub: "Film" },
   { key: "16:9", sub: "Full HD" },
   { key: "21:9", sub: "Cinema" },
@@ -521,6 +524,7 @@ const SIZE_LANDSCAPE_ROW: { key: string; sub?: string }[] = [
 const SIZE_PORTRAIT_COL: { key: string; sub?: string }[] = [
   { key: "4:5", sub: "Instagram" },
   { key: "3:4" },
+  { key: "1:√2" },
   { key: "2:3" },
   { key: "9:16" },
   { key: "9:21", sub: "SmartPhone" },
@@ -565,6 +569,12 @@ function temperatureGains(t: number): { r: number; g: number; b: number } {
 const DEFAULT_PIXEL_SIZE = 1280;
 const DEFAULT_BLOCK_SIZE = "64";
 
+// One side of an aspect ratio key ("W:H"): the token "√2" stands
+// for the approximation 1.414 in every pixel calculation.
+function parseAspectPart(part: string): number {
+  return part === "√2" ? 1.414 : Number(part);
+}
+
 // Port of SizeSelector._calculateAspectSize (SD WebUI Mobile Plus
 // size_selector.js): given the pixel count (squareWidth), the block
 // size, and the aspect ratio key ("W:H"), compute the dimensions.
@@ -580,8 +590,8 @@ function calculateAspectSize(
   if (!Number.isFinite(blockSize) || blockSize <= 0) return null;
   if (!Number.isFinite(pixelSize) || pixelSize <= 0) return null;
   const parts = sizeKey.split(":");
-  const widthRatio = Number(parts[0]);
-  const heightRatio = Number(parts[1]);
+  const widthRatio = parseAspectPart(parts[0] ?? "");
+  const heightRatio = parseAspectPart(parts[1] ?? "");
   if (!Number.isFinite(widthRatio) || !Number.isFinite(heightRatio) || heightRatio === 0) {
     return null;
   }
@@ -4565,8 +4575,8 @@ export function App() {
       const parts = sizeKey.split(":");
       drawAspectPreview(
         canvas,
-        Number(parts[0]),
-        Number(parts[1]),
+        parseAspectPart(parts[0] ?? ""),
+        parseAspectPart(parts[1] ?? ""),
         sizeKey,
         dimsValid ? w : null,
         dimsValid ? h : null,
@@ -6063,7 +6073,7 @@ export function App() {
           gridRow: row,
           // Seamless grid: cells share edges — separation comes only
           // from each cell's right / bottom border, never a gap.
-          borderRight: col < 6 ? "1px solid var(--border)" : undefined,
+          borderRight: col < 7 ? "1px solid var(--border)" : undefined,
           borderBottom: "1px solid var(--border)",
           ...(selected
             ? { backgroundColor: "var(--accent)", color: "var(--accent-text)" }
@@ -6096,8 +6106,8 @@ export function App() {
       <div
         className="grid border border-[var(--border)]"
         style={{
-          gridTemplateColumns: "repeat(6, minmax(0, 1fr))",
-          // The cells are square and the grid is 6 rows tall, so
+          gridTemplateColumns: "repeat(7, minmax(0, 1fr))",
+          // The cells are square and the grid is 7 rows tall, so
           // its height equals its width. Cap the width at the
           // viewport height − 22.7rem of shell header / footer
           // generate row (3.2rem) + popup header / pixel row /
@@ -6117,7 +6127,7 @@ export function App() {
         {SIZE_PORTRAIT_COL.map((item, i) => aspectButton(item, 1, i + 2))}
         <div
           className="relative min-h-0 min-w-0 overflow-hidden"
-          style={{ gridColumn: "2 / 7", gridRow: "2 / 7" }}
+          style={{ gridColumn: "2 / 8", gridRow: "2 / 8" }}
         >
           <canvas
             ref={aspectCanvasRef}
