@@ -74,6 +74,7 @@ type DrawLayerData = {
   stored: DrawStoredImage | null;
   bbox: DrawBBox | null;
   painted: boolean;
+  visible: boolean;
 };
 // Cap on drawing layers: every layer is a natural-size bitmap
 // once painted, and mobile browsers bound total canvas memory.
@@ -2346,13 +2347,20 @@ export function App() {
   // drawing code; the state below only mirrors them for the
   // layer panel's rendering.
   const [drawLayers, setDrawLayers] = useState<
-    { id: number; thumb: string | null }[]
-  >([{ id: 1, thumb: null }]);
+    { id: number; thumb: string | null; visible: boolean }[]
+  >([{ id: 1, thumb: null, visible: true }]);
   const [activeDrawLayerId, setActiveDrawLayerId] = useState(1);
+  // The source image sits below the drawing layers as a fixed
+  // base "layer": it cannot be selected, moved or deleted, but
+  // it can be hidden like any layer (display only — saving
+  // always bakes the edits onto the source on the backend).
+  const [drawBaseVisible, setDrawBaseVisible] = useState(true);
   const drawLayerOrderRef = useRef<number[]>([1]);
   const drawActiveLayerRef = useRef(1);
   const drawLayerDataRef = useRef<Map<number, DrawLayerData>>(
-    new Map([[1, { stored: null, bbox: null, painted: false }]]),
+    new Map([
+      [1, { stored: null, bbox: null, painted: false, visible: true }],
+    ]),
   );
   const drawThumbsRef = useRef<Map<number, string | null>>(
     new Map([[1, null]]),
@@ -3377,8 +3385,15 @@ export function App() {
   // which draw it back at its offset through drawStoredImage.
   // Null while nothing has been committed.
   function materializeDrawLayerImage(): DrawStoredImage | null {
-    const src = drawCurrentRef.current;
-    const bbox = drawBBoxRef.current;
+    return cropLayerImage(drawCurrentRef.current, drawBBoxRef.current);
+  }
+
+  // Crop an arbitrary full-size canvas to a bbox (see
+  // materializeDrawLayerImage for the margin/clamp rules).
+  function cropLayerImage(
+    src: HTMLCanvasElement | null,
+    bbox: DrawBBox | null,
+  ): DrawStoredImage | null {
     if (!src || !bbox || src.width <= 0 || src.height <= 0) return null;
     const x = Math.max(0, Math.floor(bbox.minX) - 2);
     const y = Math.max(0, Math.floor(bbox.minY) - 2);
@@ -3414,6 +3429,7 @@ export function App() {
       drawLayerOrderRef.current.map((id) => ({
         id,
         thumb: drawThumbsRef.current.get(id) ?? null,
+        visible: drawLayerDataRef.current.get(id)?.visible ?? true,
       })),
     );
     setActiveDrawLayerId(drawActiveLayerRef.current);
@@ -3504,7 +3520,7 @@ export function App() {
       ctx.clearRect(0, 0, canvas.width, canvas.height);
       for (const id of ids) {
         const d = drawLayerDataRef.current.get(id);
-        if (d?.stored) drawStoredImage(ctx, d.stored);
+        if (d?.stored && d.visible) drawStoredImage(ctx, d.stored);
       }
     };
     paint(drawLowerRef.current, ai > 0 ? order.slice(0, ai) : []);
@@ -3536,6 +3552,7 @@ export function App() {
       stored: null,
       bbox: null,
       painted: false,
+      visible: true,
     });
     drawThumbsRef.current.set(id, null);
     drawActiveLayerRef.current = id;
@@ -3575,6 +3592,114 @@ export function App() {
       drawActiveLayerRef.current = next;
       loadDrawLayerToCanvas(next);
     }
+    setDrawPainted(anyDrawLayerPainted());
+    syncDrawLayerUI();
+    rebuildDrawComposites();
+  }
+
+  // Show / hide a layer. Hidden layers drop out of the
+  // composites, the eyedropper sample and the save flatten; the
+  // active layer's canvases are hidden via their style instead.
+  function toggleDrawLayerVisible(id: number) {
+    const data = drawLayerDataRef.current.get(id);
+    if (!data) return;
+    data.visible = !data.visible;
+    syncDrawLayerUI();
+    rebuildDrawComposites();
+  }
+
+  function activeDrawLayerVisible(): boolean {
+    return (
+      drawLayerDataRef.current.get(drawActiveLayerRef.current)?.visible ??
+      true
+    );
+  }
+
+  // Duplicate the active layer directly above itself; the copy
+  // becomes the active layer.
+  function duplicateDrawLayer() {
+    const order = drawLayerOrderRef.current;
+    if (order.length >= DRAW_LAYER_MAX) return;
+    if (drawDrawingRef.current) cancelDrawStrokeForPinch();
+    stashActiveDrawLayer();
+    const srcId = drawActiveLayerRef.current;
+    const src = drawLayerDataRef.current.get(srcId);
+    if (!src) return;
+    let storedCopy: DrawStoredImage | null = null;
+    if (src.stored) {
+      const c = document.createElement("canvas");
+      c.width = src.stored.w;
+      c.height = src.stored.h;
+      const cctx = c.getContext("2d");
+      if (!cctx) return;
+      cctx.drawImage(src.stored.image, 0, 0);
+      storedCopy = { ...src.stored, image: c };
+    }
+    const id = drawLayerSeqRef.current++;
+    drawLayerDataRef.current.set(id, {
+      stored: storedCopy,
+      bbox: src.bbox ? { ...src.bbox } : null,
+      painted: src.painted,
+      visible: src.visible,
+    });
+    drawThumbsRef.current.set(id, drawThumbsRef.current.get(srcId) ?? null);
+    const ai = order.indexOf(srcId);
+    order.splice(ai + 1, 0, id);
+    drawActiveLayerRef.current = id;
+    loadDrawLayerToCanvas(id);
+    setDrawPainted(anyDrawLayerPainted());
+    syncDrawLayerUI();
+    rebuildDrawComposites();
+  }
+
+  // Merge the active layer into the layer below it: the two are
+  // composited (below first, then the active layer's live
+  // pixels) into a single stored image under the below layer's
+  // id, which becomes the active layer.
+  function mergeDrawLayerDown() {
+    const order = drawLayerOrderRef.current;
+    const ai = order.indexOf(drawActiveLayerRef.current);
+    if (ai <= 0) return;
+    const canvas = drawCurrentRef.current;
+    if (!canvas) return;
+    if (drawDrawingRef.current) cancelDrawStrokeForPinch();
+    const activeId = order[ai] as number;
+    const belowId = order[ai - 1] as number;
+    const below = drawLayerDataRef.current.get(belowId);
+    const activeData = drawLayerDataRef.current.get(activeId);
+    if (!below || !activeData) return;
+    const activePainted = drawHasPaint();
+    const tmp = document.createElement("canvas");
+    tmp.width = canvas.width;
+    tmp.height = canvas.height;
+    const tctx = tmp.getContext("2d");
+    if (!tctx) return;
+    if (below.stored) drawStoredImage(tctx, below.stored);
+    tctx.drawImage(canvas, 0, 0);
+    let bbox: DrawBBox | null = null;
+    for (const b of [below.bbox, drawBBoxRef.current]) {
+      if (!b) continue;
+      bbox = bbox
+        ? {
+            minX: Math.min(bbox.minX, b.minX),
+            minY: Math.min(bbox.minY, b.minY),
+            maxX: Math.max(bbox.maxX, b.maxX),
+            maxY: Math.max(bbox.maxY, b.maxY),
+          }
+        : { ...b };
+    }
+    below.stored = cropLayerImage(tmp, bbox);
+    below.bbox = bbox;
+    below.painted = below.painted || activePainted;
+    order.splice(ai, 1);
+    drawLayerDataRef.current.delete(activeId);
+    drawThumbsRef.current.delete(activeId);
+    drawActiveLayerRef.current = belowId;
+    loadDrawLayerToCanvas(belowId);
+    drawThumbsRef.current.set(
+      belowId,
+      below.painted ? makeDrawThumb() : null,
+    );
     setDrawPainted(anyDrawLayerPainted());
     syncDrawLayerUI();
     rebuildDrawComposites();
@@ -3739,18 +3864,21 @@ export function App() {
     } catch {
       // Canvas filters are best-effort; sampling proceeds without.
     }
-    ctx.drawImage(img, 0, 0);
+    // A hidden base image is not sampled either — the eyedropper
+    // reads what the user actually sees.
+    if (drawBaseVisible) ctx.drawImage(img, 0, 0);
     try {
       ctx.filter = "none";
     } catch {
       // ignore
     }
-    // The whole layer stack goes on top, in stack order: the
-    // lower composite, the current layer, the upper composite —
-    // the same compositing the save export uses.
+    // The visible layer stack goes on top, in stack order: the
+    // lower composite, the current layer (when visible), the
+    // upper composite — the same compositing the save export
+    // uses.
     for (const c of [
       drawLowerRef.current,
-      drawCurrentRef.current,
+      activeDrawLayerVisible() ? drawCurrentRef.current : null,
       drawUpperRef.current,
     ]) {
       if (c) ctx.drawImage(c, 0, 0, canvas.width, canvas.height);
@@ -3966,10 +4094,11 @@ export function App() {
     drawLayerOrderRef.current = [id];
     drawActiveLayerRef.current = id;
     drawLayerDataRef.current = new Map([
-      [id, { stored: null, bbox: null, painted: false }],
+      [id, { stored: null, bbox: null, painted: false, visible: true }],
     ]);
     drawThumbsRef.current = new Map([[id, null]]);
     setDrawPainted(false);
+    setDrawBaseVisible(true);
     syncDrawLayerUI();
   }
 
@@ -4002,7 +4131,7 @@ export function App() {
     if (!ctx) return null;
     for (const c of [
       drawLowerRef.current,
-      canvas,
+      activeDrawLayerVisible() ? canvas : null,
       drawUpperRef.current,
     ]) {
       if (c) ctx.drawImage(c, 0, 0);
@@ -6579,6 +6708,11 @@ export function App() {
     drawRect && drawNatural
       ? drawBrush * (drawRect.w / drawNatural.w) * processZoom.scale
       : drawBrush;
+  // Whether the active drawing layer is currently shown; its
+  // canvases (current + input surface) follow this, while the
+  // composites bake hidden inactive layers out at rebuild time.
+  const activeLayerVisible =
+    drawLayers.find((l) => l.id === activeDrawLayerId)?.visible ?? true;
 
   // Color-temperature preview: an SVG feColorMatrix with the
   // shared channel gains, referenced from the image's CSS filter
@@ -7512,6 +7646,24 @@ export function App() {
                       bottom: "calc(3.875rem + env(safe-area-inset-bottom))",
                     }}
                   >
+                    {drawRect && (
+                      <div
+                        aria-hidden="true"
+                        data-draw-backdrop="true"
+                        className="absolute"
+                        style={{
+                          left: drawRect.left,
+                          top: drawRect.top,
+                          width: drawRect.w,
+                          height: drawRect.h,
+                          backgroundColor: "#f0f0f0",
+                          backgroundImage:
+                            "repeating-conic-gradient(#c6c6c6 0% 25%, #f0f0f0 0% 50%)",
+                          backgroundSize: "16px 16px",
+                          transform: processZoom.transform,
+                        }}
+                      />
+                    )}
                     <img
                       src={editorSource.displayUrl}
                       alt="加工対象の画像"
@@ -7520,6 +7672,7 @@ export function App() {
                       style={{
                         filter: `brightness(${1 + tone.brightness / 100}) contrast(${1 + tone.contrast / 100}) saturate(${1 + tone.saturation / 100})${tone.temperature !== 0 ? " url(#tone-temp-filter)" : ""}`,
                         transform: processZoom.transform,
+                        display: drawBaseVisible ? undefined : "none",
                       }}
                     />
                     {/* Canvas stack (bottom to top): lower
@@ -7566,6 +7719,9 @@ export function App() {
                           height: drawRect.h,
                           pointerEvents: "none",
                           transform: processZoom.transform,
+                          visibility: activeLayerVisible
+                            ? undefined
+                            : "hidden",
                         }}
                       />
                     )}
@@ -7589,6 +7745,9 @@ export function App() {
                           touchAction: "none",
                           cursor: "crosshair",
                           transform: processZoom.transform,
+                          visibility: activeLayerVisible
+                            ? undefined
+                            : "hidden",
                         }}
                       />
                     )}
@@ -7844,32 +8003,59 @@ export function App() {
                                   "1px solid var(--border)",
                               }}
                             >
-                              <span
-                                aria-hidden="true"
-                                className="flex shrink-0 items-center justify-center overflow-hidden border border-[var(--border)]"
-                                style={{
-                                  width: "3rem",
-                                  height: "3rem",
-                                  backgroundColor: "#fff",
-                                  backgroundImage:
-                                    "repeating-conic-gradient(#d4d4d4 0% 25%, #f4f4f4 0% 50%)",
-                                  backgroundSize: "12px 12px",
+                              <button
+                                type="button"
+                                aria-label="レイヤーの表示切替"
+                                aria-pressed={layer.visible}
+                                data-layer-visible-toggle={layer.id}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  toggleDrawLayerVisible(layer.id);
                                 }}
+                                className="flex shrink-0 items-center gap-1"
                               >
-                                {layer.thumb ? (
-                                  <img
-                                    src={layer.thumb}
-                                    alt=""
-                                    draggable={false}
-                                    className="max-h-full max-w-full object-contain"
-                                  />
-                                ) : (
-                                  <span className="text-[10px] text-neutral-500">
-                                    空
-                                  </span>
-                                )}
-                              </span>
-                              <span className="min-w-0 flex-1 text-left text-xs font-semibold">
+                                <span
+                                  aria-hidden="true"
+                                  className="flex shrink-0 items-center justify-center rounded-sm border border-[var(--border)] bg-[var(--surface)]"
+                                  style={{ width: "1.125rem", height: "1.125rem" }}
+                                >
+                                  {layer.visible && (
+                                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                      <path d="M20 6 9 17l-5-5" />
+                                    </svg>
+                                  )}
+                                </span>
+                                <span
+                                  aria-hidden="true"
+                                  className="flex shrink-0 items-center justify-center overflow-hidden border border-[var(--border)]"
+                                  style={{
+                                    width: "3rem",
+                                    height: "3rem",
+                                    backgroundColor: "#fff",
+                                    backgroundImage:
+                                      "repeating-conic-gradient(#d4d4d4 0% 25%, #f4f4f4 0% 50%)",
+                                    backgroundSize: "12px 12px",
+                                    opacity: layer.visible ? undefined : 0.4,
+                                  }}
+                                >
+                                  {layer.thumb ? (
+                                    <img
+                                      src={layer.thumb}
+                                      alt=""
+                                      draggable={false}
+                                      className="max-h-full max-w-full object-contain"
+                                    />
+                                  ) : (
+                                    <span className="text-[10px] text-neutral-500">
+                                      空
+                                    </span>
+                                  )}
+                                </span>
+                              </button>
+                              <span
+                                className="min-w-0 flex-1 text-left text-xs font-semibold"
+                                style={{ opacity: layer.visible ? undefined : 0.4 }}
+                              >
                                 {`レイヤー ${orderIdx + 1}`}
                                 {isActive ? "（編集中）" : ""}
                               </span>
@@ -7923,35 +8109,153 @@ export function App() {
                             </div>
                           );
                         })}
+                        <div
+                          data-layer-base-row="true"
+                          className="flex w-full items-center gap-2 px-2 py-1"
+                          style={{
+                            minHeight: "3.25rem",
+                            backgroundColor: "var(--surface-alt)",
+                          }}
+                        >
+                          <button
+                            type="button"
+                            aria-label="元画像の表示切替"
+                            aria-pressed={drawBaseVisible}
+                            data-layer-base-toggle="true"
+                            onClick={() => setDrawBaseVisible((v) => !v)}
+                            className="flex shrink-0 items-center gap-1"
+                          >
+                            <span
+                              aria-hidden="true"
+                              className="flex shrink-0 items-center justify-center rounded-sm border border-[var(--border)] bg-[var(--surface)]"
+                              style={{ width: "1.125rem", height: "1.125rem" }}
+                            >
+                              {drawBaseVisible && (
+                                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                  <path d="M20 6 9 17l-5-5" />
+                                </svg>
+                              )}
+                            </span>
+                            <span
+                              aria-hidden="true"
+                              className="block shrink-0 overflow-hidden border border-[var(--border)]"
+                              style={{
+                                width: "3rem",
+                                height: "3rem",
+                                opacity: drawBaseVisible ? undefined : 0.4,
+                              }}
+                            >
+                              {editorSource.displayUrl && (
+                                <img
+                                  src={editorSource.displayUrl}
+                                  alt=""
+                                  draggable={false}
+                                  className="h-full w-full object-cover"
+                                />
+                              )}
+                            </span>
+                          </button>
+                          <span
+                            className="min-w-0 flex-1 text-left text-xs font-semibold"
+                            style={{ opacity: drawBaseVisible ? undefined : 0.4 }}
+                          >
+                            元画像
+                          </span>
+                          <button
+                            type="button"
+                            aria-label="レイヤーを上に移動"
+                            disabled
+                            className="flex items-center justify-center rounded-full border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] disabled:opacity-30"
+                            style={{ width: "2.25rem", height: "2.25rem", minHeight: "2.25rem" }}
+                          >
+                            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                              <path d="m6 15 6-6 6 6" />
+                            </svg>
+                          </button>
+                          <button
+                            type="button"
+                            aria-label="レイヤーを下に移動"
+                            disabled
+                            className="flex items-center justify-center rounded-full border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] disabled:opacity-30"
+                            style={{ width: "2.25rem", height: "2.25rem", minHeight: "2.25rem" }}
+                          >
+                            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                              <path d="m6 9 6 6 6-6" />
+                            </svg>
+                          </button>
+                          <button
+                            type="button"
+                            aria-label="レイヤー削除"
+                            disabled
+                            className="flex items-center justify-center rounded-full border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] disabled:opacity-30"
+                            style={{ width: "2.25rem", height: "2.25rem", minHeight: "2.25rem" }}
+                          >
+                            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                              <path d="M4 7h16" />
+                              <path d="M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2" />
+                              <path d="M6 7l1 13a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1l1-13" />
+                            </svg>
+                          </button>
+                        </div>
                       </div>
-                      <button
-                        type="button"
-                        aria-label="レイヤーを追加"
-                        disabled={drawLayers.length >= DRAW_LAYER_MAX}
-                        onClick={() => addDrawLayer()}
-                        className="flex w-full items-center justify-center gap-1 px-1 py-0 text-sm font-semibold disabled:opacity-50"
-                        style={{
-                          minHeight: "3.25rem",
-                          borderBottom: "1px solid var(--border)",
-                        }}
+                      <div
+                        className="grid"
+                        style={{ gridTemplateColumns: "repeat(4, minmax(0, 1fr))", borderTop: "1px solid var(--border)" }}
                       >
-                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" aria-hidden="true">
-                          <path d="M12 5v14" />
-                          <path d="M5 12h14" />
-                        </svg>
-                        レイヤーを追加
-                      </button>
-                      <button
-                        type="button"
-                        aria-label="加工を保存"
-                        disabled={
+                        <button
+                          type="button"
+                          aria-label="レイヤーを追加"
+                          disabled={drawLayers.length >= DRAW_LAYER_MAX}
+                          onClick={() => addDrawLayer()}
+                          className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 text-xs font-semibold disabled:opacity-50"
+                          style={{ minHeight: "3.25rem" }}
+                        >
+                          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" aria-hidden="true">
+                            <path d="M12 5v14" />
+                            <path d="M5 12h14" />
+                          </svg>
+                          新規
+                        </button>
+                        <button
+                          type="button"
+                          aria-label="レイヤーを複製"
+                          disabled={drawLayers.length >= DRAW_LAYER_MAX}
+                          onClick={() => duplicateDrawLayer()}
+                          className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 text-xs font-semibold disabled:opacity-50"
+                          style={{ minHeight: "3.25rem" }}
+                        >
+                          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                            <rect x="9" y="9" width="12" height="12" rx="2" />
+                            <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+                          </svg>
+                          複製
+                        </button>
+                        <button
+                          type="button"
+                          aria-label="レイヤーを下と統合"
+                          disabled={(drawLayers.findIndex((l) => l.id === activeDrawLayerId) ?? 0) <= 0}
+                          onClick={() => mergeDrawLayerDown()}
+                          className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 text-xs font-semibold disabled:opacity-50"
+                          style={{ minHeight: "3.25rem" }}
+                        >
+                          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                            <path d="m7 4 5 5 5-5" />
+                            <path d="m7 11 5 5 5-5" />
+                            <path d="M5 21h14" />
+                          </svg>
+                          統合
+                        </button>
+                        <button
+                          type="button"
+                          aria-label="加工を保存"
+                          disabled={
                           createEditedJob.isPending ||
                           !(
                             (editorSource.kind === "job" && editorSource.jobId != null) ||
                             (editorSource.kind === "upload" && editorSource.uploadId != null)
                           )
                         }
-                        onClick={() => {
+                          onClick={() => {
                           setEditError(null);
                           const drawing = drawPainted
                             ? (exportDrawBase64() ?? undefined)
@@ -7981,11 +8285,17 @@ export function App() {
                             });
                           }
                         }}
-                        className="flex w-full items-center justify-center px-1 py-0 text-sm font-semibold disabled:opacity-50"
-                        style={{ minHeight: "3.25rem" }}
-                      >
-                        保存
-                      </button>
+                          className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 text-xs font-semibold disabled:opacity-50"
+                          style={{ minHeight: "3.25rem" }}
+                        >
+                          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                            <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2Z" />
+                            <path d="M17 21v-8H7v8" />
+                            <path d="M7 3v5h8" />
+                          </svg>
+                          保存
+                        </button>
+                      </div>
                     </div>
                   )}
                   <div
