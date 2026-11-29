@@ -104,6 +104,19 @@ const DRAW_BLEND_MODES = [
 // Cap on drawing layers: every layer is a natural-size bitmap
 // once painted, and mobile browsers bound total canvas memory.
 const DRAW_LAYER_MAX = 5;
+// Crop-mode bbox drag: the active layer is moved / scaled by
+// its bounding box. "move" arms only past the tap threshold;
+// the corner kinds scale with the aspect kept (anchored at
+// the opposite corner); the edge kinds scale along one axis.
+type CropDragState = {
+  pointerId: number;
+  kind: "move" | "nw" | "ne" | "sw" | "se" | "n" | "s" | "e" | "w";
+  start: { x: number; y: number };
+  bbox0: DrawBBox;
+  snapshot: HTMLCanvasElement | null;
+  region: DrawStoredImage | null;
+  active: boolean;
+};
 
 // --- Polling self-recovery (2026-11-21) ------------------------------
 // Every polling request (the jobs list fetch and each
@@ -2466,6 +2479,7 @@ export function App() {
     pointerId: number;
     point: { x: number; y: number; scale: number };
   } | null>(null);
+  const cropDragRef = useRef<CropDragState | null>(null);
   // Armed by resetDrawLayer: the next pane mount fills the
   // fresh initial layer with a copy of the source image.
   const drawSourceInitPendingRef = useRef(false);
@@ -2503,7 +2517,7 @@ export function App() {
   useEffect(() => {
     if (tab === "process") renderDrawBBoxOverlay();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [processZoom.transform, processBox, drawLayers, activeDrawLayerId, tab]);
+  }, [processZoom.transform, processBox, drawLayers, activeDrawLayerId, tab, cropOpen]);
   const inpaintZoom = useImageZoom(
     tab === "inpaint" ? (sourceImage.displayUrl ?? "none") : null,
     { onPinchStart: cancelMaskStrokeForPinch },
@@ -4180,14 +4194,11 @@ export function App() {
     ctx.strokeRect(x0, y0, x1 - x0, y1 - y0);
     ctx.setLineDash([]);
     ctx.lineDashOffset = 0;
-    // Corner squares: 5px side, white fill, 1px black frame,
-    // centered on each vertex.
-    for (const [cx, cy] of [
-      [x0, y0],
-      [x1, y0],
-      [x0, y1],
-      [x1, y1],
-    ] as const) {
+    // Handle squares: 5px side, white fill, 1px black frame,
+    // centered on the point. The four corners always show;
+    // the edge midpoints are the single-axis scale handles
+    // and show only in crop mode, where they can be dragged.
+    const drawHandle = (cx: number, cy: number) => {
       const x = cx - 2.5;
       const y = cy - 2.5;
       ctx.fillStyle = "#ffffff";
@@ -4195,6 +4206,18 @@ export function App() {
       ctx.strokeStyle = "#000000";
       ctx.lineWidth = 1;
       ctx.strokeRect(x, y, 5, 5);
+    };
+    drawHandle(x0, y0);
+    drawHandle(x1, y0);
+    drawHandle(x0, y1);
+    drawHandle(x1, y1);
+    if (cropOpen) {
+      const midX = (x0 + x1) / 2;
+      const midY = (y0 + y1) / 2;
+      drawHandle(midX, y0);
+      drawHandle(midX, y1);
+      drawHandle(x0, midY);
+      drawHandle(x1, midY);
     }
   }
 
@@ -4238,12 +4261,132 @@ export function App() {
     renderCropOverlay();
   }
 
+  // --- Crop-mode bbox drags (move / scale the active layer) ---
+  // Arm a drag: snapshot the whole layer canvas (the cancel
+  // restore) and cut out the bbox region (the pixels that are
+  // re-drawn transformed on every move).
+  function armCropDrag(drag: CropDragState): boolean {
+    const canvas = drawCurrentRef.current;
+    if (!canvas) return false;
+    const snap = document.createElement("canvas");
+    snap.width = canvas.width;
+    snap.height = canvas.height;
+    const sctx = snap.getContext("2d");
+    if (!sctx) return false;
+    sctx.drawImage(canvas, 0, 0);
+    drag.snapshot = snap;
+    drag.region = cropLayerImage(canvas, drag.bbox0);
+    if (!drag.region) return false;
+    drag.active = true;
+    return true;
+  }
+
+  // Re-draw the layer from the drag region under the current
+  // transform and move the live bbox along. The transform is
+  // q' = (q.x * kx + tx, q.y * ky + ty): a plain translation
+  // for move, a uniform scale around the opposite corner for
+  // corner drags, a single-axis scale for edge drags.
+  function applyCropDrag(
+    drag: CropDragState,
+    point: { x: number; y: number },
+  ) {
+    const canvas = drawCurrentRef.current;
+    const region = drag.region;
+    if (!canvas || !region) return;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    const b = drag.bbox0;
+    let kx = 1;
+    let ky = 1;
+    let tx = 0;
+    let ty = 0;
+    if (drag.kind === "move") {
+      tx = point.x - drag.start.x;
+      ty = point.y - drag.start.y;
+    } else if (
+      drag.kind === "nw" ||
+      drag.kind === "ne" ||
+      drag.kind === "sw" ||
+      drag.kind === "se"
+    ) {
+      const ax = drag.kind === "nw" || drag.kind === "sw" ? b.maxX : b.minX;
+      const ay = drag.kind === "nw" || drag.kind === "ne" ? b.maxY : b.minY;
+      const cx = drag.kind === "nw" || drag.kind === "sw" ? b.minX : b.maxX;
+      const cy = drag.kind === "nw" || drag.kind === "ne" ? b.minY : b.maxY;
+      const d0 = Math.hypot(cx - ax, cy - ay);
+      const d1 = Math.hypot(point.x - ax, point.y - ay);
+      const sc = d0 > 0 ? Math.max(0.02, d1 / d0) : 1;
+      kx = sc;
+      ky = sc;
+      tx = ax - ax * sc;
+      ty = ay - ay * sc;
+    } else if (drag.kind === "e" || drag.kind === "w") {
+      const w0 = b.maxX - b.minX;
+      if (w0 > 0) {
+        const ax = drag.kind === "e" ? b.minX : b.maxX;
+        kx =
+          drag.kind === "e"
+            ? Math.max(0.02, (point.x - b.minX) / w0)
+            : Math.max(0.02, (b.maxX - point.x) / w0);
+        tx = ax - ax * kx;
+      }
+    } else {
+      const h0 = b.maxY - b.minY;
+      if (h0 > 0) {
+        const ay = drag.kind === "s" ? b.minY : b.maxY;
+        ky =
+          drag.kind === "s"
+            ? Math.max(0.02, (point.y - b.minY) / h0)
+            : Math.max(0.02, (b.maxY - point.y) / h0);
+        ty = ay - ay * ky;
+      }
+    }
+    ctx.globalCompositeOperation = "source-over";
+    ctx.globalAlpha = 1;
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(
+      region.image,
+      region.x * kx + tx,
+      region.y * ky + ty,
+      region.w * kx,
+      region.h * ky,
+    );
+    drawBBoxRef.current = {
+      minX: b.minX * kx + tx,
+      minY: b.minY * ky + ty,
+      maxX: b.maxX * kx + tx,
+      maxY: b.maxY * ky + ty,
+    };
+    renderDrawBBoxOverlay();
+  }
+
+  // Cancel a drag (pinch / pointer cancel): put the snapshot
+  // and the original bbox back.
+  function cancelCropDrag() {
+    const drag = cropDragRef.current;
+    cropDragRef.current = null;
+    if (!drag) return;
+    const canvas = drawCurrentRef.current;
+    const ctx = canvas?.getContext("2d");
+    if (canvas && ctx && drag.snapshot) {
+      ctx.globalCompositeOperation = "source-over";
+      ctx.globalAlpha = 1;
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(drag.snapshot, 0, 0);
+    }
+    drawBBoxRef.current = drag.bbox0;
+    renderDrawBBoxOverlay();
+  }
+
   function onCropPointerDown(e: ReactPointerEvent<HTMLElement>) {
     if (!cropOpen) return;
     cropPointersRef.current.add(e.pointerId);
-    // A second finger is a pinch, never a tap.
+    // A second finger is a pinch, never a tap — and it
+    // cancels a bbox drag in progress (restoring the layer).
     if (cropPointersRef.current.size > 1) {
       cropTapRef.current = null;
+      if (cropDragRef.current?.active) cancelCropDrag();
+      else cropDragRef.current = null;
       return;
     }
     const point = drawPointFromEvent(e);
@@ -4254,10 +4397,87 @@ export function App() {
     } catch {
       // Synthetic or already-released pointer: taps still work.
     }
+    // The active layer's bbox handles and interior take
+    // precedence over placing a polygon point: a handle grab
+    // starts a scale drag at once; a press inside the bbox
+    // becomes a move drag once it moves (a clean release
+    // still places a polygon point via the tap below).
+    const bbox = drawBBoxRef.current;
+    if (bbox) {
+      const tol = 12 * (point.scale || 1);
+      const midX = (bbox.minX + bbox.maxX) / 2;
+      const midY = (bbox.minY + bbox.maxY) / 2;
+      const handles = [
+        { kind: "nw", x: bbox.minX, y: bbox.minY },
+        { kind: "ne", x: bbox.maxX, y: bbox.minY },
+        { kind: "sw", x: bbox.minX, y: bbox.maxY },
+        { kind: "se", x: bbox.maxX, y: bbox.maxY },
+        { kind: "n", x: midX, y: bbox.minY },
+        { kind: "s", x: midX, y: bbox.maxY },
+        { kind: "w", x: bbox.minX, y: midY },
+        { kind: "e", x: bbox.maxX, y: midY },
+      ] as const;
+      const hit = handles.find(
+        (h) =>
+          Math.abs(h.x - point.x) <= tol &&
+          Math.abs(h.y - point.y) <= tol,
+      );
+      if (hit) {
+        const drag: CropDragState = {
+          pointerId: e.pointerId,
+          kind: hit.kind,
+          start: { x: point.x, y: point.y },
+          bbox0: { ...bbox },
+          snapshot: null,
+          region: null,
+          active: false,
+        };
+        if (armCropDrag(drag)) {
+          cropDragRef.current = drag;
+          cropTapRef.current = null;
+          return;
+        }
+      }
+      if (
+        point.x >= bbox.minX &&
+        point.x <= bbox.maxX &&
+        point.y >= bbox.minY &&
+        point.y <= bbox.maxY
+      ) {
+        cropDragRef.current = {
+          pointerId: e.pointerId,
+          kind: "move",
+          start: { x: point.x, y: point.y },
+          bbox0: { ...bbox },
+          snapshot: null,
+          region: null,
+          active: false,
+        };
+      }
+    }
     cropTapRef.current = { pointerId: e.pointerId, point };
   }
 
   function onCropPointerMove(e: ReactPointerEvent<HTMLElement>) {
+    const drag = cropDragRef.current;
+    if (drag && drag.pointerId === e.pointerId) {
+      const point = drawPointFromEvent(e);
+      if (!point) return;
+      if (!drag.active) {
+        // A move drag arms only past the tap threshold.
+        const moved =
+          Math.hypot(point.x - drag.start.x, point.y - drag.start.y) /
+          (point.scale || 1);
+        if (moved <= 12) return;
+        if (!armCropDrag(drag)) {
+          cropDragRef.current = null;
+          return;
+        }
+        cropTapRef.current = null;
+      }
+      applyCropDrag(drag, point);
+      return;
+    }
     const tap = cropTapRef.current;
     if (!tap || tap.pointerId !== e.pointerId) return;
     // Real movement is a pan/pinch gesture, not a tap.
@@ -4274,6 +4494,23 @@ export function App() {
 
   function onCropPointerUp(e: ReactPointerEvent<HTMLElement>) {
     cropPointersRef.current.delete(e.pointerId);
+    const drag = cropDragRef.current;
+    if (drag && drag.pointerId === e.pointerId) {
+      cropDragRef.current = null;
+      if (drag.active) {
+        if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+          e.currentTarget.releasePointerCapture(e.pointerId);
+        }
+        cropTapRef.current = null;
+        // The transformed pixels and the live bbox are
+        // already in place; settle the layer bookkeeping.
+        noteActiveDrawLayerPainted();
+        renderDrawBBoxOverlay();
+        return;
+      }
+      // An unarmed move candidate was just a tap: fall
+      // through to the polygon point registration.
+    }
     const tap = cropTapRef.current;
     cropTapRef.current = null;
     if (e.currentTarget.hasPointerCapture(e.pointerId)) {
@@ -4284,6 +4521,11 @@ export function App() {
 
   function onCropPointerCancel(e: ReactPointerEvent<HTMLElement>) {
     cropPointersRef.current.delete(e.pointerId);
+    const drag = cropDragRef.current;
+    if (drag && drag.pointerId === e.pointerId) {
+      if (drag.active) cancelCropDrag();
+      else cropDragRef.current = null;
+    }
     if (cropTapRef.current?.pointerId === e.pointerId) {
       cropTapRef.current = null;
     }
@@ -6891,7 +7133,7 @@ export function App() {
       return;
     }
     if (editorHasImage) {
-      switchTab("preview");
+      switchTab("process");
     }
   };
   // 元画像に採用 (adopt as the img2img source): copies the image
@@ -7245,7 +7487,7 @@ export function App() {
           </div>
           <button
             type="button"
-            aria-label="プレビューを開く"
+            aria-label="画像加工を開く"
             onClick={onEditorAreaTap}
             className="absolute inset-0 cursor-pointer bg-transparent"
             style={{ minHeight: 0 }}
@@ -8584,8 +8826,8 @@ export function App() {
                   </svg>
                   <button
                     type="button"
-                    aria-label="プレビューに戻る"
-                    onClick={() => switchTab("preview")}
+                    aria-label="Editorに戻る"
+                    onClick={() => switchTab("editor")}
                     className="absolute right-2 top-2 z-10 flex items-center justify-center rounded-full border border-[var(--border)] bg-[var(--surface)] text-[var(--text)]"
                     style={{ width: "3.375rem", height: "3.375rem", minHeight: "3.375rem" }}
                   >
