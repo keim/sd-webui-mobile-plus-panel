@@ -70,15 +70,17 @@ type DrawStoredImage = {
   w: number;
   h: number;
 };
-// A cutout layer (created by crop paste): instead of baked
-// pixels it keeps its masked bitmap plus an affine matrix, and
-// every render (composites, save, thumbnails) draws the bitmap
-// through the matrix. Move-mode drags then update the matrix
-// instead of rebaking pixels, so repeated transforms do not
-// degrade the image. The mask is baked into the bitmap at
-// creation — it is not kept or recomputed separately. The
-// moment a pixel edit touches the layer (pen stroke, merge,
-// crop erase) it rasterizes: the current appearance becomes
+// A cutout layer: instead of baked pixels it keeps a bitmap
+// plus an affine matrix, and every render (composites, save,
+// thumbnails) draws the bitmap through the matrix. A layer
+// becomes a cutout layer when a move-mode drag STARTS on it
+// (keim spec change 2026-11-30 — not at crop paste time):
+// its current bbox region becomes the bitmap with an identity
+// affine, and the drag proceeds parametrically, so content
+// dragged outside the canvas is not clipped away and
+// repeated transforms do not degrade the image. The moment
+// a pixel edit touches the layer (pen stroke, merge, crop
+// erase) it rasterizes back: the current appearance becomes
 // ordinary layer pixels and the matrix is dropped.
 type DrawCutout = {
   image: HTMLCanvasElement;
@@ -758,7 +760,7 @@ const PIXEL_SIZES: number[] = [1024, 1280, 1440];
 // this list, mirroring the Inpaint brush's sample-circle preview.
 // The Inpaint mask brush uses the same list; its blur gets a
 // smaller stepped list of its own (the value is a mask-blur px).
-const DRAW_BRUSH_SIZES: number[] = [2, 4, 7, 10, 15, 20, 40, 70, 100, 150, 200, 400, 700];
+const DRAW_BRUSH_SIZES: number[] = [1, 2, 4, 7, 10, 15, 20, 40, 70, 100, 250];
 const MASK_BLUR_SIZES: number[] = [0, 1, 2, 3, 4, 5, 6, 8, 10, 12, 14, 16];
 
 // Index of the stepped-slider stop nearest to a saved value
@@ -1498,7 +1500,7 @@ function restoredRecord(
   const brushSaved = savedString(saved.brushSize);
   if (brushSaved != null) {
     const n = Number(brushSaved);
-    if (Number.isFinite(n) && n >= 4 && n <= 200) next.brushSize = brushSaved;
+    if (Number.isFinite(n) && n >= 1 && n <= 250) next.brushSize = brushSaved;
   }
   if (saved.penTool === "pen" || saved.penTool === "eraser") {
     next.penTool = saved.penTool;
@@ -2250,6 +2252,20 @@ export function App() {
   // below, in memory only).
   const [brushSize, setBrushSize] = useState("100");
   const [penTool, setPenTool] = useState<"pen" | "eraser">("pen");
+  // Inpaint pen / eraser remember their own brush size:
+  // switching modes swaps the live size for the incoming
+  // mode's last-used one (same rule as the draw tool).
+  const maskModeBrushRef = useRef<{ pen: string; eraser: string }>({
+    pen: "100",
+    eraser: "100",
+  });
+
+  function switchPenTool(next: "pen" | "eraser") {
+    if (next === penTool) return;
+    maskModeBrushRef.current[penTool] = brushSize;
+    setBrushSize(maskModeBrushRef.current[next]);
+    setPenTool(next);
+  }
   const [uploadError, setUploadError] = useState<string | null>(null);
   const editorFileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -2640,9 +2656,52 @@ export function App() {
   const [drawOpen, setDrawOpen] = useState(false);
   const [drawColor, setDrawColor] = useState("#000000");
   const [colorPickerOpen, setColorPickerOpen] = useState(false);
+  // Choosing a color closes the picker popup: a press that
+  // starts inside the picker sets the flag, and the next
+  // document-level mouseup / touchend ends the choice — even
+  // when the pointer is released outside the popup after a
+  // drag past its edge (react-colorful tracks drags on the
+  // document, with no pointer capture).
+  const colorPickerInteractedRef = useRef(false);
+  useEffect(() => {
+    if (!colorPickerOpen) return;
+    const finish = () => {
+      if (!colorPickerInteractedRef.current) return;
+      colorPickerInteractedRef.current = false;
+      setColorPickerOpen(false);
+    };
+    document.addEventListener("mouseup", finish);
+    document.addEventListener("touchend", finish);
+    return () => {
+      document.removeEventListener("mouseup", finish);
+      document.removeEventListener("touchend", finish);
+    };
+  }, [colorPickerOpen]);
   const [drawAlpha, setDrawAlpha] = useState(100);
   const [drawBrush, setDrawBrush] = useState(20);
   const [drawTool, setDrawTool] = useState<"pen" | "eraser">("pen");
+  // Pen and eraser remember their own brush size / alpha:
+  // switching modes swaps the live values for the incoming
+  // mode's last-used ones.
+  const drawModeSettingsRef = useRef<{
+    pen: { brush: number; alpha: number };
+    eraser: { brush: number; alpha: number };
+  }>({
+    pen: { brush: 20, alpha: 100 },
+    eraser: { brush: 20, alpha: 100 },
+  });
+
+  function switchDrawTool(next: "pen" | "eraser") {
+    if (next === drawTool) return;
+    drawModeSettingsRef.current[drawTool] = {
+      brush: drawBrush,
+      alpha: drawAlpha,
+    };
+    const s = drawModeSettingsRef.current[next];
+    setDrawBrush(s.brush);
+    setDrawAlpha(s.alpha);
+    setDrawTool(next);
+  }
   // Long-press eyedropper: a press held ~500ms without moving
   // adopts the color under the finger and abandons the stroke
   // it started (no paint is left behind).
@@ -4716,16 +4775,36 @@ export function App() {
   }
 
   // --- Move-mode bbox drags (move / scale the active layer) ---
-  // Arm a drag: snapshot the whole layer canvas (the cancel
-  // restore) and cut out the bbox region (the pixels that are
-  // re-drawn transformed on every move).
+  // Arm a drag. Starting a drag on a raster layer converts it
+  // into a cutout layer on the spot (its bbox region becomes
+  // the bitmap, identity affine), so the drag — and every
+  // later one — is parametric: nothing to snapshot or cut
+  // out, moves re-render the bitmap through the live affine,
+  // and a cancel just re-renders through the start affine.
+  // The snapshot / region path below remains only as a
+  // fallback for a layer whose region cannot be taken.
   function armCropDrag(drag: CropDragState): boolean {
     const canvas = drawCurrentRef.current;
     if (!canvas) return false;
+    if (!drag.affine0) {
+      const data = drawLayerDataRef.current.get(drawActiveLayerRef.current);
+      if (data && !data.cutout) {
+        const region = cropLayerImage(canvas, drag.bbox0);
+        if (region) {
+          data.cutout = {
+            image: region.image,
+            x: region.x,
+            y: region.y,
+            affine: affineIdentity(),
+          };
+          drag.affine0 = affineIdentity();
+          drag.affine = drag.affine0;
+          drag.quad0 = cutoutFrameQuad(data.cutout);
+          drag.quad = drag.quad0;
+        }
+      }
+    }
     if (drag.affine0) {
-      // Cutout drag: nothing to snapshot or cut out — moves
-      // re-render the bitmap through the live affine, and a
-      // cancel just re-renders through the start affine.
       drag.active = true;
       return true;
     }
@@ -5535,24 +5614,24 @@ export function App() {
     const ictx = image.getContext("2d");
     if (!ictx) return;
     ictx.drawImage(clip.image, 0, 0);
-    // Paste creates a CUTOUT layer: the masked bitmap plus an
-    // identity affine. Move-mode transforms update the affine
-    // instead of rebaking pixels; the layer rasterizes on its
-    // first pixel edit.
+    // Paste creates an ordinary raster layer. It becomes a
+    // cutout layer later, when a move-mode drag starts on it.
+    const stored: DrawStoredImage = {
+      image,
+      x: clip.x,
+      y: clip.y,
+      w: clip.w,
+      h: clip.h,
+    };
     const id = drawLayerSeqRef.current++;
     drawLayerDataRef.current.set(id, {
-      stored: null,
-      cutout: {
-        image,
-        x: clip.x,
-        y: clip.y,
-        affine: affineIdentity(),
-      },
+      stored,
+      cutout: null,
       bbox: {
-        minX: clip.x,
-        minY: clip.y,
-        maxX: clip.x + clip.w,
-        maxY: clip.y + clip.h,
+        minX: stored.x,
+        minY: stored.y,
+        maxX: stored.x + stored.w,
+        maxY: stored.y + stored.h,
       },
       painted: true,
       visible: true,
@@ -5681,7 +5760,7 @@ export function App() {
         .map((v) => v.toString(16).padStart(2, "0"))
         .join("");
     setDrawColor(hex);
-    setDrawTool("pen");
+    switchDrawTool("pen");
   }
 
   function onDrawPointerDown(e: ReactPointerEvent<HTMLElement>) {
@@ -5958,7 +6037,7 @@ export function App() {
     setLayerOpen(false);
     setCropOpen(false);
     setColorPickerOpen(false);
-    setDrawTool("pen");
+    switchDrawTool("pen");
     resetDrawLayer();
     setEditError(null);
   }
@@ -5978,11 +6057,12 @@ export function App() {
 
   function onEnterInpaintPane() {
     // A fresh Inpaint visit always starts with the pen (the
-    // eraser never carries over). Only the tool resets —
-    // 変更範囲 / ブラー / 線幅 and the painted mask itself are
-    // left exactly as they were.
+    // eraser never carries over). The switch goes through
+    // switchPenTool, so the brush size follows the pen's
+    // remembered value; 変更範囲 / ブラー and the painted
+    // mask itself are left exactly as they were.
     markSettingsImmediate();
-    setPenTool("pen");
+    switchPenTool("pen");
   }
 
   function onExitPane(key: PaneKey) {
@@ -9773,6 +9853,9 @@ export function App() {
                       role="group"
                       aria-label="色ピッカー"
                       style={{ bottom: "8rem" }}
+                      onPointerDown={() => {
+                        colorPickerInteractedRef.current = true;
+                      }}
                     >
                       <HexColorPicker
                         color={drawColor}
@@ -9818,7 +9901,7 @@ export function App() {
                           type="range"
                           min={0}
                           max={100}
-                          step={10}
+                          step={25}
                           aria-label="アルファ"
                           value={drawAlpha}
                           onChange={(e) => setDrawAlpha(Number(e.target.value))}
@@ -9858,7 +9941,7 @@ export function App() {
                         aria-label="描画モード"
                         aria-pressed={drawTool === "eraser"}
                         onClick={() =>
-                          setDrawTool((t) => (t === "pen" ? "eraser" : "pen"))
+                          switchDrawTool(drawTool === "pen" ? "eraser" : "pen")
                         }
                         className="flex flex-col items-center justify-center gap-0.5 px-1 py-0"
                         style={{ minHeight: "3.25rem" }}
@@ -10525,7 +10608,7 @@ export function App() {
                   aria-pressed={penTool === "eraser"}
                   onClick={() => {
                     markSettingsImmediate();
-                    setPenTool((prev) => (prev === "pen" ? "eraser" : "pen"));
+                    switchPenTool(penTool === "pen" ? "eraser" : "pen");
                   }}
                   className="flex flex-1 flex-col items-center justify-center bg-[var(--surface)] px-1 py-0"
                   style={{ minHeight: "2.5rem", borderLeft: "1px solid var(--border)" }}
