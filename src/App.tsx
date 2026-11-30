@@ -120,8 +120,8 @@ type CropDragState = {
   region: DrawStoredImage | null;
   active: boolean;
   // The layer's destination quad (see LayerQuad below): the
-  // drag is computed as a quad transform, so rotation and
-  // free-form deformation plug into the same path later.
+  // drag is computed as an affine quad transform and rendered
+  // with a single affine drawImage.
   quad0: LayerQuad;
   quad: LayerQuad;
 };
@@ -129,14 +129,16 @@ type CropDragState = {
 // --- Layer quad transforms (move-mode internal math) ---------
 // A layer's placement is a quad: the four destination corners
 // (TL, TR, BR, BL, in natural coordinates) that its bounding
-// box maps to. Move / scale produce an axis-aligned rectangle;
-// rotation and free-form deformation (dragging each corner
-// independently, the texture pasted onto the resulting
-// quadrilateral) produce a general quad. The UI for rotation
-// and free-form is NOT implemented yet — the math below is:
-// every move-mode drag goes through a quad and its
-// homography, and drawTexturedQuad renders a general quad, so
-// a future handle only has to write a new quad.
+// box maps to. Move-mode transforms are AFFINE ONLY (keim
+// decision 2026-11-30): move / scale / rotation all keep the
+// quad a parallelogram, and the renderer draws it with a
+// single affine setTransform + drawImage. Free-form
+// deformation (a general, non-parallelogram quad) is NOT
+// handled here — when it is built it will use WebGL as a
+// separate rendering path. (The earlier homography +
+// triangle-warp renderer was removed entirely: its
+// floating-point routing and triangle seams showed polygons
+// on Android Chrome.)
 type QuadPoint = { x: number; y: number };
 type LayerQuad = [QuadPoint, QuadPoint, QuadPoint, QuadPoint];
 
@@ -163,13 +165,6 @@ function quadBBox(q: LayerQuad): DrawBBox {
   return { minX, minY, maxX, maxY };
 }
 
-function quadIsAxisRect(q: LayerQuad): boolean {
-  const [tl, tr, br, bl] = q;
-  return (
-    tl.y === tr.y && bl.y === br.y && tl.x === bl.x && tr.x === br.x
-  );
-}
-
 function translateQuad(q: LayerQuad, dx: number, dy: number): LayerQuad {
   return q.map((p) => ({ x: p.x + dx, y: p.y + dy })) as LayerQuad;
 }
@@ -188,7 +183,8 @@ function scaleQuad(
   })) as LayerQuad;
 }
 
-// Rotate a quad around a center — ready for the rotation UI.
+// Rotate a quad around a center — ready for the rotation UI
+// (rotation is affine, so it renders through the same path).
 function rotateQuad(q: LayerQuad, center: QuadPoint, rad: number): LayerQuad {
   const c = Math.cos(rad);
   const s = Math.sin(rad);
@@ -199,62 +195,37 @@ function rotateQuad(q: LayerQuad, center: QuadPoint, rad: number): LayerQuad {
   }) as LayerQuad;
 }
 
-// The homography (3x3, row-major, h[8] normalized to 1) that
-// maps the source quad onto the destination quad, solved from
-// the four point correspondences (DLT + Gaussian elimination).
-// Null when the correspondence is degenerate.
-function homographyFromQuads(src: LayerQuad, dst: LayerQuad): number[] | null {
-  const a: number[][] = [];
-  const b: number[] = [];
-  for (let i = 0; i < 4; i++) {
-    const s = src[i] as QuadPoint;
-    const d = dst[i] as QuadPoint;
-    a.push([s.x, s.y, 1, 0, 0, 0, -d.x * s.x, -d.x * s.y]);
-    b.push(d.x);
-    a.push([0, 0, 0, s.x, s.y, 1, -d.y * s.x, -d.y * s.y]);
-    b.push(d.y);
-  }
-  const n = 8;
-  for (let col = 0; col < n; col++) {
-    let piv = col;
-    for (let r = col + 1; r < n; r++) {
-      if (Math.abs(a[r]?.[col] ?? 0) > Math.abs(a[piv]?.[col] ?? 0)) piv = r;
-    }
-    if (Math.abs(a[piv]?.[col] ?? 0) < 1e-12) return null;
-    if (piv !== col) {
-      const ta = a[col] as number[];
-      a[col] = a[piv] as number[];
-      a[piv] = ta;
-      const tb = b[col] as number;
-      b[col] = b[piv] as number;
-      b[piv] = tb;
-    }
-    const pv = (a[col] as number[])[col] as number;
-    for (let r = 0; r < n; r++) {
-      if (r === col) continue;
-      const f = ((a[r] as number[])[col] as number) / pv;
-      if (f === 0) continue;
-      for (let c = col; c < n; c++) {
-        (a[r] as number[])[c] =
-          ((a[r] as number[])[c] as number) - f * ((a[col] as number[])[c] as number);
-      }
-      b[r] = (b[r] as number) - f * (b[col] as number);
-    }
-  }
-  const h: number[] = [];
-  for (let i = 0; i < n; i++) {
-    h.push((b[i] as number) / ((a[i] as number[])[i] as number));
-  }
-  h.push(1);
-  return h;
-}
+// A 2D affine matrix in canvas setTransform order:
+// x' = a*x + c*y + e, y' = b*x + d*y + f.
+type AffineMatrix = { a: number; b: number; c: number; d: number; e: number; f: number };
 
-function applyHomography(h: number[], x: number, y: number): QuadPoint {
-  const w = (h[6] as number) * x + (h[7] as number) * y + 1;
-  return {
-    x: ((h[0] as number) * x + (h[1] as number) * y + (h[2] as number)) / w,
-    y: ((h[3] as number) * x + (h[4] as number) * y + (h[5] as number)) / w,
-  };
+// The affine matrix that maps the source quad onto the
+// destination quad, solved from three corner correspondences
+// (TL, TR, BL) by Cramer's rule. Valid because every quad in
+// this path is a parallelogram (affine transforms only); the
+// fourth corner follows. Null when the source is degenerate.
+function affineFromQuads(src: LayerQuad, dst: LayerQuad): AffineMatrix | null {
+  const s0 = src[0] as QuadPoint;
+  const s1 = src[1] as QuadPoint;
+  const s3 = src[3] as QuadPoint;
+  const d0 = dst[0] as QuadPoint;
+  const d1 = dst[1] as QuadPoint;
+  const d3 = dst[3] as QuadPoint;
+  const det =
+    s0.x * (s1.y - s3.y) + s1.x * (s3.y - s0.y) + s3.x * (s0.y - s1.y);
+  if (Math.abs(det) < 1e-9) return null;
+  const solve = (u0: number, u1: number, u3: number) => ({
+    p: (u0 * (s1.y - s3.y) + u1 * (s3.y - s0.y) + u3 * (s0.y - s1.y)) / det,
+    q: (u0 * (s3.x - s1.x) + u1 * (s0.x - s3.x) + u3 * (s1.x - s0.x)) / det,
+    r:
+      (u0 * (s1.x * s3.y - s3.x * s1.y) +
+        u1 * (s3.x * s0.y - s0.x * s3.y) +
+        u3 * (s0.x * s1.y - s1.x * s0.y)) /
+      det,
+  });
+  const sx = solve(d0.x, d1.x, d3.x);
+  const sy = solve(d0.y, d1.y, d3.y);
+  return { a: sx.p, c: sx.q, e: sx.r, b: sy.p, d: sy.q, f: sy.r };
 }
 
 // --- Polling self-recovery (2026-11-21) ------------------------------
@@ -4525,108 +4496,37 @@ export function App() {
     return true;
   }
 
-  // Render the drag region onto the layer canvas under a
-  // destination quad. The homography from the region's source
-  // rect to the quad is computed on every call: axis-aligned
-  // rectangle quads (move / scale today) take the fast
-  // drawImage path; a general quad (rotation / free-form,
-  // whose UI is not built yet) is rendered by subdividing the
-  // source into a grid and affine-mapping each cell's two
-  // triangles — the standard textured-quad warp on a 2D
-  // canvas.
-  function drawRegionToQuad(
+  // Render the drag region onto the layer canvas under the
+  // drag's affine transform: ONE setTransform + drawImage.
+  // The matrix maps layer coordinates to their new positions
+  // (quad0 -> quad); the region image is drawn in its own
+  // local coordinates, so its origin offset (region.x/y in
+  // layer coordinates) is folded into the translation.
+  function drawRegionAffine(
     ctx: CanvasRenderingContext2D,
     region: DrawStoredImage,
-    srcQuad: LayerQuad,
-    dstQuad: LayerQuad,
+    m: AffineMatrix,
   ) {
-    const h = homographyFromQuads(srcQuad, dstQuad);
-    if (!h) return;
-    if (quadIsAxisRect(dstQuad)) {
-      const bb = quadBBox(dstQuad);
-      ctx.drawImage(region.image, bb.minX, bb.minY, bb.maxX - bb.minX, bb.maxY - bb.minY);
-      return;
-    }
-    // General quad: grid-subdivided triangle warp. Each cell
-    // is drawn twice (once per triangle) with the affine
-    // transform that maps the cell's source triangle onto its
-    // destination triangle, clipped to that triangle.
-    const img = region.image;
-    const N = 8;
-    const srcPt = (u: number, v: number) =>
-      applyHomography(h, u, v);
-    const drawTri = (
-      s: [QuadPoint, QuadPoint, QuadPoint],
-      d: [QuadPoint, QuadPoint, QuadPoint],
-    ) => {
-      const [s0, s1, s2] = s;
-      const [d0, d1, d2] = d;
-      // The affine map taking the source triangle onto the
-      // destination triangle, by Cramer's rule.
-      const det =
-        s0.x * (s1.y - s2.y) + s1.x * (s2.y - s0.y) + s2.x * (s0.y - s1.y);
-      if (Math.abs(det) < 1e-9) return;
-      const a =
-        (d0.x * (s1.y - s2.y) + d1.x * (s2.y - s0.y) + d2.x * (s0.y - s1.y)) / det;
-      const b =
-        (d0.x * (s2.x - s1.x) + d1.x * (s0.x - s2.x) + d2.x * (s1.x - s0.x)) / det;
-      const e =
-        (d0.x * (s1.x * s2.y - s2.x * s1.y) +
-          d1.x * (s2.x * s0.y - s0.x * s2.y) +
-          d2.x * (s0.x * s1.y - s1.x * s0.y)) /
-        det;
-      const c =
-        (d0.y * (s1.y - s2.y) + d1.y * (s2.y - s0.y) + d2.y * (s0.y - s1.y)) / det;
-      const dd =
-        (d0.y * (s2.x - s1.x) + d1.y * (s0.x - s2.x) + d2.y * (s1.x - s0.x)) / det;
-      const f =
-        (d0.y * (s1.x * s2.y - s2.x * s1.y) +
-          d1.y * (s2.x * s0.y - s0.x * s2.y) +
-          d2.y * (s0.x * s1.y - s1.x * s0.y)) /
-        det;
-      ctx.save();
-      ctx.beginPath();
-      ctx.moveTo(d0.x, d0.y);
-      ctx.lineTo(d1.x, d1.y);
-      ctx.lineTo(d2.x, d2.y);
-      ctx.closePath();
-      ctx.clip();
-      ctx.setTransform(a, c, b, dd, e, f);
-      ctx.drawImage(img, 0, 0);
-      ctx.restore();
-      ctx.setTransform(1, 0, 0, 1, 0, 0);
-    };
-    for (let j = 0; j < N; j++) {
-      for (let i = 0; i < N; i++) {
-        const x0 = (region.w * i) / N;
-        const x1 = (region.w * (i + 1)) / N;
-        const y0 = (region.h * j) / N;
-        const y1 = (region.h * (j + 1)) / N;
-        // Source corners are region-local; the homography was
-        // built in layer coordinates, so offset by the region's
-        // origin on both sides of the mapping.
-        const off = { x: region.x, y: region.y };
-        const s00 = { x: x0, y: y0 };
-        const s10 = { x: x1, y: y0 };
-        const s11 = { x: x1, y: y1 };
-        const s01 = { x: x0, y: y1 };
-        const d00 = srcPt(x0 + off.x, y0 + off.y);
-        const d10 = srcPt(x1 + off.x, y0 + off.y);
-        const d11 = srcPt(x1 + off.x, y1 + off.y);
-        const d01 = srcPt(x0 + off.x, y1 + off.y);
-        drawTri([s00, s10, s11], [d00, d10, d11]);
-        drawTri([s00, s11, s01], [d00, d11, d01]);
-      }
-    }
+    ctx.save();
+    ctx.setTransform(
+      m.a,
+      m.b,
+      m.c,
+      m.d,
+      m.e + m.a * region.x + m.c * region.y,
+      m.f + m.b * region.x + m.d * region.y,
+    );
+    ctx.drawImage(region.image, 0, 0);
+    ctx.restore();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
   }
 
   // Compute the drag's current quad from the pointer point:
   // a plain translation for move, a uniform scale around the
   // opposite corner for corner drags, a single-axis scale
-  // around the opposite edge for edge drags. (Rotation would
-  // be rotateQuad around the quad's center and free-form a
-  // single corner assignment — both land here as just another
-  // quad.)
+  // around the opposite edge for edge drags, a rotation
+  // around the quad's center for rotate. All affine — the
+  // quad stays a parallelogram.
   function cropDragQuad(
     drag: CropDragState,
     point: { x: number; y: number },
@@ -4705,27 +4605,14 @@ export function App() {
     if (!ctx) return;
     const quad = cropDragQuad(drag, point);
     drag.quad = quad;
-    // The region image is the bbox crop (plus its 2px margin):
-    // its own source quad is the region rect in layer
-    // coordinates, and its destination quad is that rect under
-    // the same transform that took quad0 to quad — recovered
-    // by mapping the region rect's corners through the
-    // quad0 -> quad homography.
-    const regionSrc: LayerQuad = [
-      { x: region.x, y: region.y },
-      { x: region.x + region.w, y: region.y },
-      { x: region.x + region.w, y: region.y + region.h },
-      { x: region.x, y: region.y + region.h },
-    ];
-    const h = homographyFromQuads(drag.quad0, quad);
-    if (!h) return;
-    const regionDst = regionSrc.map((p) =>
-      applyHomography(h, p.x, p.y),
-    ) as LayerQuad;
+    // The whole drag is one affine transform (quad0 -> quad);
+    // the region is re-drawn under it in a single drawImage.
+    const m = affineFromQuads(drag.quad0, quad);
+    if (!m) return;
     ctx.globalCompositeOperation = "source-over";
     ctx.globalAlpha = 1;
     ctx.clearRect(0, 0, canvas.width, canvas.height);
-    drawRegionToQuad(ctx, region, regionSrc, regionDst);
+    drawRegionAffine(ctx, region, m);
     drawBBoxRef.current = quadBBox(quad);
     renderDrawBBoxOverlay();
   }
