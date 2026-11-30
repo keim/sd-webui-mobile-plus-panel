@@ -2577,6 +2577,12 @@ export function App() {
   // has no tool state or lifecycle.)
   type ProcessTool = "draw" | "adjust" | "tone" | "layer" | "crop";
 
+  function onEnterDrawTool() {
+    // The draw tool always starts with the pen (the eraser
+    // never carries over into a fresh activation).
+    switchDrawTool("pen");
+  }
+
   function onEnterCropTool() {
     // The crop tool always starts in selection mode.
     setCropModeBoth("select");
@@ -2599,6 +2605,7 @@ export function App() {
 
   function onEnterProcessTool(tool: ProcessTool | null) {
     if (tool === "crop") onEnterCropTool();
+    else if (tool === "draw") onEnterDrawTool();
   }
 
   // The process pane's floating tool menu is exclusive: zero or
@@ -9747,20 +9754,48 @@ export function App() {
                         the area's bottom-right, lifted one
                         popup row height (53px) above the area's
                         bottom edge so an open tool popup never
-                        covers it. One row per
+                        covers it. The top row is a round "+"
+                        button (same size as a thumbnail) that
+                        adds a new layer; below it, one row per
                         layer (top layer first, mirroring the
-                        layer panel), each row the same height
-                        as a layer panel row and holding only
-                        the layer's thumbnail. Tapping a
-                        thumbnail activates that layer; the
-                        active row is grayed and its thumbnail
-                        is framed in thick black. */}
+                        layer panel) holding only the layer's
+                        thumbnail at 60% of the layer panel's
+                        thumbnail size. Tapping a thumbnail
+                        activates that layer; the active row is
+                        grayed and its thumbnail is framed in
+                        thick black. */}
                     <div
                       role="group"
                       aria-label="レイヤーサムネイル"
                       className="absolute z-10 flex flex-col border border-[var(--border)] bg-[var(--surface)]"
                       style={{ right: "0.5rem", bottom: "calc(0.5rem + 53px)" }}
                     >
+                      <button
+                        type="button"
+                        aria-label="新規レイヤー"
+                        disabled={drawLayers.length >= DRAW_LAYER_MAX}
+                        onPointerDown={(e) => e.stopPropagation()}
+                        onClick={() => addDrawLayer()}
+                        className="flex items-center justify-center px-0.5 py-0.5"
+                        style={{
+                          minHeight: "1.95rem",
+                          borderBottom: "1px solid var(--border)",
+                          opacity:
+                            drawLayers.length >= DRAW_LAYER_MAX
+                              ? 0.4
+                              : undefined,
+                        }}
+                      >
+                        <span
+                          aria-hidden="true"
+                          className="flex items-center justify-center rounded-full border border-[var(--border)]"
+                          style={{ width: "1.8rem", height: "1.8rem" }}
+                        >
+                          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" aria-hidden="true">
+                            <path d="M12 5v14M5 12h14" />
+                          </svg>
+                        </span>
+                      </button>
                       {drawLayers
                         .map((layer, orderIdx) => ({ layer, orderIdx }))
                         .reverse()
@@ -9776,9 +9811,9 @@ export function App() {
                               data-layer-active={isActive || undefined}
                               onPointerDown={(e) => e.stopPropagation()}
                               onClick={() => selectDrawLayer(layer.id)}
-                              className="flex items-center justify-center px-1 py-1"
+                              className="flex items-center justify-center px-0.5 py-0.5"
                               style={{
-                                minHeight: "3.25rem",
+                                minHeight: "1.95rem",
                                 borderBottom:
                                   "1px solid var(--border)",
                                 backgroundColor: isActive
@@ -9790,12 +9825,12 @@ export function App() {
                                 aria-hidden="true"
                                 className="flex shrink-0 items-center justify-center overflow-hidden"
                                 style={{
-                                  width: "3rem",
-                                  height: "3rem",
+                                  width: "1.8rem",
+                                  height: "1.8rem",
                                   backgroundColor: "#fff",
                                   backgroundImage:
                                     "repeating-conic-gradient(#d4d4d4 0% 25%, #f4f4f4 0% 50%)",
-                                  backgroundSize: "12px 12px",
+                                  backgroundSize: "8px 8px",
                                   opacity: layer.visible
                                     ? undefined
                                     : 0.4,
@@ -10121,7 +10156,7 @@ export function App() {
                               <path d="M12 2v20" />
                             </svg>
                           )}
-                          {cropMode === "select" ? "選択モード" : "移動モード"}
+                          {cropMode === "select" ? "範囲選択" : "移動/変形"}
                         </button>
                       </div>
                     </div>
