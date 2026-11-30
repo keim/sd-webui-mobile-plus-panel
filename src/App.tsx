@@ -9754,20 +9754,23 @@ export function App() {
                         the area's bottom-right, lifted one
                         popup row height (53px) above the area's
                         bottom edge so an open tool popup never
-                        covers it. The top row is a round "+"
-                        button (same size as a thumbnail) that
-                        adds a new layer; below it, one row per
-                        layer (top layer first, mirroring the
-                        layer panel) holding only the layer's
-                        thumbnail at 60% of the layer panel's
-                        thumbnail size. Tapping a thumbnail
-                        activates that layer; the active row is
-                        grayed and its thumbnail is framed in
-                        thick black. */}
+                        covers it. Each entry is its own floating
+                        button with a small vertical gap: on top a
+                        round "+" button (its own outline is the
+                        circle, the same size as a thumbnail)
+                        that adds a new layer; below it, one
+                        button per layer (top layer first,
+                        mirroring the layer panel) whose face is
+                        the layer's thumbnail at 2.25rem square,
+                        slightly rounded, filling the frame with
+                        object-cover (overflow cropped). Tapping
+                        a thumbnail activates that layer; the
+                        active layer is told apart by its frame
+                        thickness alone (3px black vs 1px). */}
                     <div
                       role="group"
                       aria-label="レイヤーサムネイル"
-                      className="absolute z-10 flex flex-col border border-[var(--border)] bg-[var(--surface)]"
+                      className="absolute z-10 flex flex-col items-center gap-1.5"
                       style={{ right: "0.5rem", bottom: "calc(0.5rem + 53px)" }}
                     >
                       <button
@@ -9776,25 +9779,22 @@ export function App() {
                         disabled={drawLayers.length >= DRAW_LAYER_MAX}
                         onPointerDown={(e) => e.stopPropagation()}
                         onClick={() => addDrawLayer()}
-                        className="flex items-center justify-center px-0.5 py-0.5"
+                        className="flex shrink-0 items-center justify-center rounded-full border border-[var(--border)] bg-[var(--surface)]"
                         style={{
-                          minHeight: "1.95rem",
-                          borderBottom: "1px solid var(--border)",
+                          width: "2.25rem",
+                          height: "2.25rem",
+                          minHeight: "2.25rem",
+                          padding: 0,
+                          boxShadow: "0 1px 4px rgba(0, 0, 0, 0.3)",
                           opacity:
                             drawLayers.length >= DRAW_LAYER_MAX
                               ? 0.4
                               : undefined,
                         }}
                       >
-                        <span
-                          aria-hidden="true"
-                          className="flex items-center justify-center rounded-full border border-[var(--border)]"
-                          style={{ width: "1.8rem", height: "1.8rem" }}
-                        >
-                          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" aria-hidden="true">
-                            <path d="M12 5v14M5 12h14" />
-                          </svg>
-                        </span>
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" aria-hidden="true">
+                          <path d="M12 5v14M5 12h14" />
+                        </svg>
                       </button>
                       {drawLayers
                         .map((layer, orderIdx) => ({ layer, orderIdx }))
@@ -9811,43 +9811,36 @@ export function App() {
                               data-layer-active={isActive || undefined}
                               onPointerDown={(e) => e.stopPropagation()}
                               onClick={() => selectDrawLayer(layer.id)}
-                              className="flex items-center justify-center px-0.5 py-0.5"
+                              className="flex shrink-0 items-center justify-center overflow-hidden"
                               style={{
-                                minHeight: "1.95rem",
-                                borderBottom:
-                                  "1px solid var(--border)",
-                                backgroundColor: isActive
-                                  ? "#a3a3a3"
-                                  : undefined,
+                                width: "2.25rem",
+                                height: "2.25rem",
+                                minHeight: "2.25rem",
+                                padding: 0,
+                                borderRadius: "0.375rem",
+                                backgroundColor: "#fff",
+                                backgroundImage:
+                                  "repeating-conic-gradient(#d4d4d4 0% 25%, #f4f4f4 0% 50%)",
+                                backgroundSize: "9px 9px",
+                                boxShadow: "0 1px 4px rgba(0, 0, 0, 0.3)",
+                                border: isActive
+                                  ? "3px solid #000"
+                                  : "1px solid var(--border)",
                               }}
                             >
-                              <span
-                                aria-hidden="true"
-                                className="flex shrink-0 items-center justify-center overflow-hidden"
-                                style={{
-                                  width: "1.8rem",
-                                  height: "1.8rem",
-                                  backgroundColor: "#fff",
-                                  backgroundImage:
-                                    "repeating-conic-gradient(#d4d4d4 0% 25%, #f4f4f4 0% 50%)",
-                                  backgroundSize: "8px 8px",
-                                  opacity: layer.visible
-                                    ? undefined
-                                    : 0.4,
-                                  border: isActive
-                                    ? "3px solid #000"
-                                    : "1px solid var(--border)",
-                                }}
-                              >
-                                {layer.thumb ? (
-                                  <img
-                                    src={layer.thumb}
-                                    alt=""
-                                    draggable={false}
-                                    className="max-h-full max-w-full object-contain"
-                                  />
-                                ) : null}
-                              </span>
+                              {layer.thumb ? (
+                                <img
+                                  src={layer.thumb}
+                                  alt=""
+                                  draggable={false}
+                                  className="h-full w-full object-cover"
+                                  style={{
+                                    opacity: layer.visible
+                                      ? undefined
+                                      : 0.4,
+                                  }}
+                                />
+                              ) : null}
                             </button>
                           );
                         })}
