@@ -104,19 +104,158 @@ const DRAW_BLEND_MODES = [
 // Cap on drawing layers: every layer is a natural-size bitmap
 // once painted, and mobile browsers bound total canvas memory.
 const DRAW_LAYER_MAX = 5;
-// Crop-mode bbox drag: the active layer is moved / scaled by
-// its bounding box. "move" arms only past the tap threshold;
-// the corner kinds scale with the aspect kept (anchored at
-// the opposite corner); the edge kinds scale along one axis.
+// Move-mode bbox drag (切り抜きツールの移動モード): the
+// active layer is moved / scaled by its bounding box. "move"
+// arms only past the tap threshold; the corner kinds scale
+// with the aspect kept (anchored at the opposite corner); the
+// edge kinds scale along one axis.
 type CropDragState = {
   pointerId: number;
-  kind: "move" | "nw" | "ne" | "sw" | "se" | "n" | "s" | "e" | "w";
+  // "rotate" is computed here too (around the quad's center);
+  // no handle produces it yet — the UI is a later step.
+  kind: "move" | "rotate" | "nw" | "ne" | "sw" | "se" | "n" | "s" | "e" | "w";
   start: { x: number; y: number };
   bbox0: DrawBBox;
   snapshot: HTMLCanvasElement | null;
   region: DrawStoredImage | null;
   active: boolean;
+  // The layer's destination quad (see LayerQuad below): the
+  // drag is computed as a quad transform, so rotation and
+  // free-form deformation plug into the same path later.
+  quad0: LayerQuad;
+  quad: LayerQuad;
 };
+
+// --- Layer quad transforms (move-mode internal math) ---------
+// A layer's placement is a quad: the four destination corners
+// (TL, TR, BR, BL, in natural coordinates) that its bounding
+// box maps to. Move / scale produce an axis-aligned rectangle;
+// rotation and free-form deformation (dragging each corner
+// independently, the texture pasted onto the resulting
+// quadrilateral) produce a general quad. The UI for rotation
+// and free-form is NOT implemented yet — the math below is:
+// every move-mode drag goes through a quad and its
+// homography, and drawTexturedQuad renders a general quad, so
+// a future handle only has to write a new quad.
+type QuadPoint = { x: number; y: number };
+type LayerQuad = [QuadPoint, QuadPoint, QuadPoint, QuadPoint];
+
+function quadFromBBox(b: DrawBBox): LayerQuad {
+  return [
+    { x: b.minX, y: b.minY },
+    { x: b.maxX, y: b.minY },
+    { x: b.maxX, y: b.maxY },
+    { x: b.minX, y: b.maxY },
+  ];
+}
+
+function quadBBox(q: LayerQuad): DrawBBox {
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const p of q) {
+    if (p.x < minX) minX = p.x;
+    if (p.y < minY) minY = p.y;
+    if (p.x > maxX) maxX = p.x;
+    if (p.y > maxY) maxY = p.y;
+  }
+  return { minX, minY, maxX, maxY };
+}
+
+function quadIsAxisRect(q: LayerQuad): boolean {
+  const [tl, tr, br, bl] = q;
+  return (
+    tl.y === tr.y && bl.y === br.y && tl.x === bl.x && tr.x === br.x
+  );
+}
+
+function translateQuad(q: LayerQuad, dx: number, dy: number): LayerQuad {
+  return q.map((p) => ({ x: p.x + dx, y: p.y + dy })) as LayerQuad;
+}
+
+// Scale a quad around an anchor point (kx / ky may differ for
+// the single-axis edge drags).
+function scaleQuad(
+  q: LayerQuad,
+  anchor: QuadPoint,
+  kx: number,
+  ky: number,
+): LayerQuad {
+  return q.map((p) => ({
+    x: anchor.x + (p.x - anchor.x) * kx,
+    y: anchor.y + (p.y - anchor.y) * ky,
+  })) as LayerQuad;
+}
+
+// Rotate a quad around a center — ready for the rotation UI.
+function rotateQuad(q: LayerQuad, center: QuadPoint, rad: number): LayerQuad {
+  const c = Math.cos(rad);
+  const s = Math.sin(rad);
+  return q.map((p) => {
+    const dx = p.x - center.x;
+    const dy = p.y - center.y;
+    return { x: center.x + dx * c - dy * s, y: center.y + dx * s + dy * c };
+  }) as LayerQuad;
+}
+
+// The homography (3x3, row-major, h[8] normalized to 1) that
+// maps the source quad onto the destination quad, solved from
+// the four point correspondences (DLT + Gaussian elimination).
+// Null when the correspondence is degenerate.
+function homographyFromQuads(src: LayerQuad, dst: LayerQuad): number[] | null {
+  const a: number[][] = [];
+  const b: number[] = [];
+  for (let i = 0; i < 4; i++) {
+    const s = src[i] as QuadPoint;
+    const d = dst[i] as QuadPoint;
+    a.push([s.x, s.y, 1, 0, 0, 0, -d.x * s.x, -d.x * s.y]);
+    b.push(d.x);
+    a.push([0, 0, 0, s.x, s.y, 1, -d.y * s.x, -d.y * s.y]);
+    b.push(d.y);
+  }
+  const n = 8;
+  for (let col = 0; col < n; col++) {
+    let piv = col;
+    for (let r = col + 1; r < n; r++) {
+      if (Math.abs(a[r]?.[col] ?? 0) > Math.abs(a[piv]?.[col] ?? 0)) piv = r;
+    }
+    if (Math.abs(a[piv]?.[col] ?? 0) < 1e-12) return null;
+    if (piv !== col) {
+      const ta = a[col] as number[];
+      a[col] = a[piv] as number[];
+      a[piv] = ta;
+      const tb = b[col] as number;
+      b[col] = b[piv] as number;
+      b[piv] = tb;
+    }
+    const pv = (a[col] as number[])[col] as number;
+    for (let r = 0; r < n; r++) {
+      if (r === col) continue;
+      const f = ((a[r] as number[])[col] as number) / pv;
+      if (f === 0) continue;
+      for (let c = col; c < n; c++) {
+        (a[r] as number[])[c] =
+          ((a[r] as number[])[c] as number) - f * ((a[col] as number[])[c] as number);
+      }
+      b[r] = (b[r] as number) - f * (b[col] as number);
+    }
+  }
+  const h: number[] = [];
+  for (let i = 0; i < n; i++) {
+    h.push((b[i] as number) / ((a[i] as number[])[i] as number));
+  }
+  h.push(1);
+  return h;
+}
+
+function applyHomography(h: number[], x: number, y: number): QuadPoint {
+  const w = (h[6] as number) * x + (h[7] as number) * y + 1;
+  return {
+    x: ((h[0] as number) * x + (h[1] as number) * y + (h[2] as number)) / w,
+    y: ((h[3] as number) * x + (h[4] as number) * y + (h[5] as number)) / w,
+  };
+}
 
 // --- Polling self-recovery (2026-11-21) ------------------------------
 // Every polling request (the jobs list fetch and each
@@ -2328,8 +2467,21 @@ export function App() {
   const [cropClosed, setCropClosed] = useState(false);
   // Whether the closed polygon intersects the image at all
   // (points may sit outside it; the effective selection is
-  // the intersection). Cut / copy / delete disable without it.
+  // the intersection). Cut / copy disable without it.
   const [cropUsable, setCropUsable] = useState(false);
+  // The crop tool's two modes: "select" places / edits the
+  // selection polygon (points, point drags, rectangle drags);
+  // "move" drags the active layer's bbox (and picks the
+  // topmost layer at the pressed pixel). The popup's モード
+  // button toggles them; entering the crop tool starts in
+  // "select". The ref mirrors the state for the imperative
+  // pointer handlers and overlay renderers.
+  const [cropMode, setCropMode] = useState<"select" | "move">("select");
+  const cropModeRef = useRef<"select" | "move">("select");
+  function setCropModeBoth(mode: "select" | "move") {
+    cropModeRef.current = mode;
+    setCropMode(mode);
+  }
 
   // --- Process tool lifecycle ----------------------------------
   // Same convention as the panes: a tool's entry / exit
@@ -2341,9 +2493,20 @@ export function App() {
   // has no tool state or lifecycle.)
   type ProcessTool = "draw" | "adjust" | "tone" | "layer" | "crop";
 
+  function onEnterCropTool() {
+    // The crop tool always starts in selection mode.
+    setCropModeBoth("select");
+  }
+
   function onExitCropTool() {
-    // Leaving the crop tool discards the in-progress selection.
+    // Leaving the crop tool discards the in-progress selection
+    // and any drag in flight, and resets the mode so the next
+    // entry starts in selection mode again.
+    cancelCropDrag();
+    cropPointDragRef.current = null;
+    cropRectDragRef.current = null;
     clearCropSelection();
+    setCropModeBoth("select");
   }
 
   function onExitProcessTool(tool: ProcessTool | null) {
@@ -2351,11 +2514,7 @@ export function App() {
   }
 
   function onEnterProcessTool(tool: ProcessTool | null) {
-    // No tool needs entry processing yet; this is the hook
-    // point — a future tool's initialization goes in an
-    // onEnter<Tool> function dispatched from here, never in
-    // a menu button's handler.
-    void tool;
+    if (tool === "crop") onEnterCropTool();
   }
 
   // The process pane's floating tool menu is exclusive: zero or
@@ -2512,6 +2671,31 @@ export function App() {
     point: { x: number; y: number; scale: number };
   } | null>(null);
   const cropDragRef = useRef<CropDragState | null>(null);
+  // Selection mode: dragging an existing polygon point. The
+  // drag arms only past the tap threshold — a clean release
+  // is still a tap (places a point / closes the polygon).
+  const cropPointDragRef = useRef<{
+    pointerId: number;
+    index: number;
+    start: { x: number; y: number };
+    // The grabbed point's position at press time: the drag
+    // keeps the press-to-point offset, so the point does not
+    // snap to the finger when the drag arms.
+    grab: { x: number; y: number };
+    active: boolean;
+  } | null>(null);
+  // Selection mode: a drag away from every point becomes a
+  // rectangle selection — the points in place are reset, the
+  // press point is one corner and the drag point the other.
+  // The snapshot restores the previous selection if the drag
+  // is cancelled (pinch / pointer cancel).
+  const cropRectDragRef = useRef<{
+    pointerId: number;
+    start: { x: number; y: number };
+    snapshotPoints: { x: number; y: number }[];
+    snapshotClosed: boolean;
+    active: boolean;
+  } | null>(null);
   // Armed by resetDrawLayer: the next pane mount fills the
   // fresh initial layer with a copy of the source image.
   const drawSourceInitPendingRef = useRef(false);
@@ -2549,7 +2733,7 @@ export function App() {
   useEffect(() => {
     if (tab === "process") renderDrawBBoxOverlay();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [processZoom.transform, processBox, drawLayers, activeDrawLayerId, tab, cropOpen]);
+  }, [processZoom.transform, processBox, drawLayers, activeDrawLayerId, tab, cropOpen, cropMode]);
   const inpaintZoom = useImageZoom(
     tab === "inpaint" ? (sourceImage.displayUrl ?? "none") : null,
     { onPinchStart: cancelMaskStrokeForPinch },
@@ -4130,6 +4314,10 @@ export function App() {
     const oy = cRect.top - aRect.top;
     const pts = points.map((p) => ({ x: ox + p.x * kx, y: oy + p.y * ky }));
     const closed = cropClosedRef.current;
+    // While a rectangle drag is in flight the points ARE the
+    // rectangle's corners: outline it closed (no fill until
+    // the drop confirms it as the selection).
+    const rectActive = cropRectDragRef.current?.active ?? false;
     const firstPoint = pts[0];
     if (!firstPoint) return;
     ctx.lineJoin = "round";
@@ -4140,7 +4328,7 @@ export function App() {
       const p = pts[i];
       if (p) ctx.lineTo(p.x, p.y);
     }
-    if (closed) ctx.closePath();
+    if (closed || rectActive) ctx.closePath();
     if (closed) {
       ctx.fillStyle = "rgba(255, 255, 255, 0.16)";
       ctx.fill();
@@ -4229,7 +4417,8 @@ export function App() {
     // Handle squares: 5px side, white fill, 1px black frame,
     // centered on the point. The four corners always show;
     // the edge midpoints are the single-axis scale handles
-    // and show only in crop mode, where they can be dragged.
+    // and show only in the crop tool's move mode, where they
+    // can be dragged.
     const drawHandle = (cx: number, cy: number) => {
       const x = cx - 2.5;
       const y = cy - 2.5;
@@ -4243,7 +4432,7 @@ export function App() {
     drawHandle(x1, y0);
     drawHandle(x0, y1);
     drawHandle(x1, y1);
-    if (cropOpen) {
+    if (cropOpen && cropModeRef.current === "move") {
       const midX = (x0 + x1) / 2;
       const midY = (y0 + y1) / 2;
       drawHandle(midX, y0);
@@ -4257,6 +4446,8 @@ export function App() {
     cropPointsRef.current = [];
     cropClosedRef.current = false;
     cropTapRef.current = null;
+    cropPointDragRef.current = null;
+    cropRectDragRef.current = null;
     cropPointersRef.current.clear();
     setCropClosed(false);
     setCropUsable(false);
@@ -4268,6 +4459,28 @@ export function App() {
         ctx.clearRect(0, 0, overlay.width, overlay.height);
       }
     }
+  }
+
+  // The closed selection is usable when its polygon's bbox
+  // (clamped to the image) has area — i.e. the polygon
+  // intersects the image at all.
+  function updateCropUsable() {
+    const bb = cropPolygonBBox(cropPointsRef.current);
+    setCropUsable(bb.maxX - bb.minX > 0 && bb.maxY - bb.minY > 0);
+  }
+
+  // The four corners of the rectangle between two drag
+  // endpoints, in polygon order.
+  function rectSelectionPoints(
+    a: { x: number; y: number },
+    b: { x: number; y: number },
+  ): { x: number; y: number }[] {
+    return [
+      { x: a.x, y: a.y },
+      { x: b.x, y: a.y },
+      { x: b.x, y: b.y },
+      { x: a.x, y: b.y },
+    ];
   }
 
   function registerCropTap(point: { x: number; y: number; scale: number }) {
@@ -4283,8 +4496,7 @@ export function App() {
       if (displayDist <= 24) {
         cropClosedRef.current = true;
         setCropClosed(true);
-        const bb = cropPolygonBBox(points);
-        setCropUsable(bb.maxX - bb.minX > 0 && bb.maxY - bb.minY > 0);
+        updateCropUsable();
         renderCropOverlay();
         return;
       }
@@ -4293,7 +4505,7 @@ export function App() {
     renderCropOverlay();
   }
 
-  // --- Crop-mode bbox drags (move / scale the active layer) ---
+  // --- Move-mode bbox drags (move / scale the active layer) ---
   // Arm a drag: snapshot the whole layer canvas (the cancel
   // restore) and cut out the bbox region (the pixels that are
   // re-drawn transformed on every move).
@@ -4313,11 +4525,175 @@ export function App() {
     return true;
   }
 
+  // Render the drag region onto the layer canvas under a
+  // destination quad. The homography from the region's source
+  // rect to the quad is computed on every call: axis-aligned
+  // rectangle quads (move / scale today) take the fast
+  // drawImage path; a general quad (rotation / free-form,
+  // whose UI is not built yet) is rendered by subdividing the
+  // source into a grid and affine-mapping each cell's two
+  // triangles — the standard textured-quad warp on a 2D
+  // canvas.
+  function drawRegionToQuad(
+    ctx: CanvasRenderingContext2D,
+    region: DrawStoredImage,
+    srcQuad: LayerQuad,
+    dstQuad: LayerQuad,
+  ) {
+    const h = homographyFromQuads(srcQuad, dstQuad);
+    if (!h) return;
+    if (quadIsAxisRect(dstQuad)) {
+      const bb = quadBBox(dstQuad);
+      ctx.drawImage(region.image, bb.minX, bb.minY, bb.maxX - bb.minX, bb.maxY - bb.minY);
+      return;
+    }
+    // General quad: grid-subdivided triangle warp. Each cell
+    // is drawn twice (once per triangle) with the affine
+    // transform that maps the cell's source triangle onto its
+    // destination triangle, clipped to that triangle.
+    const img = region.image;
+    const N = 8;
+    const srcPt = (u: number, v: number) =>
+      applyHomography(h, u, v);
+    const drawTri = (
+      s: [QuadPoint, QuadPoint, QuadPoint],
+      d: [QuadPoint, QuadPoint, QuadPoint],
+    ) => {
+      const [s0, s1, s2] = s;
+      const [d0, d1, d2] = d;
+      // The affine map taking the source triangle onto the
+      // destination triangle, by Cramer's rule.
+      const det =
+        s0.x * (s1.y - s2.y) + s1.x * (s2.y - s0.y) + s2.x * (s0.y - s1.y);
+      if (Math.abs(det) < 1e-9) return;
+      const a =
+        (d0.x * (s1.y - s2.y) + d1.x * (s2.y - s0.y) + d2.x * (s0.y - s1.y)) / det;
+      const b =
+        (d0.x * (s2.x - s1.x) + d1.x * (s0.x - s2.x) + d2.x * (s1.x - s0.x)) / det;
+      const e =
+        (d0.x * (s1.x * s2.y - s2.x * s1.y) +
+          d1.x * (s2.x * s0.y - s0.x * s2.y) +
+          d2.x * (s0.x * s1.y - s1.x * s0.y)) /
+        det;
+      const c =
+        (d0.y * (s1.y - s2.y) + d1.y * (s2.y - s0.y) + d2.y * (s0.y - s1.y)) / det;
+      const dd =
+        (d0.y * (s2.x - s1.x) + d1.y * (s0.x - s2.x) + d2.y * (s1.x - s0.x)) / det;
+      const f =
+        (d0.y * (s1.x * s2.y - s2.x * s1.y) +
+          d1.y * (s2.x * s0.y - s0.x * s2.y) +
+          d2.y * (s0.x * s1.y - s1.x * s0.y)) /
+        det;
+      ctx.save();
+      ctx.beginPath();
+      ctx.moveTo(d0.x, d0.y);
+      ctx.lineTo(d1.x, d1.y);
+      ctx.lineTo(d2.x, d2.y);
+      ctx.closePath();
+      ctx.clip();
+      ctx.setTransform(a, c, b, dd, e, f);
+      ctx.drawImage(img, 0, 0);
+      ctx.restore();
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+    };
+    for (let j = 0; j < N; j++) {
+      for (let i = 0; i < N; i++) {
+        const x0 = (region.w * i) / N;
+        const x1 = (region.w * (i + 1)) / N;
+        const y0 = (region.h * j) / N;
+        const y1 = (region.h * (j + 1)) / N;
+        // Source corners are region-local; the homography was
+        // built in layer coordinates, so offset by the region's
+        // origin on both sides of the mapping.
+        const off = { x: region.x, y: region.y };
+        const s00 = { x: x0, y: y0 };
+        const s10 = { x: x1, y: y0 };
+        const s11 = { x: x1, y: y1 };
+        const s01 = { x: x0, y: y1 };
+        const d00 = srcPt(x0 + off.x, y0 + off.y);
+        const d10 = srcPt(x1 + off.x, y0 + off.y);
+        const d11 = srcPt(x1 + off.x, y1 + off.y);
+        const d01 = srcPt(x0 + off.x, y1 + off.y);
+        drawTri([s00, s10, s11], [d00, d10, d11]);
+        drawTri([s00, s11, s01], [d00, d11, d01]);
+      }
+    }
+  }
+
+  // Compute the drag's current quad from the pointer point:
+  // a plain translation for move, a uniform scale around the
+  // opposite corner for corner drags, a single-axis scale
+  // around the opposite edge for edge drags. (Rotation would
+  // be rotateQuad around the quad's center and free-form a
+  // single corner assignment — both land here as just another
+  // quad.)
+  function cropDragQuad(
+    drag: CropDragState,
+    point: { x: number; y: number },
+  ): LayerQuad {
+    const q0 = drag.quad0;
+    const b = drag.bbox0;
+    if (drag.kind === "move") {
+      return translateQuad(q0, point.x - drag.start.x, point.y - drag.start.y);
+    }
+    if (drag.kind === "rotate") {
+      const center = { x: (b.minX + b.maxX) / 2, y: (b.minY + b.maxY) / 2 };
+      const a0 = Math.atan2(drag.start.y - center.y, drag.start.x - center.x);
+      const a1 = Math.atan2(point.y - center.y, point.x - center.x);
+      return rotateQuad(q0, center, a1 - a0);
+    }
+    if (
+      drag.kind === "nw" ||
+      drag.kind === "ne" ||
+      drag.kind === "sw" ||
+      drag.kind === "se"
+    ) {
+      const anchor: QuadPoint =
+        drag.kind === "nw"
+          ? { x: b.maxX, y: b.maxY }
+          : drag.kind === "ne"
+            ? { x: b.minX, y: b.maxY }
+            : drag.kind === "sw"
+              ? { x: b.maxX, y: b.minY }
+              : { x: b.minX, y: b.minY };
+      const corner: QuadPoint =
+        drag.kind === "nw"
+          ? { x: b.minX, y: b.minY }
+          : drag.kind === "ne"
+            ? { x: b.maxX, y: b.minY }
+            : drag.kind === "sw"
+              ? { x: b.minX, y: b.maxY }
+              : { x: b.maxX, y: b.maxY };
+      const d0 = Math.hypot(corner.x - anchor.x, corner.y - anchor.y);
+      const d1 = Math.hypot(point.x - anchor.x, point.y - anchor.y);
+      const sc = d0 > 0 ? Math.max(0.02, d1 / d0) : 1;
+      return scaleQuad(q0, anchor, sc, sc);
+    }
+    if (drag.kind === "e" || drag.kind === "w") {
+      const w0 = b.maxX - b.minX;
+      if (w0 <= 0) return q0;
+      const kx =
+        drag.kind === "e"
+          ? Math.max(0.02, (point.x - b.minX) / w0)
+          : Math.max(0.02, (b.maxX - point.x) / w0);
+      const anchor: QuadPoint =
+        drag.kind === "e" ? { x: b.minX, y: b.minY } : { x: b.maxX, y: b.minY };
+      return scaleQuad(q0, anchor, kx, 1);
+    }
+    const h0 = b.maxY - b.minY;
+    if (h0 <= 0) return q0;
+    const ky =
+      drag.kind === "s"
+        ? Math.max(0.02, (point.y - b.minY) / h0)
+        : Math.max(0.02, (b.maxY - point.y) / h0);
+    const anchor: QuadPoint =
+      drag.kind === "s" ? { x: b.minX, y: b.minY } : { x: b.minX, y: b.maxY };
+    return scaleQuad(q0, anchor, 1, ky);
+  }
+
   // Re-draw the layer from the drag region under the current
-  // transform and move the live bbox along. The transform is
-  // q' = (q.x * kx + tx, q.y * ky + ty): a plain translation
-  // for move, a uniform scale around the opposite corner for
-  // corner drags, a single-axis scale for edge drags.
+  // quad and move the live bbox along (the bbox is the quad's
+  // axis-aligned bounds).
   function applyCropDrag(
     drag: CropDragState,
     point: { x: number; y: number },
@@ -4327,69 +4703,66 @@ export function App() {
     if (!canvas || !region) return;
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
-    const b = drag.bbox0;
-    let kx = 1;
-    let ky = 1;
-    let tx = 0;
-    let ty = 0;
-    if (drag.kind === "move") {
-      tx = point.x - drag.start.x;
-      ty = point.y - drag.start.y;
-    } else if (
-      drag.kind === "nw" ||
-      drag.kind === "ne" ||
-      drag.kind === "sw" ||
-      drag.kind === "se"
-    ) {
-      const ax = drag.kind === "nw" || drag.kind === "sw" ? b.maxX : b.minX;
-      const ay = drag.kind === "nw" || drag.kind === "ne" ? b.maxY : b.minY;
-      const cx = drag.kind === "nw" || drag.kind === "sw" ? b.minX : b.maxX;
-      const cy = drag.kind === "nw" || drag.kind === "ne" ? b.minY : b.maxY;
-      const d0 = Math.hypot(cx - ax, cy - ay);
-      const d1 = Math.hypot(point.x - ax, point.y - ay);
-      const sc = d0 > 0 ? Math.max(0.02, d1 / d0) : 1;
-      kx = sc;
-      ky = sc;
-      tx = ax - ax * sc;
-      ty = ay - ay * sc;
-    } else if (drag.kind === "e" || drag.kind === "w") {
-      const w0 = b.maxX - b.minX;
-      if (w0 > 0) {
-        const ax = drag.kind === "e" ? b.minX : b.maxX;
-        kx =
-          drag.kind === "e"
-            ? Math.max(0.02, (point.x - b.minX) / w0)
-            : Math.max(0.02, (b.maxX - point.x) / w0);
-        tx = ax - ax * kx;
-      }
-    } else {
-      const h0 = b.maxY - b.minY;
-      if (h0 > 0) {
-        const ay = drag.kind === "s" ? b.minY : b.maxY;
-        ky =
-          drag.kind === "s"
-            ? Math.max(0.02, (point.y - b.minY) / h0)
-            : Math.max(0.02, (b.maxY - point.y) / h0);
-        ty = ay - ay * ky;
-      }
-    }
+    const quad = cropDragQuad(drag, point);
+    drag.quad = quad;
+    // The region image is the bbox crop (plus its 2px margin):
+    // its own source quad is the region rect in layer
+    // coordinates, and its destination quad is that rect under
+    // the same transform that took quad0 to quad — recovered
+    // by mapping the region rect's corners through the
+    // quad0 -> quad homography.
+    const regionSrc: LayerQuad = [
+      { x: region.x, y: region.y },
+      { x: region.x + region.w, y: region.y },
+      { x: region.x + region.w, y: region.y + region.h },
+      { x: region.x, y: region.y + region.h },
+    ];
+    const h = homographyFromQuads(drag.quad0, quad);
+    if (!h) return;
+    const regionDst = regionSrc.map((p) =>
+      applyHomography(h, p.x, p.y),
+    ) as LayerQuad;
     ctx.globalCompositeOperation = "source-over";
     ctx.globalAlpha = 1;
     ctx.clearRect(0, 0, canvas.width, canvas.height);
-    ctx.drawImage(
-      region.image,
-      region.x * kx + tx,
-      region.y * ky + ty,
-      region.w * kx,
-      region.h * ky,
-    );
-    drawBBoxRef.current = {
-      minX: b.minX * kx + tx,
-      minY: b.minY * ky + ty,
-      maxX: b.maxX * kx + tx,
-      maxY: b.maxY * ky + ty,
-    };
+    drawRegionToQuad(ctx, region, regionSrc, regionDst);
+    drawBBoxRef.current = quadBBox(quad);
     renderDrawBBoxOverlay();
+  }
+
+  // Move mode: the topmost layer at a natural point — scan
+  // the stack top to bottom and take the first layer whose
+  // pixel there is not fully transparent. Hidden layers are
+  // skipped. Null when every layer is transparent there (or
+  // the point is outside the image).
+  function pickTopDrawLayerAt(point: { x: number; y: number }): number | null {
+    const canvas = drawCurrentRef.current;
+    if (!canvas) return null;
+    const px = Math.floor(point.x);
+    const py = Math.floor(point.y);
+    if (px < 0 || py < 0 || px >= canvas.width || py >= canvas.height) {
+      return null;
+    }
+    const alphaAt = (c: HTMLCanvasElement, x: number, y: number): number => {
+      if (x < 0 || y < 0 || x >= c.width || y >= c.height) return 0;
+      const cctx = c.getContext("2d");
+      if (!cctx) return 0;
+      return cctx.getImageData(x, y, 1, 1).data[3] ?? 0;
+    };
+    const order = drawLayerOrderRef.current;
+    for (let i = order.length - 1; i >= 0; i--) {
+      const id = order[i] as number;
+      const data = drawLayerDataRef.current.get(id);
+      if (!data || !data.visible) continue;
+      let a = 0;
+      if (id === drawActiveLayerRef.current) {
+        a = alphaAt(canvas, px, py);
+      } else if (data.stored) {
+        a = alphaAt(data.stored.image, px - data.stored.x, py - data.stored.y);
+      }
+      if (a > 0) return id;
+    }
+    return null;
   }
 
   // Cancel a drag (pinch / pointer cancel): put the snapshot
@@ -4410,13 +4783,30 @@ export function App() {
     renderDrawBBoxOverlay();
   }
 
+  // Restore the selection snapshot taken when a rectangle
+  // drag started (pinch / pointer cancel).
+  function cancelCropRectDrag() {
+    const rd = cropRectDragRef.current;
+    cropRectDragRef.current = null;
+    if (!rd) return;
+    cropPointsRef.current = rd.snapshotPoints;
+    cropClosedRef.current = rd.snapshotClosed;
+    setCropClosed(rd.snapshotClosed);
+    if (rd.snapshotClosed) updateCropUsable();
+    else setCropUsable(false);
+    renderCropOverlay();
+  }
+
   function onCropPointerDown(e: ReactPointerEvent<HTMLElement>) {
     if (!cropOpen) return;
     cropPointersRef.current.add(e.pointerId);
     // A second finger is a pinch, never a tap — and it
-    // cancels a bbox drag in progress (restoring the layer).
+    // cancels any drag in progress (restoring what it held).
     if (cropPointersRef.current.size > 1) {
       cropTapRef.current = null;
+      cropPointDragRef.current = null;
+      if (cropRectDragRef.current?.active) cancelCropRectDrag();
+      else cropRectDragRef.current = null;
       if (cropDragRef.current?.active) cancelCropDrag();
       else cropDragRef.current = null;
       return;
@@ -4429,72 +4819,135 @@ export function App() {
     } catch {
       // Synthetic or already-released pointer: taps still work.
     }
-    // The active layer's bbox handles and interior take
-    // precedence over placing a polygon point: a handle grab
-    // starts a scale drag at once; a press inside the bbox
-    // becomes a move drag once it moves (a clean release
-    // still places a polygon point via the tap below).
-    const bbox = drawBBoxRef.current;
-    if (bbox) {
-      const tol = 12 * (point.scale || 1);
-      const midX = (bbox.minX + bbox.maxX) / 2;
-      const midY = (bbox.minY + bbox.maxY) / 2;
-      const handles = [
-        { kind: "nw", x: bbox.minX, y: bbox.minY },
-        { kind: "ne", x: bbox.maxX, y: bbox.minY },
-        { kind: "sw", x: bbox.minX, y: bbox.maxY },
-        { kind: "se", x: bbox.maxX, y: bbox.maxY },
-        { kind: "n", x: midX, y: bbox.minY },
-        { kind: "s", x: midX, y: bbox.maxY },
-        { kind: "w", x: bbox.minX, y: midY },
-        { kind: "e", x: bbox.maxX, y: midY },
-      ] as const;
-      const hit = handles.find(
-        (h) =>
-          Math.abs(h.x - point.x) <= tol &&
-          Math.abs(h.y - point.y) <= tol,
-      );
-      if (hit) {
+    if (cropModeRef.current === "move") {
+      // Move mode. A grab on the ACTIVE layer's bbox handle
+      // comes first: handles sit on the bbox outline, where
+      // the layer's own pixels are often transparent, and the
+      // pixel pick below must not steal a handle drag.
+      const handleAt = (
+        bbox: DrawBBox,
+      ): CropDragState["kind"] | null => {
+        const tol = 12 * (point.scale || 1);
+        const midX = (bbox.minX + bbox.maxX) / 2;
+        const midY = (bbox.minY + bbox.maxY) / 2;
+        const handles = [
+          { kind: "nw", x: bbox.minX, y: bbox.minY },
+          { kind: "ne", x: bbox.maxX, y: bbox.minY },
+          { kind: "sw", x: bbox.minX, y: bbox.maxY },
+          { kind: "se", x: bbox.maxX, y: bbox.maxY },
+          { kind: "n", x: midX, y: bbox.minY },
+          { kind: "s", x: midX, y: bbox.maxY },
+          { kind: "w", x: bbox.minX, y: midY },
+          { kind: "e", x: bbox.maxX, y: midY },
+        ] as const;
+        const hit = handles.find(
+          (h) =>
+            Math.abs(h.x - point.x) <= tol &&
+            Math.abs(h.y - point.y) <= tol,
+        );
+        return hit ? hit.kind : null;
+      };
+      const armScale = (kind: CropDragState["kind"], bbox: DrawBBox) => {
+        const quad0 = quadFromBBox(bbox);
         const drag: CropDragState = {
           pointerId: e.pointerId,
-          kind: hit.kind,
+          kind,
           start: { x: point.x, y: point.y },
           bbox0: { ...bbox },
           snapshot: null,
           region: null,
           active: false,
+          quad0,
+          quad: quad0,
         };
         if (armCropDrag(drag)) {
           cropDragRef.current = drag;
-          cropTapRef.current = null;
-          return;
+          return true;
+        }
+        return false;
+      };
+      const bboxBefore = drawBBoxRef.current;
+      if (bboxBefore) {
+        const kind = handleAt(bboxBefore);
+        if (kind && armScale(kind, bboxBefore)) return;
+      }
+      // Otherwise the press activates the topmost layer at
+      // that pixel (the first layer, scanned from the top,
+      // whose pixel there is not transparent).
+      const picked = pickTopDrawLayerAt(point);
+      if (picked != null && picked !== drawActiveLayerRef.current) {
+        selectDrawLayer(picked);
+      }
+      // The (possibly newly) active layer's handles and
+      // interior drive the drag: a handle grab starts a scale
+      // drag at once; a press inside the bbox becomes a move
+      // drag once it moves. No polygon points here.
+      const bbox = drawBBoxRef.current;
+      if (bbox) {
+        const kind = handleAt(bbox);
+        if (kind && armScale(kind, bbox)) return;
+        if (
+          point.x >= bbox.minX &&
+          point.x <= bbox.maxX &&
+          point.y >= bbox.minY &&
+          point.y <= bbox.maxY
+        ) {
+          const quad0 = quadFromBBox(bbox);
+          cropDragRef.current = {
+            pointerId: e.pointerId,
+            kind: "move",
+            start: { x: point.x, y: point.y },
+            bbox0: { ...bbox },
+            snapshot: null,
+            region: null,
+            active: false,
+            quad0,
+            quad: quad0,
+          };
         }
       }
-      if (
-        point.x >= bbox.minX &&
-        point.x <= bbox.maxX &&
-        point.y >= bbox.minY &&
-        point.y <= bbox.maxY
-      ) {
-        cropDragRef.current = {
-          pointerId: e.pointerId,
-          kind: "move",
-          start: { x: point.x, y: point.y },
-          bbox0: { ...bbox },
-          snapshot: null,
-          region: null,
-          active: false,
-        };
+      return;
+    }
+    // Selection mode: a press near an existing point arms a
+    // point drag (a clean release is still a tap there); any
+    // other press arms a tap that turns into a rectangle
+    // selection once it moves.
+    const tol = 24 * (point.scale || 1);
+    let nearIdx = -1;
+    let nearDist = Infinity;
+    cropPointsRef.current.forEach((p, i) => {
+      const d = Math.hypot(p.x - point.x, p.y - point.y);
+      if (d <= tol && d < nearDist) {
+        nearDist = d;
+        nearIdx = i;
       }
+    });
+    if (nearIdx >= 0) {
+      cropPointDragRef.current = {
+        pointerId: e.pointerId,
+        index: nearIdx,
+        start: { x: point.x, y: point.y },
+        grab: { ...(cropPointsRef.current[nearIdx] as { x: number; y: number }) },
+        active: false,
+      };
+    } else {
+      cropRectDragRef.current = {
+        pointerId: e.pointerId,
+        start: { x: point.x, y: point.y },
+        snapshotPoints: [...cropPointsRef.current],
+        snapshotClosed: cropClosedRef.current,
+        active: false,
+      };
     }
     cropTapRef.current = { pointerId: e.pointerId, point };
   }
 
   function onCropPointerMove(e: ReactPointerEvent<HTMLElement>) {
+    const point = drawPointFromEvent(e);
+    if (!point) return;
+    // Move mode: a bbox drag in progress.
     const drag = cropDragRef.current;
     if (drag && drag.pointerId === e.pointerId) {
-      const point = drawPointFromEvent(e);
-      if (!point) return;
       if (!drag.active) {
         // A move drag arms only past the tap threshold.
         const moved =
@@ -4505,17 +4958,60 @@ export function App() {
           cropDragRef.current = null;
           return;
         }
-        cropTapRef.current = null;
       }
       applyCropDrag(drag, point);
       return;
     }
+    // Selection mode: a point drag in progress.
+    const pd = cropPointDragRef.current;
+    if (pd && pd.pointerId === e.pointerId) {
+      if (!pd.active) {
+        const moved =
+          Math.hypot(point.x - pd.start.x, point.y - pd.start.y) /
+          (point.scale || 1);
+        if (moved <= 12) return;
+        pd.active = true;
+        cropTapRef.current = null;
+        // Dragging a point reopens a closed selection's shape
+        // editing in place: it stays closed, its usable flag
+        // follows the new shape.
+        cropRectDragRef.current = null;
+      }
+      const pts = cropPointsRef.current;
+      if (pd.index < pts.length) {
+        pts[pd.index] = {
+          x: point.x + (pd.grab.x - pd.start.x),
+          y: point.y + (pd.grab.y - pd.start.y),
+        };
+        if (cropClosedRef.current) updateCropUsable();
+        renderCropOverlay();
+      }
+      return;
+    }
+    // Selection mode: a rectangle drag in progress.
+    const rd = cropRectDragRef.current;
+    if (rd && rd.pointerId === e.pointerId) {
+      if (!rd.active) {
+        const moved =
+          Math.hypot(point.x - rd.start.x, point.y - rd.start.y) /
+          (point.scale || 1);
+        if (moved <= 12) return;
+        rd.active = true;
+        cropTapRef.current = null;
+        // Starting the rectangle resets the points in place.
+        cropClosedRef.current = false;
+        setCropClosed(false);
+        setCropUsable(false);
+      }
+      cropPointsRef.current = rectSelectionPoints(rd.start, point);
+      renderCropOverlay();
+      return;
+    }
+    // A tap candidate dies on real movement (the cases above
+    // have already claimed every drag this press can become).
     const tap = cropTapRef.current;
     if (!tap || tap.pointerId !== e.pointerId) return;
-    // Real movement is a pan/pinch gesture, not a tap.
-    const point = drawPointFromEvent(e);
     if (
-      point &&
       Math.hypot(point.x - tap.point.x, point.y - tap.point.y) /
         (tap.point.scale || 1) >
         12
@@ -4526,28 +5022,58 @@ export function App() {
 
   function onCropPointerUp(e: ReactPointerEvent<HTMLElement>) {
     cropPointersRef.current.delete(e.pointerId);
+    const release = () => {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    };
+    // Move mode: settle a bbox drag.
     const drag = cropDragRef.current;
     if (drag && drag.pointerId === e.pointerId) {
       cropDragRef.current = null;
+      release();
       if (drag.active) {
-        if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-          e.currentTarget.releasePointerCapture(e.pointerId);
-        }
-        cropTapRef.current = null;
         // The transformed pixels and the live bbox are
         // already in place; settle the layer bookkeeping.
         noteActiveDrawLayerPainted();
         renderDrawBBoxOverlay();
+      }
+      return;
+    }
+    // Selection mode: settle a point drag (the point already
+    // sits at its new position; a closed selection stays
+    // closed and usable follows its shape).
+    const pd = cropPointDragRef.current;
+    if (pd && pd.pointerId === e.pointerId) {
+      cropPointDragRef.current = null;
+      release();
+      if (pd.active) {
+        cropTapRef.current = null;
         return;
       }
-      // An unarmed move candidate was just a tap: fall
-      // through to the polygon point registration.
+      // An unarmed point candidate was just a tap near that
+      // point: fall through to the tap registration.
+    }
+    // Selection mode: dropping a rectangle drag confirms the
+    // rectangle as the selection.
+    const rd = cropRectDragRef.current;
+    if (rd && rd.pointerId === e.pointerId) {
+      cropRectDragRef.current = null;
+      release();
+      if (rd.active) {
+        cropTapRef.current = null;
+        cropClosedRef.current = true;
+        setCropClosed(true);
+        updateCropUsable();
+        renderCropOverlay();
+        return;
+      }
+      // An unarmed rectangle candidate was just a tap: fall
+      // through to the tap registration.
     }
     const tap = cropTapRef.current;
     cropTapRef.current = null;
-    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-      e.currentTarget.releasePointerCapture(e.pointerId);
-    }
+    release();
     if (tap && tap.pointerId === e.pointerId) registerCropTap(tap.point);
   }
 
@@ -4557,6 +5083,16 @@ export function App() {
     if (drag && drag.pointerId === e.pointerId) {
       if (drag.active) cancelCropDrag();
       else cropDragRef.current = null;
+    }
+    if (cropPointDragRef.current?.pointerId === e.pointerId) {
+      // A cancelled point drag leaves the point where the
+      // drag had taken it (only layer pixels roll back).
+      cropPointDragRef.current = null;
+    }
+    const rd = cropRectDragRef.current;
+    if (rd && rd.pointerId === e.pointerId) {
+      if (rd.active) cancelCropRectDrag();
+      else cropRectDragRef.current = null;
     }
     if (cropTapRef.current?.pointerId === e.pointerId) {
       cropTapRef.current = null;
@@ -4756,10 +5292,20 @@ export function App() {
     rebuildDrawComposites();
   }
 
-  function doCropDelete() {
-    if (!cropClosedRef.current) return;
-    eraseCropRegion();
-    clearCropSelection();
+  // The popup's モード button: toggle the crop tool between
+  // its selection and move modes. Switching modes keeps the
+  // selection as it is (only leaving the crop tool discards
+  // it) and drops any drag in flight.
+  function toggleCropMode() {
+    if (cropDragRef.current?.active) cancelCropDrag();
+    cropDragRef.current = null;
+    cropPointDragRef.current = null;
+    if (cropRectDragRef.current?.active) cancelCropRectDrag();
+    cropRectDragRef.current = null;
+    cropTapRef.current = null;
+    setCropModeBoth(cropModeRef.current === "select" ? "move" : "select");
+    renderCropOverlay();
+    renderDrawBBoxOverlay();
   }
 
   // Pointer-up for a pen stroke: the accumulated path is stroked
@@ -9186,18 +9732,28 @@ export function App() {
                         </button>
                         <button
                           type="button"
-                          aria-label="選択範囲を削除"
-                          disabled={!cropClosed || !cropUsable}
-                          onClick={doCropDelete}
+                          aria-label="切り抜きモード切替"
+                          aria-pressed={cropMode === "move"}
+                          onClick={toggleCropMode}
                           className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 text-xs font-semibold disabled:opacity-50"
                           style={{ minHeight: "3.25rem" }}
                         >
-                          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                            <path d="M3 6h18" />
-                            <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6" />
-                            <path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
-                          </svg>
-                          削除
+                          {cropMode === "select" ? (
+                            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                              <path d="M4 4l7.5 16 2-7 7-2z" />
+                              <path d="M13.5 12.5 20 6" />
+                            </svg>
+                          ) : (
+                            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                              <path d="M5 9l-3 3 3 3" />
+                              <path d="M9 5l3-3 3 3" />
+                              <path d="M15 19l-3 3-3-3" />
+                              <path d="M19 9l3 3-3 3" />
+                              <path d="M2 12h20" />
+                              <path d="M12 2v20" />
+                            </svg>
+                          )}
+                          {cropMode === "select" ? "選択モード" : "移動モード"}
                         </button>
                       </div>
                     </div>
