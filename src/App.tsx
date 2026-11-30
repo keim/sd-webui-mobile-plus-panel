@@ -2160,14 +2160,8 @@ export function App() {
       }
       void queryClient.invalidateQueries({ queryKey: ["jobs"] });
       void queryClient.invalidateQueries({ queryKey: ["editorSource"] });
-      setTone({ brightness: 0, saturation: 0, contrast: 0, temperature: 0 });
-      setToneOpen(false);
-      setAdjustOpen(false);
-      setDrawOpen(false);
-      setLayerOpen(false);
-      setCropOpen(false);
-      resetDrawLayer();
-      setEditError(null);
+      // Panel closing / layer reset on the way out is
+      // onExitProcessPane's job (switchTab dispatches it).
       switchTab("editor");
     },
     onError: () => setEditError("加工結果を保存できませんでした。通信状態を確認してください。"),
@@ -2337,16 +2331,40 @@ export function App() {
   // the intersection). Cut / copy / delete disable without it.
   const [cropUsable, setCropUsable] = useState(false);
 
+  // --- Process tool lifecycle ----------------------------------
+  // Same convention as the panes: a tool's entry / exit
+  // processing lives ONLY in its onEnter<Tool> / onExit<Tool>
+  // hook, and selectProcessTool — the single tool-switch path
+  // — always calls them when the active tool actually
+  // changes. The menu buttons just call selectProcessTool.
+  // （漫画 is an unimplemented, always-disabled menu slot and
+  // has no tool state or lifecycle.)
+  type ProcessTool = "draw" | "adjust" | "tone" | "layer" | "crop";
+
+  function onExitCropTool() {
+    // Leaving the crop tool discards the in-progress selection.
+    clearCropSelection();
+  }
+
+  function onExitProcessTool(tool: ProcessTool | null) {
+    if (tool === "crop") onExitCropTool();
+  }
+
+  function onEnterProcessTool(tool: ProcessTool | null) {
+    // No tool needs entry processing yet; this is the hook
+    // point — a future tool's initialization goes in an
+    // onEnter<Tool> function dispatched from here, never in
+    // a menu button's handler.
+    void tool;
+  }
+
   // The process pane's floating tool menu is exclusive: zero or
   // one tool (draw / adjust / tone / layer / crop) is active at
   // a time. 調整 edits the active layer (blend mode / opacity);
   // 色調 is the image tone panel. Toggling a tool off falls
   // back to the draw tool — except toggling draw itself off,
-  // which leaves nothing selected. Leaving the crop tool
-  // discards the in-progress selection.
-  function selectProcessTool(
-    tool: "draw" | "adjust" | "tone" | "layer" | "crop",
-  ) {
+  // which leaves nothing selected.
+  function selectProcessTool(tool: ProcessTool) {
     const open = {
       draw: drawOpen,
       adjust: adjustOpen,
@@ -2354,12 +2372,26 @@ export function App() {
       layer: layerOpen,
       crop: cropOpen,
     }[tool];
-    const next = !open
+    const next: ProcessTool | null = !open
       ? tool
       : tool === "draw"
         ? null
         : "draw";
-    if (cropOpen && next !== "crop") clearCropSelection();
+    const current: ProcessTool | null = drawOpen
+      ? "draw"
+      : adjustOpen
+        ? "adjust"
+        : toneOpen
+          ? "tone"
+          : layerOpen
+            ? "layer"
+            : cropOpen
+              ? "crop"
+              : null;
+    if (current !== next) {
+      onExitProcessTool(current);
+      onEnterProcessTool(next);
+    }
     setDrawOpen(next === "draw");
     setAdjustOpen(next === "adjust");
     setToneOpen(next === "tone");
@@ -3419,8 +3451,8 @@ export function App() {
   // (see the canvas stack at the refs above), sized to the Editor
   // image's NATURAL pixels and laid exactly over the image's
   // drawn (object-contain) rectangle. Entering the pane always
-  // resets the layer (the preview pane's entry button calls
-  // resetDrawLayer), and the canvas element itself is discarded
+  // resets the layer (onEnterProcessPane calls resetDrawLayer),
+  // and the canvas element itself is discarded
   // on unmount, so the layer's lifetime is one pane visit; this
   // effect only tracks the natural size and clears the layer
   // state when the source identity changes.
@@ -5068,20 +5100,79 @@ export function App() {
   // any pane saves any pending prompt change immediately (the
   // negative prompt now lives in the Parameter pane but still
   // belongs to the prompt snapshot).
+  // --- Pane lifecycle -------------------------------------------------
+  // Convention: a pane's entry / exit processing lives ONLY in
+  // its onEnter<Pane> / onExit<Pane> functions below, and
+  // switchTab — the single pane-switch path — always calls
+  // them when the pane actually changes. Launch buttons and
+  // other callers just call switchTab; they never run a pane's
+  // initialization themselves. (App-startup initialization is
+  // the mount effects' job and stays there.) Panes without a
+  // hook below currently need no entry / exit processing.
+  function onExitEditorPane() {
+    // Leaving the Editor flushes the debounced prompt save.
+    flushPromptSave();
+  }
+
+  function onEnterProcessPane() {
+    // A fresh visit: tone / popup / tool state resets and the
+    // drawing layers are rebuilt (resetDrawLayer arms the
+    // source-image fill for the new initial layer). Skipping
+    // this leaves the remounted canvases empty on a repeat
+    // visit — nothing else repaints the active layer.
+    setTone({ brightness: 0, saturation: 0, contrast: 0, temperature: 0 });
+    setToneOpen(false);
+    setAdjustOpen(false);
+    setDrawOpen(false);
+    setLayerOpen(false);
+    setCropOpen(false);
+    setColorPickerOpen(false);
+    setDrawTool("pen");
+    resetDrawLayer();
+    setEditError(null);
+  }
+
+  function onExitProcessPane() {
+    // Leaving the process pane closes its panels and resets
+    // the drawing layers, so no visit state leaks into the
+    // next one (the entry hook rebuilds them anyway).
+    setToneOpen(false);
+    setAdjustOpen(false);
+    setDrawOpen(false);
+    setLayerOpen(false);
+    setCropOpen(false);
+    setColorPickerOpen(false);
+    resetDrawLayer();
+  }
+
+  function onEnterInpaintPane() {
+    // A fresh Inpaint visit always starts with the pen (the
+    // eraser never carries over). Only the tool resets —
+    // 変更範囲 / ブラー / 線幅 and the painted mask itself are
+    // left exactly as they were.
+    markSettingsImmediate();
+    setPenTool("pen");
+  }
+
+  function onExitPane(key: PaneKey) {
+    if (key === "editor") onExitEditorPane();
+    else if (key === "process") onExitProcessPane();
+  }
+
+  function onEnterPane(key: PaneKey) {
+    if (key === "process") onEnterProcessPane();
+    else if (key === "inpaint") onEnterInpaintPane();
+  }
+
   function switchTab(key: PaneKey) {
-    if (key !== tab) flushPromptSave();
+    if (key !== tab) {
+      onExitPane(tab);
+      onEnterPane(key);
+    }
     // The size popup is anchored to the footer generate row, which
     // the History pane hides; never carry it across panes.
     setSizePopupOpen(false);
     setEditorPopup(null);
-    // Opening the Inpaint pane always resets the drawing tool to
-    // the pen (the eraser never carries over into a fresh Inpaint
-    // visit). Only the tool resets — 変更範囲 / ブラー / 線幅 and
-    // the painted mask itself are left exactly as they were.
-    if (key === "inpaint" && key !== tab) {
-      markSettingsImmediate();
-      setPenTool("pen");
-    }
     setTab(key);
   }
 
@@ -9697,19 +9788,7 @@ export function App() {
                   <button
                     type="button"
                     aria-label="画像加工へ移動"
-                    onClick={() => {
-                      setTone({ brightness: 0, saturation: 0, contrast: 0, temperature: 0 });
-                      setToneOpen(false);
-                      setAdjustOpen(false);
-                      setDrawOpen(false);
-                      setLayerOpen(false);
-                      setCropOpen(false);
-                      setColorPickerOpen(false);
-                      setDrawTool("pen");
-                      resetDrawLayer();
-                      setEditError(null);
-                      switchTab("process");
-                    }}
+                    onClick={() => switchTab("process")}
                     className="absolute bottom-2 left-2 z-10 flex items-center justify-center rounded-full border border-[var(--border)] bg-[var(--surface)] text-[var(--text)]"
                     style={{ width: "3.375rem", height: "3.375rem", minHeight: "3.375rem" }}
                   >
