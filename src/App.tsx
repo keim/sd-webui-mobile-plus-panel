@@ -70,8 +70,26 @@ type DrawStoredImage = {
   w: number;
   h: number;
 };
+// A cutout layer (created by crop paste): instead of baked
+// pixels it keeps its masked bitmap plus an affine matrix, and
+// every render (composites, save, thumbnails) draws the bitmap
+// through the matrix. Move-mode drags then update the matrix
+// instead of rebaking pixels, so repeated transforms do not
+// degrade the image. The mask is baked into the bitmap at
+// creation — it is not kept or recomputed separately. The
+// moment a pixel edit touches the layer (pen stroke, merge,
+// crop erase) it rasterizes: the current appearance becomes
+// ordinary layer pixels and the matrix is dropped.
+type DrawCutout = {
+  image: HTMLCanvasElement;
+  x: number;
+  y: number;
+  affine: AffineMatrix;
+};
+
 type DrawLayerData = {
   stored: DrawStoredImage | null;
+  cutout: DrawCutout | null;
   bbox: DrawBBox | null;
   painted: boolean;
   visible: boolean;
@@ -111,8 +129,8 @@ const DRAW_LAYER_MAX = 5;
 // edge kinds scale along one axis.
 type CropDragState = {
   pointerId: number;
-  // "rotate" is computed here too (around the quad's center);
-  // no handle produces it yet — the UI is a later step.
+  // "rotate" comes from the rotation handle above the bbox's
+  // top edge and turns the quad around its center.
   kind: "move" | "rotate" | "nw" | "ne" | "sw" | "se" | "n" | "s" | "e" | "w";
   start: { x: number; y: number };
   bbox0: DrawBBox;
@@ -124,6 +142,13 @@ type CropDragState = {
   // with a single affine drawImage.
   quad0: LayerQuad;
   quad: LayerQuad;
+  // Cutout drags only: the layer's affine at drag start and
+  // the live affine (drag transform composed over the start
+  // one). The pixels are never touched; the canvas just shows
+  // the bitmap re-rendered through the live affine, and the
+  // commit writes the live affine back to the layer record.
+  affine0: AffineMatrix | null;
+  affine: AffineMatrix | null;
 };
 
 // --- Layer quad transforms (move-mode internal math) ---------
@@ -204,6 +229,78 @@ type AffineMatrix = { a: number; b: number; c: number; d: number; e: number; f: 
 // (TL, TR, BL) by Cramer's rule. Valid because every quad in
 // this path is a parallelogram (affine transforms only); the
 // fourth corner follows. Null when the source is degenerate.
+// Screen distance (CSS px) from a bbox's top edge to its
+// rotation handle: beyond the top midpoint handle's hit zone
+// (12px) plus the rotation handle's own (12px), with margin,
+// so the two hit zones never overlap.
+const ROT_HANDLE_DIST_PX = 32;
+
+function affineIdentity(): AffineMatrix {
+  return { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
+}
+
+// outer ∘ inner (inner is applied to the point first).
+function affineCompose(
+  outer: AffineMatrix,
+  inner: AffineMatrix,
+): AffineMatrix {
+  return {
+    a: outer.a * inner.a + outer.c * inner.b,
+    b: outer.b * inner.a + outer.d * inner.b,
+    c: outer.a * inner.c + outer.c * inner.d,
+    d: outer.b * inner.c + outer.d * inner.d,
+    e: outer.a * inner.e + outer.c * inner.f + outer.e,
+    f: outer.b * inner.e + outer.d * inner.f + outer.f,
+  };
+}
+
+function affineInvert(m: AffineMatrix): AffineMatrix | null {
+  const det = m.a * m.d - m.b * m.c;
+  if (Math.abs(det) < 1e-12) return null;
+  return {
+    a: m.d / det,
+    b: -m.b / det,
+    c: -m.c / det,
+    d: m.a / det,
+    e: (m.c * m.f - m.d * m.e) / det,
+    f: (m.b * m.e - m.a * m.f) / det,
+  };
+}
+
+function affineApply(
+  m: AffineMatrix,
+  x: number,
+  y: number,
+): { x: number; y: number } {
+  return {
+    x: m.a * x + m.c * y + m.e,
+    y: m.b * x + m.d * y + m.f,
+  };
+}
+
+// Draw a bitmap placed at (ox, oy) in layer space through an
+// affine that maps layer coordinates to layer coordinates.
+function drawBitmapAffine(
+  ctx: CanvasRenderingContext2D,
+  image: HTMLCanvasElement,
+  ox: number,
+  oy: number,
+  m: AffineMatrix,
+) {
+  ctx.save();
+  ctx.setTransform(
+    m.a,
+    m.b,
+    m.c,
+    m.d,
+    m.e + m.a * ox + m.c * oy,
+    m.f + m.b * ox + m.d * oy,
+  );
+  ctx.drawImage(image, 0, 0);
+  ctx.restore();
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+}
+
 function affineFromQuads(src: LayerQuad, dst: LayerQuad): AffineMatrix | null {
   const s0 = src[0] as QuadPoint;
   const s1 = src[1] as QuadPoint;
@@ -2602,7 +2699,7 @@ export function App() {
   const drawActiveLayerRef = useRef(1);
   const drawLayerDataRef = useRef<Map<number, DrawLayerData>>(
     new Map([
-      [1, { stored: null, bbox: null, painted: false, visible: true, blend: "source-over", alpha: 100 }],
+      [1, { stored: null, cutout: null, bbox: null, painted: false, visible: true, blend: "source-over", alpha: 100 }],
     ]),
   );
   const drawThumbsRef = useRef<Map<number, string | null>>(
@@ -2665,6 +2762,16 @@ export function App() {
     start: { x: number; y: number };
     snapshotPoints: { x: number; y: number }[];
     snapshotClosed: boolean;
+    active: boolean;
+  } | null>(null);
+  // Selection mode: a drag that starts inside a CLOSED
+  // selection (and away from every point) moves the whole
+  // selection, shape unchanged. The snapshot restores the
+  // points if the drag is cancelled.
+  const cropMoveDragRef = useRef<{
+    pointerId: number;
+    start: { x: number; y: number };
+    snapshotPoints: { x: number; y: number }[];
     active: boolean;
   } | null>(null);
   // Armed by resetDrawLayer: the next pane mount fills the
@@ -3736,6 +3843,52 @@ export function App() {
     ctx.drawImage(stored.image, stored.x, stored.y);
   }
 
+  // Draw an INACTIVE layer's content (stored raster image, or a
+  // cutout layer's bitmap through its affine) onto a full-size
+  // context. The caller sets globalAlpha / composite op.
+  function drawInactiveLayerData(
+    ctx: CanvasRenderingContext2D,
+    data: DrawLayerData,
+  ) {
+    if (data.cutout) {
+      drawBitmapAffine(
+        ctx,
+        data.cutout.image,
+        data.cutout.x,
+        data.cutout.y,
+        data.cutout.affine,
+      );
+    } else if (data.stored) {
+      drawStoredImage(ctx, data.stored);
+    }
+  }
+
+  // The frame quad of a cutout layer: its base rect corners
+  // mapped through its affine.
+  function cutoutFrameQuad(cutout: DrawCutout): LayerQuad {
+    const w = cutout.image.width;
+    const h = cutout.image.height;
+    return [
+      affineApply(cutout.affine, cutout.x, cutout.y),
+      affineApply(cutout.affine, cutout.x + w, cutout.y),
+      affineApply(cutout.affine, cutout.x + w, cutout.y + h),
+      affineApply(cutout.affine, cutout.x, cutout.y + h),
+    ];
+  }
+
+  // Rasterize the active layer if it is a cutout layer: the
+  // current canvas already shows its rendered appearance, so
+  // rasterizing is just dropping the parametric form and
+  // treating those pixels as an ordinary raster layer. Called
+  // before any pixel edit (pen stroke, crop erase, ...).
+  function rasterizeActiveCutout() {
+    const data = drawLayerDataRef.current.get(drawActiveLayerRef.current);
+    if (!data?.cutout) return;
+    data.cutout = null;
+    data.bbox = drawBBoxRef.current;
+    data.painted = drawHasPaint();
+  }
+
   // --- layer management (order bottom -> top) ---
 
   function syncDrawLayerUI() {
@@ -3795,9 +3948,17 @@ export function App() {
     const id = drawActiveLayerRef.current;
     const data = drawLayerDataRef.current.get(id);
     if (!data) return;
-    data.stored = materializeDrawLayerImage();
-    data.bbox = drawBBoxRef.current;
-    data.painted = drawHasPaint();
+    if (data.cutout) {
+      // A cutout layer stays parametric while inactive; its
+      // bitmap + affine are the record, no pixel crop is made.
+      data.stored = null;
+      data.bbox = drawBBoxRef.current;
+      data.painted = true;
+    } else {
+      data.stored = materializeDrawLayerImage();
+      data.bbox = drawBBoxRef.current;
+      data.painted = drawHasPaint();
+    }
     drawThumbsRef.current.set(id, data.painted ? makeDrawThumb() : null);
   }
 
@@ -3813,7 +3974,7 @@ export function App() {
     ctx.globalCompositeOperation = "source-over";
     ctx.globalAlpha = 1;
     ctx.clearRect(0, 0, canvas.width, canvas.height);
-    if (data?.stored) drawStoredImage(ctx, data.stored);
+    if (data) drawInactiveLayerData(ctx, data);
   }
 
   // Rebuild the lower / upper composite canvases from the stored
@@ -3836,7 +3997,7 @@ export function App() {
       ctx.clearRect(0, 0, canvas.width, canvas.height);
       for (const id of ids) {
         const d = drawLayerDataRef.current.get(id);
-        if (d?.stored && d.visible) {
+        if (d && (d.stored || d.cutout) && d.visible) {
           // Each layer blends / fades against what is already in
           // the composite below it. (The composite is later drawn
           // over the rest of the stack as-is, so the bottom layer
@@ -3845,7 +4006,7 @@ export function App() {
           ctx.globalAlpha = Math.max(0, Math.min(100, d.alpha)) / 100;
           ctx.globalCompositeOperation =
             d.blend as GlobalCompositeOperation;
-          drawStoredImage(ctx, d.stored);
+          drawInactiveLayerData(ctx, d);
           ctx.globalAlpha = 1;
           ctx.globalCompositeOperation = "source-over";
         }
@@ -3881,6 +4042,7 @@ export function App() {
     order.splice(ai + 1, 0, id);
     drawLayerDataRef.current.set(id, {
       stored: null,
+      cutout: null,
       bbox: null,
       painted: false,
       visible: true,
@@ -3976,8 +4138,8 @@ export function App() {
       if (id === drawActiveLayerRef.current) {
         const c = drawCurrentRef.current;
         if (c) ctx.drawImage(c, 0, 0, w, h);
-      } else if (d.stored) {
-        drawStoredImage(ctx, d.stored);
+      } else {
+        drawInactiveLayerData(ctx, d);
       }
       ctx.globalAlpha = 1;
       ctx.globalCompositeOperation = "source-over";
@@ -4072,9 +4234,21 @@ export function App() {
       cctx.drawImage(src.stored.image, 0, 0);
       storedCopy = { ...src.stored, image: c };
     }
+    // A cutout copy stays a cutout: the bitmap is never mutated
+    // while parametric, so sharing it is safe; the affine is
+    // copied so the two layers transform independently.
+    const cutoutCopy: DrawCutout | null = src.cutout
+      ? {
+          image: src.cutout.image,
+          x: src.cutout.x,
+          y: src.cutout.y,
+          affine: { ...src.cutout.affine },
+        }
+      : null;
     const id = drawLayerSeqRef.current++;
     drawLayerDataRef.current.set(id, {
       stored: storedCopy,
+      cutout: cutoutCopy,
       bbox: src.bbox ? { ...src.bbox } : null,
       painted: src.painted,
       visible: src.visible,
@@ -4113,7 +4287,7 @@ export function App() {
     tmp.height = canvas.height;
     const tctx = tmp.getContext("2d");
     if (!tctx) return;
-    if (below.stored) drawStoredImage(tctx, below.stored);
+    drawInactiveLayerData(tctx, below);
     tctx.drawImage(canvas, 0, 0);
     let bbox: DrawBBox | null = null;
     for (const b of [below.bbox, drawBBoxRef.current]) {
@@ -4128,6 +4302,7 @@ export function App() {
         : { ...b };
     }
     below.stored = cropLayerImage(tmp, bbox);
+    below.cutout = null;
     below.bbox = bbox;
     below.painted = below.painted || activePainted;
     order.splice(ai, 1);
@@ -4410,7 +4585,41 @@ export function App() {
       drawHandle(midX, y1);
       drawHandle(x0, midY);
       drawHandle(x1, midY);
+      // Rotation handle: a black/white dashed stem from the
+      // top edge's midpoint straight out of the bbox, with a
+      // handle square at its tip. Dragging the tip rotates
+      // the layer around the bbox center.
+      const tipY = y0 - ROT_HANDLE_DIST_PX;
+      ctx.lineWidth = 1;
+      ctx.setLineDash([4, 4]);
+      ctx.strokeStyle = "#000000";
+      ctx.lineDashOffset = 0;
+      ctx.beginPath();
+      ctx.moveTo(midX, y0);
+      ctx.lineTo(midX, tipY);
+      ctx.stroke();
+      ctx.strokeStyle = "#ffffff";
+      ctx.lineDashOffset = 4;
+      ctx.beginPath();
+      ctx.moveTo(midX, y0);
+      ctx.lineTo(midX, tipY);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.lineDashOffset = 0;
+      drawHandle(midX, tipY);
     }
+  }
+
+  // The rotation handle's tip in natural coordinates (the
+  // hit-test counterpart of the overlay drawing above).
+  function rotationHandleTip(
+    bbox: DrawBBox,
+    scale: number,
+  ): { x: number; y: number } {
+    return {
+      x: (bbox.minX + bbox.maxX) / 2,
+      y: bbox.minY - ROT_HANDLE_DIST_PX * (scale || 1),
+    };
   }
 
   function clearCropSelection() {
@@ -4419,6 +4628,7 @@ export function App() {
     cropTapRef.current = null;
     cropPointDragRef.current = null;
     cropRectDragRef.current = null;
+    cropMoveDragRef.current = null;
     cropPointersRef.current.clear();
     setCropClosed(false);
     setCropUsable(false);
@@ -4454,8 +4664,37 @@ export function App() {
     ];
   }
 
+  // Ray-casting point-in-polygon over the crop selection
+  // points (natural coordinates; points may sit outside the
+  // image).
+  function pointInCropPolygon(
+    point: { x: number; y: number },
+    pts: { x: number; y: number }[],
+  ): boolean {
+    let inside = false;
+    for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+      const a = pts[i] as { x: number; y: number };
+      const b = pts[j] as { x: number; y: number };
+      if (
+        (a.y > point.y) !== (b.y > point.y) &&
+        point.x < ((b.x - a.x) * (point.y - a.y)) / (b.y - a.y) + a.x
+      ) {
+        inside = !inside;
+      }
+    }
+    return inside;
+  }
+
   function registerCropTap(point: { x: number; y: number; scale: number }) {
-    if (cropClosedRef.current) return;
+    if (cropClosedRef.current) {
+      // A tap with a closed selection starts over: the
+      // selection is cleared and this tap becomes the first
+      // point of a new selection.
+      cropPointsRef.current = [];
+      cropClosedRef.current = false;
+      setCropClosed(false);
+      setCropUsable(false);
+    }
     const points = cropPointsRef.current;
     const first = points[0];
     // Tapping near the first point (within 24 display px) with
@@ -4483,6 +4722,13 @@ export function App() {
   function armCropDrag(drag: CropDragState): boolean {
     const canvas = drawCurrentRef.current;
     if (!canvas) return false;
+    if (drag.affine0) {
+      // Cutout drag: nothing to snapshot or cut out — moves
+      // re-render the bitmap through the live affine, and a
+      // cancel just re-renders through the start affine.
+      drag.active = true;
+      return true;
+    }
     const snap = document.createElement("canvas");
     snap.width = canvas.width;
     snap.height = canvas.height;
@@ -4507,18 +4753,7 @@ export function App() {
     region: DrawStoredImage,
     m: AffineMatrix,
   ) {
-    ctx.save();
-    ctx.setTransform(
-      m.a,
-      m.b,
-      m.c,
-      m.d,
-      m.e + m.a * region.x + m.c * region.y,
-      m.f + m.b * region.x + m.d * region.y,
-    );
-    ctx.drawImage(region.image, 0, 0);
-    ctx.restore();
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    drawBitmapAffine(ctx, region.image, region.x, region.y, m);
   }
 
   // Compute the drag's current quad from the pointer point:
@@ -4599,20 +4834,32 @@ export function App() {
     point: { x: number; y: number },
   ) {
     const canvas = drawCurrentRef.current;
-    const region = drag.region;
-    if (!canvas || !region) return;
+    if (!canvas) return;
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
     const quad = cropDragQuad(drag, point);
     drag.quad = quad;
-    // The whole drag is one affine transform (quad0 -> quad);
-    // the region is re-drawn under it in a single drawImage.
+    // The whole drag is one affine transform (quad0 -> quad).
     const m = affineFromQuads(drag.quad0, quad);
     if (!m) return;
     ctx.globalCompositeOperation = "source-over";
     ctx.globalAlpha = 1;
     ctx.clearRect(0, 0, canvas.width, canvas.height);
-    drawRegionAffine(ctx, region, m);
+    if (drag.affine0) {
+      // Cutout drag: compose the drag transform over the
+      // layer's start affine and re-render the bitmap through
+      // it — the source pixels are sampled fresh every move,
+      // so nothing degrades.
+      const data = drawLayerDataRef.current.get(drawActiveLayerRef.current);
+      if (!data?.cutout) return;
+      const live = affineCompose(m, drag.affine0);
+      drag.affine = live;
+      drawBitmapAffine(ctx, data.cutout.image, data.cutout.x, data.cutout.y, live);
+    } else {
+      const region = drag.region;
+      if (!region) return;
+      drawRegionAffine(ctx, region, m);
+    }
     drawBBoxRef.current = quadBBox(quad);
     renderDrawBBoxOverlay();
   }
@@ -4644,6 +4891,19 @@ export function App() {
       let a = 0;
       if (id === drawActiveLayerRef.current) {
         a = alphaAt(canvas, px, py);
+      } else if (data.cutout) {
+        // Sample the cutout's bitmap through the inverse
+        // affine: layer point -> base placement -> bitmap
+        // local coordinates.
+        const inv = affineInvert(data.cutout.affine);
+        if (inv) {
+          const bp = affineApply(inv, px, py);
+          a = alphaAt(
+            data.cutout.image,
+            Math.floor(bp.x - data.cutout.x),
+            Math.floor(bp.y - data.cutout.y),
+          );
+        }
       } else if (data.stored) {
         a = alphaAt(data.stored.image, px - data.stored.x, py - data.stored.y);
       }
@@ -4660,14 +4920,37 @@ export function App() {
     if (!drag) return;
     const canvas = drawCurrentRef.current;
     const ctx = canvas?.getContext("2d");
-    if (canvas && ctx && drag.snapshot) {
+    if (canvas && ctx) {
       ctx.globalCompositeOperation = "source-over";
       ctx.globalAlpha = 1;
       ctx.clearRect(0, 0, canvas.width, canvas.height);
-      ctx.drawImage(drag.snapshot, 0, 0);
+      if (drag.affine0) {
+        const data = drawLayerDataRef.current.get(drawActiveLayerRef.current);
+        if (data?.cutout) {
+          drawBitmapAffine(
+            ctx,
+            data.cutout.image,
+            data.cutout.x,
+            data.cutout.y,
+            drag.affine0,
+          );
+        }
+      } else if (drag.snapshot) {
+        ctx.drawImage(drag.snapshot, 0, 0);
+      }
     }
     drawBBoxRef.current = drag.bbox0;
     renderDrawBBoxOverlay();
+  }
+
+  // Restore the points snapshot taken when a selection-move
+  // drag started (pinch / pointer cancel).
+  function cancelCropMoveDrag() {
+    const md = cropMoveDragRef.current;
+    cropMoveDragRef.current = null;
+    if (!md) return;
+    cropPointsRef.current = md.snapshotPoints;
+    renderCropOverlay();
   }
 
   // Restore the selection snapshot taken when a rectangle
@@ -4692,6 +4975,8 @@ export function App() {
     if (cropPointersRef.current.size > 1) {
       cropTapRef.current = null;
       cropPointDragRef.current = null;
+      if (cropMoveDragRef.current?.active) cancelCropMoveDrag();
+      else cropMoveDragRef.current = null;
       if (cropRectDragRef.current?.active) cancelCropRectDrag();
       else cropRectDragRef.current = null;
       if (cropDragRef.current?.active) cancelCropDrag();
@@ -4735,7 +5020,15 @@ export function App() {
         return hit ? hit.kind : null;
       };
       const armScale = (kind: CropDragState["kind"], bbox: DrawBBox) => {
-        const quad0 = quadFromBBox(bbox);
+        const activeData = drawLayerDataRef.current.get(
+          drawActiveLayerRef.current,
+        );
+        const quad0 = activeData?.cutout
+          ? cutoutFrameQuad(activeData.cutout)
+          : quadFromBBox(bbox);
+        const affine0 = activeData?.cutout
+          ? { ...activeData.cutout.affine }
+          : null;
         const drag: CropDragState = {
           pointerId: e.pointerId,
           kind,
@@ -4746,6 +5039,8 @@ export function App() {
           active: false,
           quad0,
           quad: quad0,
+          affine0,
+          affine: affine0,
         };
         if (armCropDrag(drag)) {
           cropDragRef.current = drag;
@@ -4755,6 +5050,18 @@ export function App() {
       };
       const bboxBefore = drawBBoxRef.current;
       if (bboxBefore) {
+        // The rotation handle floats above the top edge; its
+        // hit zone is checked first (it never overlaps the
+        // scale handles' zones by construction).
+        const tip = rotationHandleTip(bboxBefore, point.scale || 1);
+        const tolR = 12 * (point.scale || 1);
+        if (
+          Math.abs(point.x - tip.x) <= tolR &&
+          Math.abs(point.y - tip.y) <= tolR &&
+          armScale("rotate", bboxBefore)
+        ) {
+          return;
+        }
         const kind = handleAt(bboxBefore);
         if (kind && armScale(kind, bboxBefore)) return;
       }
@@ -4779,7 +5086,15 @@ export function App() {
           point.y >= bbox.minY &&
           point.y <= bbox.maxY
         ) {
-          const quad0 = quadFromBBox(bbox);
+          const activeData = drawLayerDataRef.current.get(
+            drawActiveLayerRef.current,
+          );
+          const quad0 = activeData?.cutout
+            ? cutoutFrameQuad(activeData.cutout)
+            : quadFromBBox(bbox);
+          const affine0 = activeData?.cutout
+            ? { ...activeData.cutout.affine }
+            : null;
           cropDragRef.current = {
             pointerId: e.pointerId,
             kind: "move",
@@ -4790,14 +5105,17 @@ export function App() {
             active: false,
             quad0,
             quad: quad0,
+            affine0,
+            affine: affine0,
           };
         }
       }
       return;
     }
     // Selection mode: a press near an existing point arms a
-    // point drag (a clean release is still a tap there); any
-    // other press arms a tap that turns into a rectangle
+    // point drag (a clean release is still a tap there); a
+    // press inside a closed selection arms a selection move;
+    // any other press arms a tap that turns into a rectangle
     // selection once it moves.
     const tol = 24 * (point.scale || 1);
     let nearIdx = -1;
@@ -4815,6 +5133,20 @@ export function App() {
         index: nearIdx,
         start: { x: point.x, y: point.y },
         grab: { ...(cropPointsRef.current[nearIdx] as { x: number; y: number }) },
+        active: false,
+      };
+    } else if (
+      cropClosedRef.current &&
+      cropPointsRef.current.length >= 3 &&
+      pointInCropPolygon(point, cropPointsRef.current)
+    ) {
+      // A press inside a closed selection (away from every
+      // point) arms a selection move: past the tap threshold
+      // the whole selection follows, shape unchanged.
+      cropMoveDragRef.current = {
+        pointerId: e.pointerId,
+        start: { x: point.x, y: point.y },
+        snapshotPoints: cropPointsRef.current.map((p) => ({ ...p })),
         active: false,
       };
     } else {
@@ -4875,6 +5207,28 @@ export function App() {
       }
       return;
     }
+    // Selection mode: a selection-move drag in progress (the
+    // whole closed selection translates with the pointer).
+    const md = cropMoveDragRef.current;
+    if (md && md.pointerId === e.pointerId) {
+      if (!md.active) {
+        const moved =
+          Math.hypot(point.x - md.start.x, point.y - md.start.y) /
+          (point.scale || 1);
+        if (moved <= 12) return;
+        md.active = true;
+        cropTapRef.current = null;
+        cropRectDragRef.current = null;
+      }
+      const dx = point.x - md.start.x;
+      const dy = point.y - md.start.y;
+      cropPointsRef.current = md.snapshotPoints.map((p) => ({
+        x: p.x + dx,
+        y: p.y + dy,
+      }));
+      renderCropOverlay();
+      return;
+    }
     // Selection mode: a rectangle drag in progress.
     const rd = cropRectDragRef.current;
     if (rd && rd.pointerId === e.pointerId) {
@@ -4922,6 +5276,14 @@ export function App() {
       if (drag.active) {
         // The transformed pixels and the live bbox are
         // already in place; settle the layer bookkeeping.
+        // A cutout drag also writes its final affine back to
+        // the layer record (the layer stays parametric).
+        if (drag.affine0 && drag.affine) {
+          const data = drawLayerDataRef.current.get(
+            drawActiveLayerRef.current,
+          );
+          if (data?.cutout) data.cutout.affine = drag.affine;
+        }
         noteActiveDrawLayerPainted();
         renderDrawBBoxOverlay();
       }
@@ -4940,6 +5302,22 @@ export function App() {
       }
       // An unarmed point candidate was just a tap near that
       // point: fall through to the tap registration.
+    }
+    // Selection mode: settle a selection-move drag (the
+    // points already sit at their moved positions; the
+    // selection stays closed and usable follows its shape).
+    const md = cropMoveDragRef.current;
+    if (md && md.pointerId === e.pointerId) {
+      cropMoveDragRef.current = null;
+      release();
+      if (md.active) {
+        cropTapRef.current = null;
+        updateCropUsable();
+        renderCropOverlay();
+        return;
+      }
+      // An unarmed move candidate was just a tap inside the
+      // selection: fall through to the tap registration.
     }
     // Selection mode: dropping a rectangle drag confirms the
     // rectangle as the selection.
@@ -4975,6 +5353,11 @@ export function App() {
       // A cancelled point drag leaves the point where the
       // drag had taken it (only layer pixels roll back).
       cropPointDragRef.current = null;
+    }
+    const md = cropMoveDragRef.current;
+    if (md && md.pointerId === e.pointerId) {
+      if (md.active) cancelCropMoveDrag();
+      else cropMoveDragRef.current = null;
     }
     const rd = cropRectDragRef.current;
     if (rd && rd.pointerId === e.pointerId) {
@@ -5123,6 +5506,9 @@ export function App() {
     if (!stored) return;
     drawClipboardRef.current = stored;
     setHasDrawClipboard(true);
+    // Erasing pixels from the active layer rasterizes it
+    // first if it is a cutout layer.
+    rasterizeActiveCutout();
     eraseCropRegion();
     clearCropSelection();
   }
@@ -5149,21 +5535,24 @@ export function App() {
     const ictx = image.getContext("2d");
     if (!ictx) return;
     ictx.drawImage(clip.image, 0, 0);
-    const stored: DrawStoredImage = {
-      image,
-      x: clip.x,
-      y: clip.y,
-      w: clip.w,
-      h: clip.h,
-    };
+    // Paste creates a CUTOUT layer: the masked bitmap plus an
+    // identity affine. Move-mode transforms update the affine
+    // instead of rebaking pixels; the layer rasterizes on its
+    // first pixel edit.
     const id = drawLayerSeqRef.current++;
     drawLayerDataRef.current.set(id, {
-      stored,
+      stored: null,
+      cutout: {
+        image,
+        x: clip.x,
+        y: clip.y,
+        affine: affineIdentity(),
+      },
       bbox: {
-        minX: stored.x,
-        minY: stored.y,
-        maxX: stored.x + stored.w,
-        maxY: stored.y + stored.h,
+        minX: clip.x,
+        minY: clip.y,
+        maxX: clip.x + clip.w,
+        maxY: clip.y + clip.h,
       },
       painted: true,
       visible: true,
@@ -5180,17 +5569,22 @@ export function App() {
   }
 
   // The popup's モード button: toggle the crop tool between
-  // its selection and move modes. Switching modes keeps the
-  // selection as it is (only leaving the crop tool discards
-  // it) and drops any drag in flight.
+  // its selection and move modes. Switching to move mode
+  // CLEARS the current selection (keim spec change
+  // 2026-11-30); switching back to selection mode starts
+  // empty. Any drag in flight is dropped.
   function toggleCropMode() {
     if (cropDragRef.current?.active) cancelCropDrag();
     cropDragRef.current = null;
     cropPointDragRef.current = null;
+    if (cropMoveDragRef.current?.active) cancelCropMoveDrag();
+    cropMoveDragRef.current = null;
     if (cropRectDragRef.current?.active) cancelCropRectDrag();
     cropRectDragRef.current = null;
     cropTapRef.current = null;
-    setCropModeBoth(cropModeRef.current === "select" ? "move" : "select");
+    const next = cropModeRef.current === "select" ? "move" : "select";
+    setCropModeBoth(next);
+    if (next === "move") clearCropSelection();
     renderCropOverlay();
     renderDrawBBoxOverlay();
   }
@@ -5296,6 +5690,10 @@ export function App() {
     if (drawDrawingRef.current) return;
     const point = drawPointFromEvent(e);
     if (!point) return;
+    // A pen / eraser stroke is a pixel edit: a cutout layer
+    // rasterizes at this moment (its canvas already shows the
+    // rendered appearance, so nothing visibly changes).
+    rasterizeActiveCutout();
     e.preventDefault();
     try {
       e.currentTarget.setPointerCapture(e.pointerId);
@@ -5490,7 +5888,7 @@ export function App() {
     drawLayerOrderRef.current = [id];
     drawActiveLayerRef.current = id;
     drawLayerDataRef.current = new Map([
-      [id, { stored: null, bbox: null, painted: false, visible: true, blend: "source-over", alpha: 100 }],
+      [id, { stored: null, cutout: null, bbox: null, painted: false, visible: true, blend: "source-over", alpha: 100 }],
     ]);
     drawThumbsRef.current = new Map([[id, null]]);
     setDrawPainted(false);
