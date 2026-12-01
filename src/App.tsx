@@ -12,6 +12,7 @@ import {
   type ApiRequest,
   type ApiResponse,
 } from "./api";
+import perlinNoiseUrl from "./assets/perlin-256.png";
 
 type Job = ApiResponse<"listJobs">["jobs"][number];
 type UploadImage = ApiResponse<"listUploadImages">["uploads"][number];
@@ -780,6 +781,8 @@ const DRAW_PEN_TYPES: DrawPenType[] = [
   { id: "nijimiS", name: "にじみペン小", alpha: 100, stamp: "nijimiS" },
   { id: "nijimiL", name: "にじみペン大", alpha: 100, stamp: "nijimiL" },
   { id: "kumo", name: "雲ペン", alpha: 100, stamp: "kumo" },
+  { id: "marker", name: "マーカー", alpha: 25, stamp: "nijimiL" },
+  { id: "pencil", name: "鉛筆", alpha: 50, stamp: "kumo" },
 ];
 type DrawEraserType = { id: string; name: string; alpha: number };
 const DRAW_ERASER_TYPES: DrawEraserType[] = [
@@ -795,9 +798,16 @@ const DRAW_ERASER_TYPES: DrawEraserType[] = [
 // the "50%径" profile — alpha 100% out to 50% of the radius,
 // then a normalized exponential falloff to 0 at the rim:
 // にじみペン小 k=4 (tight bleed), にじみペン大 k=1 (wide
-// bleed), 雲ペン k=1 multiplied by Perlin noise (fBm, seed 42)
-// and dabbed with a random rotation per stamp so the noise
-// pattern does not repeat visibly along the stroke.
+// bleed), 雲ペン k=1 multiplied by a Perlin noise texture and
+// dabbed with a random rotation per stamp so the noise
+// pattern does not repeat visibly along the stroke. The
+// noise texture is a pre-rendered 256x256 PNG asset
+// (src/assets/perlin-256.png: fBm, 4 octaves, seed 42),
+// loaded once at startup; until it arrives the 雲ペン mask
+// falls back to the plain k=1 profile, and the derived
+// caches are invalidated when the texture lands. マーカー is
+// the k=1 stamp at 25% alpha; 鉛筆 is the 雲ペン stamp at
+// 50% alpha.
 const STAMP_SIZE = 256;
 
 function stampFalloff(rFrac: number, solid: number, k: number): number {
@@ -818,73 +828,33 @@ function mulberry32(seed: number): () => number {
   };
 }
 
-// Classic 2D Perlin noise over a seeded permutation, sampled
-// as fBm. Used once to build the 雲ペン mask.
-function makePerlinField(size: number, seed: number): Float32Array {
-  const rand = mulberry32(seed);
-  const perm = new Uint8Array(512);
-  const base = Array.from({ length: 256 }, (_, i) => i);
-  for (let i = 255; i > 0; i--) {
-    const j = Math.floor(rand() * (i + 1));
-    const tmp = base[i] as number;
-    base[i] = base[j] as number;
-    base[j] = tmp;
-  }
-  for (let i = 0; i < 512; i++) perm[i] = base[i & 255] as number;
-  const grad = (h: number, x: number, y: number): number => {
-    switch (h & 7) {
-      case 0: return x + y;
-      case 1: return x - y;
-      case 2: return -x + y;
-      case 3: return -x - y;
-      case 4: return x;
-      case 5: return -x;
-      case 6: return y;
-      default: return -y;
+// The Perlin noise texture for the 雲ペン family: a
+// pre-rendered 256x256 grayscale PNG asset, loaded once.
+// Holds the decoded RGBA bytes once the image arrives.
+let perlinNoiseData: Uint8ClampedArray | null = null;
+let perlinLoadStarted = false;
+
+function ensurePerlinNoise() {
+  if (perlinLoadStarted) return;
+  perlinLoadStarted = true;
+  const img = new Image();
+  img.onload = () => {
+    const c = document.createElement("canvas");
+    c.width = STAMP_SIZE;
+    c.height = STAMP_SIZE;
+    const x = c.getContext("2d");
+    if (!x) return;
+    x.drawImage(img, 0, 0, STAMP_SIZE, STAMP_SIZE);
+    perlinNoiseData = x.getImageData(0, 0, STAMP_SIZE, STAMP_SIZE).data;
+    // Masks/tints built from the plain falloff while the
+    // texture was still loading are stale: drop them so the
+    // next stroke rebuilds from the texture.
+    stampMaskCache.delete("kumo");
+    for (const key of [...tintedStampCache.keys()]) {
+      if (key.startsWith("kumo:")) tintedStampCache.delete(key);
     }
   };
-  const fade = (t: number) => t * t * t * (t * (t * 6 - 15) + 10);
-  const noise2 = (x: number, y: number): number => {
-    const X = Math.floor(x) & 255;
-    const Y = Math.floor(y) & 255;
-    const xf = x - Math.floor(x);
-    const yf = y - Math.floor(y);
-    const u = fade(xf);
-    const v = fade(yf);
-    const aa = perm[(perm[X] as number) + Y] as number;
-    const ab = perm[(perm[X] as number) + Y + 1] as number;
-    const ba = perm[(perm[X + 1] as number) + Y] as number;
-    const bb = perm[(perm[X + 1] as number) + Y + 1] as number;
-    const x1 = grad(aa, xf, yf) * (1 - u) + grad(ba, xf - 1, yf) * u;
-    const x2 = grad(ab, xf, yf - 1) * (1 - u) + grad(bb, xf - 1, yf - 1) * u;
-    return x1 * (1 - v) + x2 * v;
-  };
-  const field = new Float32Array(size * size);
-  let min = Infinity;
-  let max = -Infinity;
-  for (let py = 0; py < size; py++) {
-    for (let px = 0; px < size; px++) {
-      let amp = 1;
-      let freq = 6 / size;
-      let sum = 0;
-      let norm = 0;
-      for (let oct = 0; oct < 4; oct++) {
-        sum += amp * noise2(px * freq, py * freq);
-        norm += amp;
-        amp *= 0.5;
-        freq *= 2;
-      }
-      const val = sum / norm;
-      field[py * size + px] = val;
-      if (val < min) min = val;
-      if (val > max) max = val;
-    }
-  }
-  const range = max - min || 1;
-  for (let i = 0; i < field.length; i++) {
-    field[i] = ((field[i] as number) - min) / range;
-  }
-  return field;
+  img.src = perlinNoiseUrl;
 }
 
 const stampMaskCache = new Map<DrawStampKind, HTMLCanvasElement>();
@@ -899,14 +869,14 @@ function getStampMask(kind: DrawStampKind): HTMLCanvasElement {
   if (ctx) {
     const img = ctx.createImageData(STAMP_SIZE, STAMP_SIZE);
     const k = kind === "nijimiS" ? 4 : 1;
-    const noise = kind === "kumo" ? makePerlinField(STAMP_SIZE, 42) : null;
+    const noise = kind === "kumo" ? perlinNoiseData : null;
     const half = STAMP_SIZE / 2;
     for (let y = 0; y < STAMP_SIZE; y++) {
       for (let x = 0; x < STAMP_SIZE; x++) {
         const idx = y * STAMP_SIZE + x;
         const d = Math.hypot(x - half + 0.5, y - half + 0.5) / half;
         let a = stampFalloff(d, 0.5, k);
-        if (noise) a *= noise[idx] as number;
+        if (noise) a *= (noise[idx * 4] as number) / 255;
         const o = idx * 4;
         img.data[o] = 255;
         img.data[o + 1] = 255;
@@ -921,6 +891,10 @@ function getStampMask(kind: DrawStampKind): HTMLCanvasElement {
 }
 
 const tintedStampCache = new Map<string, HTMLCanvasElement>();
+
+// Kick the noise texture load off at startup so it is ready
+// long before the first 雲ペン stroke.
+ensurePerlinNoise();
 
 // The stamp mask tinted with a pen color (white RGB pushed
 // through source-in), cached per kind + color.
