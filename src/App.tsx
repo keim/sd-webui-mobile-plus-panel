@@ -2924,27 +2924,6 @@ export function App() {
   const [drawColor, setDrawColor] = useState("#000000");
   const [colorPickerOpen, setColorPickerOpen] = useState(false);
   const [drawTypeOpen, setDrawTypeOpen] = useState(false);
-  // Choosing a color closes the picker popup: a press that
-  // starts inside the picker sets the flag, and the next
-  // document-level mouseup / touchend ends the choice — even
-  // when the pointer is released outside the popup after a
-  // drag past its edge (react-colorful tracks drags on the
-  // document, with no pointer capture).
-  const colorPickerInteractedRef = useRef(false);
-  useEffect(() => {
-    if (!colorPickerOpen) return;
-    const finish = () => {
-      if (!colorPickerInteractedRef.current) return;
-      colorPickerInteractedRef.current = false;
-      setColorPickerOpen(false);
-    };
-    document.addEventListener("mouseup", finish);
-    document.addEventListener("touchend", finish);
-    return () => {
-      document.removeEventListener("mouseup", finish);
-      document.removeEventListener("touchend", finish);
-    };
-  }, [colorPickerOpen]);
   const [drawBrush, setDrawBrush] = useState(20);
   const [drawTool, setDrawTool] = useState<"pen" | "eraser">("pen");
   // Pen and eraser each remember their own type: the type
@@ -10207,21 +10186,32 @@ export function App() {
                     </svg>
                   </button>
                   {drawOpen && colorPickerOpen && (
-                    <div
-                      className="absolute inset-x-2 z-20 border border-[var(--border)] bg-[var(--surface)] p-3"
-                      role="group"
-                      aria-label="色ピッカー"
-                      style={{ bottom: "8rem" }}
-                      onPointerDown={() => {
-                        colorPickerInteractedRef.current = true;
-                      }}
-                    >
-                      <HexColorPicker
-                        color={drawColor}
-                        onChange={setDrawColor}
-                        style={{ width: "100%", height: 180 }}
+                    <>
+                      {/* The picker is modal: a transparent
+                          backdrop covers the pane, and a tap
+                          anywhere outside the popup closes it
+                          (choosing a color no longer closes
+                          it). The backdrop sits below the
+                          popup (z-20) and swallows the tap, so
+                          it does not also start a stroke. */}
+                      <div
+                        data-color-picker-backdrop
+                        className="absolute inset-0 z-10"
+                        onPointerDown={() => setColorPickerOpen(false)}
                       />
-                    </div>
+                      <div
+                        className="absolute inset-x-2 z-20 border border-[var(--border)] bg-[var(--surface)] p-3"
+                        role="group"
+                        aria-label="色ピッカー"
+                        style={{ bottom: "8rem" }}
+                      >
+                        <HexColorPicker
+                          color={drawColor}
+                          onChange={setDrawColor}
+                          style={{ width: "100%", height: 180 }}
+                        />
+                      </div>
+                    </>
                   )}
                   {drawOpen && drawTypeOpen && (
                     <div
