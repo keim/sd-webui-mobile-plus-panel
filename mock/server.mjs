@@ -41,7 +41,6 @@ const state = {
   nextJobId: 1,
   nextUploadId: 1,
   nextSavedId: 1,
-  editor: null, // { kind: "job"|"upload", jobId?, uploadId? }
   dictionary: structuredClone(seedDictionary),
   snippets: JSON.stringify(["masterpiece, best quality", "1girl, solo"]),
   settings: "",
@@ -96,6 +95,8 @@ async function seed() {
   for (const job of state.jobs.values()) {
     await copyFixtureTo(`${job.sample}.png`, job.imageKey);
     await copyFixtureTo(`${job.sample}.display.jpg`, job.displayKey);
+    await copyFixtureTo(`${job.sample}.display.jpg`, thumbKeyOf(job.imageKey));
+    job.byteSize = (await readFile(join(FILES, job.imageKey))).length;
   }
   // One listed save (from job 1) plus the unlisted 12719-0 seed
   // file; the stored save index is seeded to 12719 below, so the
@@ -112,9 +113,13 @@ async function seed() {
     createdAt: iso(t - 3500e3),
   });
   state.nextSavedId = 2;
-  state.editor = { kind: "job", jobId: 3 };
-  state.source = null;
+  // Selections start unset (client-managed): the mock holds no
+  // editor/source slot state at all.
 }
+
+// Thumbnail key for an image key (stem + .thumb.jpg), mirroring
+// the backend's _thumb_key_for.
+const thumbKeyOf = (key) => key.replace(/\.[^.]+$/, ".thumb.jpg");
 
 // --- views (mirror workbench_backend.py) ---------------------------------
 function jobView(j) {
@@ -128,11 +133,14 @@ function jobView(j) {
     cfg: j.cfg, sampler: j.sampler, scheduler: j.scheduler,
     mode: j.mode,
     denoisingStrength: j.denoisingStrength,
+    resizeMode: j.resizeMode ?? null,
     canSendToEditor: completed && !!j.imageKey,
     resultSeed: j.resultSeed,
+    byteSize: completed ? (j.byteSize ?? null) : null,
     imageUrl: completed ? fileUrl(j.imageKey) : null,
     displayUrl: completed ? fileUrl(j.displayKey || j.imageKey) : null,
-    usedParams: j.usedParams, loraHashes: j.loraHashes,
+    thumbUrl: completed ? fileUrl(thumbKeyOf(j.imageKey)) : null,
+    loraHashes: j.loraHashes,
     error: j.error, createdAt: j.createdAt, updatedAt: j.updatedAt,
   };
 }
@@ -186,8 +194,10 @@ function uploadView(u) {
   return {
     id: u.id, fileName: u.fileName, storedName: u.storedName,
     mimeType: u.mimeType, byteSize: u.byteSize,
+    width: u.width ?? null, height: u.height ?? null,
     imageUrl: fileUrl(u.imageKey),
     displayUrl: fileUrl(u.displayKey || u.imageKey),
+    thumbUrl: fileUrl(thumbKeyOf(u.imageKey)),
     prompt: u.prompt ?? null,
     createdAt: u.createdAt,
   };
@@ -202,47 +212,6 @@ function savedView(s) {
     createdAt: s.createdAt,
   };
 }
-const noneSource = () => ({
-  kind: "none", jobId: null, uploadId: null, resultSeed: null,
-  displayUrl: null, imageUrl: null, mimeType: null, byteSize: null,
-  fileName: null,
-});
-async function fileSize(key) {
-  try {
-    return (await readFile(join(FILES, key))).length;
-  } catch {
-    return null;
-  }
-}
-async function editorSourceView(slot = state.editor) {
-  const src = slot;
-  if (!src) return noneSource();
-  if (src.kind === "job") {
-    const job = state.jobs.get(src.jobId);
-    if (job && job.status === "completed" && job.imageKey) {
-      return {
-        kind: "job", jobId: job.id, uploadId: null,
-        resultSeed: job.resultSeed,
-        displayUrl: fileUrl(job.displayKey || job.imageKey),
-        imageUrl: fileUrl(job.imageKey), mimeType: "image/png",
-        byteSize: await fileSize(job.imageKey), fileName: null,
-      };
-    }
-    return noneSource();
-  }
-  const upload = state.uploads.get(src.uploadId);
-  if (upload) {
-    return {
-      kind: "upload", jobId: null, uploadId: upload.id,
-      resultSeed: null,
-      displayUrl: fileUrl(upload.displayKey || upload.imageKey),
-      imageUrl: fileUrl(upload.imageKey), mimeType: upload.mimeType,
-      byteSize: upload.byteSize, fileName: upload.fileName,
-    };
-  }
-  return noneSource();
-}
-
 // --- dictionary learning (port of _learn_prompt_words) -------------------
 function splitPromptWords(prompt) {
   return prompt
@@ -311,6 +280,8 @@ async function tick() {
     job.displayKey = `jobs/${job.id}.display.jpg`;
     await copyFixtureTo(`${sample}.png`, job.imageKey);
     await copyFixtureTo(`${sample}.display.jpg`, job.displayKey);
+    await copyFixtureTo(`${sample}.display.jpg`, thumbKeyOf(job.imageKey));
+    job.byteSize = (await readFile(join(FILES, job.imageKey))).length;
     job.resultSeed =
       job.seedInput ?? Math.floor(Math.random() * 4294967295);
     const p = job.payload ?? {};
@@ -332,11 +303,8 @@ async function tick() {
     job.status = "completed";
     job.phase = null;
     job.updatedAt = nowIso();
-    // Mirror production: a finished generation becomes the Editor's
-    // image (best-effort, never deletes the previous slot's upload).
-    if (!(state.editor?.kind === "job" && state.editor.jobId === job.id)) {
-      state.editor = { kind: "job", jobId: job.id };
-    }
+    // Mirror production: selections are client-managed — the
+    // client selects the finished job locally.
   }
 }
 function jobProgress(job) {
@@ -424,18 +392,16 @@ const ACTIONS = {
     state.prompt = String(args.prompt ?? "");
     return { ok: true };
   },
-  listJobs: async (args) => {
+  listJobs: async () => {
     await tick();
-    const limit = args.limit ?? 50;
     const jobs = [...state.jobs.values()]
       .sort((a, b) => b.id - a.id)
-      .slice(0, limit)
       .map(jobView);
     return { jobs };
   },
-  getEditorSource: async () => {
-    await tick();
-    return { source: await editorSourceView() };
+  getJobUsedParams: async (args) => {
+    const job = state.jobs.get(args.jobId);
+    return { usedParams: job ? job.usedParams : null };
   },
   uploadEditorImage: async (args) => {
     const bytes = Buffer.from(args.dataBase64, "base64");
@@ -443,45 +409,37 @@ const ACTIONS = {
       Buffer.from([0x89, 0x50, 0x4e, 0x47]));
     const ext = isPng ? "png" : "jpg";
     const id = state.nextUploadId++;
-    const now = new Date();
-    const stamp =
-      now.toISOString().replace(/[-:T]/g, "").slice(0, 14) +
-      "-" + String(Math.floor(Math.random() * 9000) + 1000);
-    const storedName = `upload-${stamp}.${ext}`;
+    // File names are unified on the record id, like production.
+    const storedName = `${id}.${ext}`;
     const imageKey = `uploads/${storedName}`;
     await putFile(imageKey, bytes);
     let displayKey = null;
+    let thumbBytes = bytes;
     if (args.displayDataBase64) {
       const disp = Buffer.from(args.displayDataBase64, "base64");
       if (disp[0] === 0xff && disp[1] === 0xd8) {
-        displayKey = `uploads/${storedName}.display.jpg`;
+        displayKey = `uploads/${id}.display.jpg`;
         await putFile(displayKey, disp);
+        thumbBytes = disp;
       }
     }
-    state.uploads.set(id, {
+    await putFile(thumbKeyOf(imageKey), thumbBytes);
+    const upload = {
       id, fileName: args.fileName || storedName, storedName,
       mimeType: args.mimeType || (isPng ? "image/png" : "image/jpeg"),
       byteSize: bytes.length, imageKey, displayKey,
+      width: null, height: null,
       prompt: isPng ? extractPngPrompt(bytes) : null,
       createdAt: nowIso(),
-    });
-    state.source = { kind: "upload", uploadId: id };
-    return { ok: true, error: null, source: await editorSourceView(state.source) };
+    };
+    state.uploads.set(id, upload);
+    return { ok: true, error: null, upload: uploadView(upload) };
   },
-  listUploadImages: async (args) => {
-    const limit = args.limit ?? 100;
+  listUploadImages: async () => {
     const uploads = [...state.uploads.values()]
       .sort((a, b) => b.id - a.id)
-      .slice(0, limit)
       .map(uploadView);
     return { uploads };
-  },
-  setEditorSourceFromUpload: async (args) => {
-    if (!state.uploads.has(args.uploadId)) {
-      return { ok: false, error: "アップロード画像が見つかりません。", source: await editorSourceView() };
-    }
-    state.editor = { kind: "upload", uploadId: args.uploadId };
-    return { ok: true, error: null, source: await editorSourceView() };
   },
   deleteUploadImage: async (args) => {
     const upload = state.uploads.get(args.uploadId);
@@ -489,12 +447,7 @@ const ACTIONS = {
     state.uploads.delete(args.uploadId);
     await deleteFile(upload.imageKey);
     await deleteFile(upload.displayKey);
-    if (state.editor?.kind === "upload" && state.editor.uploadId === args.uploadId) {
-      state.editor = null;
-    }
-    if (state.source?.kind === "upload" && state.source.uploadId === args.uploadId) {
-      state.source = null;
-    }
+    await deleteFile(thumbKeyOf(upload.imageKey));
     return { ok: true, deleted: 1 };
   },
   saveUploadImage: async (args) => {
@@ -519,33 +472,6 @@ const ACTIONS = {
       createdAt: nowIso(),
     });
     return { ok: true, error: null, name: `${counter}-0`, counter, seed: 0 };
-  },
-  setEditorSourceFromJob: async (args) => {
-    const job = state.jobs.get(args.jobId);
-    if (!job || job.status !== "completed") {
-      return { ok: false, error: "生成ジョブが見つかりません。", source: await editorSourceView() };
-    }
-    state.editor = { kind: "job", jobId: job.id };
-    return { ok: true, error: null, source: await editorSourceView() };
-  },
-  clearEditorSource: async () => {
-    state.editor = null;
-    return { ok: true, error: null, source: noneSource() };
-  },
-  getSourceImage: async () => {
-    await tick();
-    return { source: await editorSourceView(state.source) };
-  },
-  adoptEditorSource: async () => {
-    if (!state.editor) {
-      return { ok: false, error: "画像エリアに画像がありません。", source: await editorSourceView(state.source) };
-    }
-    state.source = { ...state.editor };
-    return { ok: true, error: null, source: await editorSourceView(state.source) };
-  },
-  clearSourceImage: async () => {
-    state.source = null;
-    return { ok: true, error: null, source: noneSource() };
   },
   createJob: async (args) => {
     await tick();
@@ -640,8 +566,9 @@ const ACTIONS = {
     state.jobs.set(id, job);
     await copyFixtureTo(`${sample}.png`, job.imageKey);
     await copyFixtureTo(`${sample}.display.jpg`, job.displayKey);
-    // Mirror production: the edited image becomes the Editor's image.
-    state.editor = { kind: "job", jobId: id };
+    await copyFixtureTo(`${sample}.display.jpg`, thumbKeyOf(job.imageKey));
+    job.byteSize = (await readFile(join(FILES, job.imageKey))).length;
+    // Mirror production: the client selects the edited job locally.
     return { ok: true, jobId: id, error: null };
   },
   pollGenerationJob: async (args) => {
@@ -664,12 +591,7 @@ const ACTIONS = {
       state.jobs.delete(jobId);
       await deleteFile(job.imageKey);
       await deleteFile(job.displayKey);
-      if (state.editor?.kind === "job" && state.editor.jobId === jobId) {
-        state.editor = null;
-      }
-      if (state.source?.kind === "job" && state.source.jobId === jobId) {
-        state.source = null;
-      }
+      if (job.imageKey) await deleteFile(thumbKeyOf(job.imageKey));
       deleted++;
     }
     return { ok: true, deleted };

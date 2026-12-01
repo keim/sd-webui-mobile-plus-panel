@@ -16,7 +16,10 @@ import perlinNoiseUrl from "./assets/perlin-256.png";
 
 type Job = ApiResponse<"listJobs">["jobs"][number];
 type UploadImage = ApiResponse<"listUploadImages">["uploads"][number];
-type EditorSource = ApiResponse<"getEditorSource">["source"];
+// The Editor / Inpaint "current image" view: resolved locally
+// from the client's selection + imageInfo (the jobs/uploads
+// lists) — the same shape the retired server slot view had.
+type EditorSource = import("./types").EditorSourceView;
 type GenerationArgs = ApiRequest<"createJob">;
 
 // Input props (name / type / step / min / max / maxLength /
@@ -1925,7 +1928,7 @@ export function App() {
   const queryClient = useQueryClient();
   const jobsQuery = useQuery({
     queryKey: ["jobs"],
-    queryFn: () => withPollTimeout(api.listJobs({ limit: 50 })),
+    queryFn: () => withPollTimeout(api.listJobs({})),
   });
   // Saved images (the History pane's 「保存」 tab): copies of
   // generation results stored under "{counter}-{seed}" names,
@@ -2029,7 +2032,6 @@ export function App() {
     void queryClient.invalidateQueries({ queryKey: ["jobs"] });
     void queryClient.invalidateQueries({ queryKey: ["savedImages"] });
     void queryClient.invalidateQueries({ queryKey: ["uploadImages"] });
-    void queryClient.invalidateQueries({ queryKey: ["editorSource"] });
   };
   useEffect(() => {
     const onReturn = () => {
@@ -2422,43 +2424,73 @@ export function App() {
     return () => document.removeEventListener("pointerdown", onPointerDown, true);
   }, [editorPopup]);
 
-  // --- Editor / Inpaint image slot state ---
-  // The current image lives in ONE server-side slot
-  // (getEditorSource): either a history job transferred via
-  // 「Editorへ転送」 (kind "job"), a local file uploaded from the
-  // Editor pane (kind "upload", stored server-side as a blob and
-  // restored on reload), or the latest completed generation (the
-  // server points the slot at it on completion). Whichever was set
-  // last replaces the other; the preview always uses the slot's
-  // displayUrl (blob URL route, same as history images). Only
-  // identifiers travel at generation time — the server resolves
-  // the init image's host path itself. The Editor and Inpaint
-  // panes both display this same slot.
-  const editorSourceQuery = useQuery({
-    queryKey: ["editorSource"],
-    queryFn: () => api.getEditorSource({}),
-  });
-  const sourceImageQuery = useQuery({
-    queryKey: ["sourceImage"],
-    queryFn: () => api.getSourceImage({}),
-  });
-  // The img2img source slot, independent of the Editor slot:
+  // --- Editor / Inpaint image selection state ---
+  // Client-managed selections (2026-12-01 rework): which image
+  // the Editor shows and which image is the img2img / Inpaint
+  // source are LOCAL state holding only an image reference
+  // ({kind, id}); both start unset on every app launch, and the
+  // server never learns them — where the server needs to know
+  // (generation provenance, edited-job saves), the ids ride
+  // along in the action's own arguments. The displayable view
+  // is resolved from imageInfo, the client's map over the full
+  // jobs / uploads lists.
+  type ImageRef = { kind: "job" | "upload"; id: number };
+  const [editorSel, setEditorSel] = useState<ImageRef | null>(null);
+  const [sourceSel, setSourceSel] = useState<ImageRef | null>(null);
+  const NONE_SOURCE: EditorSource = {
+    kind: "none",
+    jobId: null,
+    uploadId: null,
+    resultSeed: null,
+    displayUrl: null,
+    imageUrl: null,
+    mimeType: null,
+    byteSize: null,
+    fileName: null,
+  };
+  const resolveImageRef = (ref: ImageRef | null): EditorSource => {
+    if (!ref) return NONE_SOURCE;
+    if (ref.kind === "job") {
+      const j = jobs.find((x) => x.id === ref.id);
+      if (!j || j.status !== "completed" || !(j.displayUrl ?? j.imageUrl)) {
+        return NONE_SOURCE;
+      }
+      return {
+        kind: "job",
+        jobId: j.id,
+        uploadId: null,
+        resultSeed: j.resultSeed,
+        displayUrl: j.displayUrl ?? j.imageUrl,
+        imageUrl: j.imageUrl,
+        mimeType: "image/png",
+        byteSize: j.byteSize,
+        fileName: null,
+      };
+    }
+    const u = uploadImages.find((x) => x.id === ref.id);
+    if (!u || !(u.displayUrl ?? u.imageUrl)) return NONE_SOURCE;
+    return {
+      kind: "upload",
+      jobId: null,
+      uploadId: u.id,
+      resultSeed: null,
+      displayUrl: u.displayUrl ?? u.imageUrl,
+      imageUrl: u.imageUrl,
+      mimeType: u.mimeType,
+      byteSize: u.byteSize,
+      fileName: u.fileName,
+    };
+  };
+  // The img2img source, independent of the Editor selection:
   // the image in the prompt row's source image area, the
   // Inpaint pane's target, and the init image of img2img /
   // inpaint generation. It changes only through the source
   // area (upload / detach) and the image area's adopt button.
-  const sourceImage: EditorSource =
-    sourceImageQuery.data?.source ?? {
-      kind: "none",
-      jobId: null,
-      uploadId: null,
-      resultSeed: null,
-      displayUrl: null,
-      imageUrl: null,
-      mimeType: null,
-      byteSize: null,
-      fileName: null,
-    };
+  const sourceImage: EditorSource = useMemo(
+    () => resolveImageRef(sourceSel),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [sourceSel, jobs, uploadImages],
+  );
   // Whether a history job / upload is the image currently
   // adopted as the img2img source (元画像): it carries the
   // lock badge in the lists and is excluded from the List
@@ -2467,18 +2499,11 @@ export function App() {
     sourceImage.kind === "job" && sourceImage.jobId === id;
   const isSourceUpload = (id: number) =>
     sourceImage.kind === "upload" && sourceImage.uploadId === id;
-  const editorSource: EditorSource =
-    editorSourceQuery.data?.source ?? {
-      kind: "none",
-      jobId: null,
-      uploadId: null,
-      resultSeed: null,
-      displayUrl: null,
-      imageUrl: null,
-      mimeType: null,
-      byteSize: null,
-      fileName: null,
-    };
+  const editorSource: EditorSource = useMemo(
+    () => resolveImageRef(editorSel),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [editorSel, jobs, uploadImages],
+  );
   const [editorDenoise, setEditorDenoise] = useState("0.5");
   // Mode toggle state (the operation panel's mode cell): true =
   // the img2img(inpaint) side is selected, false = the txt2img
@@ -2543,15 +2568,17 @@ export function App() {
   const uploadImage = useMutation({
     mutationFn: api.uploadEditorImage,
     onSuccess: (res) => {
-      // Uploads land in the SOURCE slot (the source image area
-      // is the only upload entry point). The mode toggle is
-      // NOT switched — mode changes are the user's alone (and
+      // Uploads land in the SOURCE selection (the source image
+      // area is the only upload entry point) — a local selection
+      // now; the server only stores the record. The mode toggle
+      // is NOT switched — mode changes are the user's alone (and
       // the adopt button's).
-      void queryClient.invalidateQueries({ queryKey: ["sourceImage"] });
       void queryClient.invalidateQueries({ queryKey: ["uploadImages"] });
-      if (!res.ok) {
+      if (!res.ok || !res.upload) {
         setUploadError(res.error ?? "アップロードできませんでした。");
+        return;
       }
+      setSourceSel({ kind: "upload", id: res.upload.id });
     },
     onError: () =>
       setUploadError(
@@ -2559,81 +2586,57 @@ export function App() {
       ),
   });
 
-  // The two Editor-slot-setting mutations never touch the mode
-  // toggle: an image selection changes which image the image
-  // area shows, nothing else. (The img2img source slot has its
-  // own mutations below.)
-  const setSourceFromJob = useMutation({
-    mutationFn: api.setEditorSourceFromJob,
-    onSuccess: (res) => {
-      void queryClient.invalidateQueries({ queryKey: ["editorSource"] });
-      if (!res.ok) {
-        setUploadError(res.error ?? "Editor へ転送できませんでした。");
-      }
-    },
-    onError: () => setUploadError("Editor へ転送できませんでした。通信状態を確認してください。"),
-  });
-
-  const setSourceFromUpload = useMutation({
-    mutationFn: api.setEditorSourceFromUpload,
-    onSuccess: (res) => {
-      void queryClient.invalidateQueries({ queryKey: ["editorSource"] });
-      if (!res.ok) {
-        setUploadError(res.error ?? "Editor へセットできませんでした。");
-      }
-    },
-    onError: () => setUploadError("Editor へセットできませんでした。通信状態を確認してください。"),
-  });
+  // Editor selection setters (client-managed): an image
+  // selection changes which image the image area shows, nothing
+  // else — the mode toggle and the img2img source selection are
+  // untouched. No server round trip: the display switches from
+  // local data immediately.
+  function setEditorFromJobId(jobId: number) {
+    setEditorSel({ kind: "job", id: jobId });
+  }
+  function setEditorFromUploadId(uploadId: number) {
+    setEditorSel({ kind: "upload", id: uploadId });
+  }
 
   // Detach the img2img source image (the source area's ×).
   // The mode toggle is NOT reset: the area stays on whichever
   // side the user selected, empty, as the upload target.
-  const clearSourceImage = useMutation({
-    mutationFn: () => api.clearSourceImage({}),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ["sourceImage"] });
-    },
-    onError: () => setUploadError("元画像を外せませんでした。通信状態を確認してください。"),
-  });
+  function clearSourceImage() {
+    setSourceSel(null);
+  }
 
   // 元画像に採用 (the image area's adopt button): copy the image
-  // area's current image into the source slot AND switch the
-  // mode toggle to the img2img side — the one automatic mode
+  // area's current image into the source selection AND switch
+  // the mode toggle to the img2img side — the one automatic mode
   // switch in the app, because it is the button's own action.
-  const adoptSource = useMutation({
-    mutationFn: () => api.adoptEditorSource({}),
-    onSuccess: (res) => {
-      void queryClient.invalidateQueries({ queryKey: ["sourceImage"] });
-      if (!res.ok) {
-        setUploadError(res.error ?? "元画像に採用できませんでした。");
-      } else {
-        switchToI2iSide();
-      }
-    },
-    onError: () => setUploadError("元画像に採用できませんでした。通信状態を確認してください。"),
-  });
+  // A local copy now (both selections are client state).
+  function adoptSource() {
+    if (!editorSel) {
+      setUploadError("元画像に採用できませんでした。");
+      return;
+    }
+    setSourceSel(editorSel);
+    switchToI2iSide();
+  }
 
   // Preview's adopt button （元画像に設定してInpaintへ移動）: the
   // same adopt as the image area's button, then on to the
-  // Inpaint pane — the pane works on the source slot, so the
-  // image must land there first.
-  const adoptForInpaint = useMutation({
-    mutationFn: () => api.adoptEditorSource({}),
-    onSuccess: (res) => {
-      void queryClient.invalidateQueries({ queryKey: ["sourceImage"] });
-      if (!res.ok) {
-        setUploadError(res.error ?? "元画像に設定できませんでした。");
-      } else {
-        switchToI2iSide();
-        switchTab("inpaint");
-      }
-    },
-    onError: () => setUploadError("元画像に設定できませんでした。通信状態を確認してください。"),
-  });
+  // Inpaint pane — the pane works on the source selection, so
+  // the image must land there first.
+  function adoptForInpaint() {
+    if (!editorSel) {
+      setUploadError("元画像に採用できませんでした。");
+      return;
+    }
+    setSourceSel(editorSel);
+    switchToI2iSide();
+    switchTab("inpaint");
+  }
 
   // 画像加工の保存： bake the 色調 adjustments into a NEW
   // generated image (a completed job) on the server. The new
-  // job becomes the Editor's image, like a finished generation.
+  // job becomes the Editor's image, like a finished generation
+  // (the client selects the returned jobId locally).
   const createEditedJob = useMutation({
     mutationFn: (args: ApiRequest<"createEditedJob">) => api.createEditedJob(args),
     onSuccess: (res) => {
@@ -2642,7 +2645,9 @@ export function App() {
         return;
       }
       void queryClient.invalidateQueries({ queryKey: ["jobs"] });
-      void queryClient.invalidateQueries({ queryKey: ["editorSource"] });
+      if (res.jobId != null) {
+        setEditorSel({ kind: "job", id: res.jobId });
+      }
       // Panel closing / layer reset on the way out is
       // onExitProcessPane's job (switchTab dispatches it).
       switchTab("editor");
@@ -2651,40 +2656,40 @@ export function App() {
   });
 
   // 「Editorへ転送」 (history detail): make the job's generated image
-  // the Editor's current image (server-side slot) and switch to
-  // the Editor pane. As a user image-list selection, a successful
-  // transfer changes the image area's image only — the mode
-  // toggle and the img2img source slot are untouched.
+  // the Editor's current image and switch to the Editor pane.
+  // As a user image-list selection, it changes the image area's
+  // image only — the mode toggle and the img2img source
+  // selection are untouched.
   function transferToEditor(job: Job) {
     setUploadError(null);
-    setSourceFromJob.mutate({ jobId: job.id });
+    setEditorFromJobId(job.id);
     switchTab("editor");
   }
 
-  // History-panel preview tap (Editor pane): the same editor_source
-  // setting as 「Editorへ転送」 — the tapped image becomes the
+  // History-panel preview tap (Editor pane): the same Editor
+  // selection as 「Editorへ転送」 — the tapped image becomes the
   // Editor's current image — but WITHOUT moving panes: the user
   // stays in the Editor, and tapping the image body itself
   // remains the route into the Preview pane. Neither the mode
-  // toggle nor the img2img source slot changes.
+  // toggle nor the img2img source selection changes.
   function setSourceFromPreview(job: Job) {
     setUploadError(null);
-    setSourceFromJob.mutate({ jobId: job.id });
+    setEditorFromJobId(job.id);
   }
 
   // Upload-library selection (History 「アップロード」 tab detail
-  // and the Editor side preview column): the same editor_source
-  // setting as the history transfer — the tapped upload becomes
-  // the Editor's current image. The mode toggle and the img2img
-  // source slot are untouched.
+  // and the Editor side preview column): the same Editor
+  // selection as the history transfer — the tapped upload
+  // becomes the Editor's current image. The mode toggle and the
+  // img2img source selection are untouched.
   function setSourceFromUploadPreview(upload: UploadImage) {
     setUploadError(null);
-    setSourceFromUpload.mutate({ uploadId: upload.id });
+    setEditorFromUploadId(upload.id);
   }
 
   function transferUploadToEditor(upload: UploadImage) {
     setUploadError(null);
-    setSourceFromUpload.mutate({ uploadId: upload.id });
+    setEditorFromUploadId(upload.id);
     switchTab("editor");
   }
 
@@ -3611,21 +3616,21 @@ export function App() {
     };
   }, []);
 
-  // When the newest generation completes, the server points the
-  // Editor source slot at it; refresh the slot so the Editor /
-  // Inpaint image areas show the result. (latestCompletedIdRef is
-  // declared with the baseline effect near the jobs memos; the
-  // baseline keeps completions from before this session from
-  // re-firing this.) The auto-set image does NOT change the
-  // generation mode — only an upload and a user image-list
-  // selection do that; a result simply appearing stays neutral.
+  // When the newest generation completes, it becomes the
+  // Editor's image: the client selects it locally (the server
+  // holds no slot). (latestCompletedIdRef is declared with the
+  // baseline effect near the jobs memos; the baseline keeps
+  // completions from before this session from re-firing this.)
+  // The auto-set image does NOT change the generation mode —
+  // only an upload and a user image-list selection do that; a
+  // result simply appearing stays neutral.
   useEffect(() => {
     const latest = genJobs[0];
     if (!latest || latest.status !== "completed") return;
     if (latestCompletedIdRef.current === latest.id) return;
     latestCompletedIdRef.current = latest.id;
-    void queryClient.invalidateQueries({ queryKey: ["editorSource"] });
-  }, [genJobs, queryClient]);
+    setEditorSel({ kind: "job", id: latest.id });
+  }, [genJobs]);
 
   // --- Inpaint mask (App-level: survives pane switches) ---
   // The mask lives in an offscreen canvas at the source image's
@@ -6896,6 +6901,16 @@ export function App() {
     [genJobs, selectedId],
   );
 
+  // usedParams is not part of the list payload (it duplicates
+  // the job's parameter columns); the history detail fetches it
+  // on demand for the selected job only.
+  const usedParamsQuery = useQuery({
+    queryKey: ["jobUsedParams", selectedId],
+    queryFn: () => api.getJobUsedParams({ jobId: selectedId! }),
+    enabled: selectedId != null,
+  });
+  const selectedUsedParams = usedParamsQuery.data?.usedParams ?? null;
+
   const isDeletable = (j: Job) => j.status === "completed" || j.status === "failed";
   const deletableJobs = useMemo(
     () => history.filter((j) => isDeletable(j) && !isSourceJob(j.id)),
@@ -7320,11 +7335,9 @@ export function App() {
       void queryClient.invalidateQueries({ queryKey: ["jobs"] });
       // If the deleted set included the job the Editor is
       // showing, the slot must re-read as unset.
-      void queryClient.invalidateQueries({ queryKey: ["editorSource"] });
       // Same for the img2img source slot: deleting the locked
       // (source) image releases the selection server-side, and
       // the client must re-read it (2026-11-27).
-      void queryClient.invalidateQueries({ queryKey: ["sourceImage"] });
     },
   });
 
@@ -7441,9 +7454,9 @@ export function App() {
         // upload — it is set through the upload route just the
         // same.
         if (vars.next.kind === "job") {
-          setSourceFromJob.mutate({ jobId: vars.next.jobId });
+          setEditorFromJobId(vars.next.jobId);
         } else {
-          setSourceFromUpload.mutate({ uploadId: vars.next.uploadId });
+          setEditorFromUploadId(vars.next.uploadId);
         }
       }
       // No image remains: the Editor simply shows nothing; the
@@ -7459,8 +7472,6 @@ export function App() {
     onSettled: () => {
       setShowEditorDeleteConfirm(false);
       void queryClient.invalidateQueries({ queryKey: ["jobs"] });
-      void queryClient.invalidateQueries({ queryKey: ["editorSource"] });
-      void queryClient.invalidateQueries({ queryKey: ["sourceImage"] });
     },
   });
 
@@ -7506,9 +7517,9 @@ export function App() {
         // delete: the next image in the merged list may be a
         // job — it is set through the job route just the same.
         if (vars.next.kind === "job") {
-          setSourceFromJob.mutate({ jobId: vars.next.jobId });
+          setEditorFromJobId(vars.next.jobId);
         } else {
-          setSourceFromUpload.mutate({ uploadId: vars.next.uploadId });
+          setEditorFromUploadId(vars.next.uploadId);
         }
       }
       // No image remains: the Editor simply shows nothing; the
@@ -7525,8 +7536,6 @@ export function App() {
       setShowEditorDeleteConfirm(false);
       void queryClient.invalidateQueries({ queryKey: ["jobs"] });
       void queryClient.invalidateQueries({ queryKey: ["uploadImages"] });
-      void queryClient.invalidateQueries({ queryKey: ["editorSource"] });
-      void queryClient.invalidateQueries({ queryKey: ["sourceImage"] });
     },
   });
 
@@ -7715,8 +7724,6 @@ export function App() {
     onSettled: () => {
       setShowUploadDeleteConfirm(false);
       void queryClient.invalidateQueries({ queryKey: ["uploadImages"] });
-      void queryClient.invalidateQueries({ queryKey: ["editorSource"] });
-      void queryClient.invalidateQueries({ queryKey: ["sourceImage"] });
     },
   });
 
@@ -7775,8 +7782,6 @@ export function App() {
     onSettled: () => {
       setShowUploadBulkDeleteConfirm(false);
       void queryClient.invalidateQueries({ queryKey: ["uploadImages"] });
-      void queryClient.invalidateQueries({ queryKey: ["editorSource"] });
-      void queryClient.invalidateQueries({ queryKey: ["sourceImage"] });
     },
   });
 
@@ -8462,10 +8467,10 @@ export function App() {
     <button
       type="button"
       aria-label="元画像に採用"
-      disabled={adoptSource.isPending}
+      disabled={!editorSel}
       onClick={(e) => {
         e.stopPropagation();
-        adoptSource.mutate();
+        adoptSource();
       }}
       className="flex items-center justify-center border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] rounded-[var(--radius)] disabled:opacity-50"
       style={{ width: "2.25rem", height: "2.25rem", minHeight: "2.25rem" }}
@@ -8495,10 +8500,10 @@ export function App() {
     <button
       type="button"
       aria-label="元画像に設定してInpaintへ移動"
-      disabled={adoptForInpaint.isPending}
+      disabled={!editorSel}
       onClick={(e) => {
         e.stopPropagation();
-        adoptForInpaint.mutate();
+        adoptForInpaint();
       }}
       className="flex items-center justify-center border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] rounded-[var(--radius)] disabled:opacity-50"
       style={{ width: "2.25rem", height: "2.25rem", minHeight: "2.25rem" }}
@@ -8661,9 +8666,9 @@ export function App() {
   function goToPreviewItem(item: MergedPreviewItem) {
     setUploadError(null);
     if (item.kind === "job") {
-      setSourceFromJob.mutate({ jobId: item.job.id });
+      setEditorFromJobId(item.job.id);
     } else {
-      setSourceFromUpload.mutate({ uploadId: item.upload.id });
+      setEditorFromUploadId(item.upload.id);
     }
   }
   const previewStripRef = useRef<HTMLDivElement | null>(null);
@@ -8732,7 +8737,7 @@ export function App() {
             aria-label="元画像を外す"
             onClick={(e) => {
               e.stopPropagation();
-              clearSourceImage.mutate();
+              clearSourceImage();
             }}
             className="absolute right-1 top-1 z-10 flex items-center justify-center rounded-full border border-[var(--border)] bg-[var(--surface)] text-[var(--text)]"
             style={{ width: "2rem", height: "2rem", minHeight: "2rem" }}
@@ -9678,7 +9683,8 @@ export function App() {
                         >
                           {isSourceUpload(u.id) && <SourceLockBadge />}
                         <img
-                            src={(u.displayUrl ?? u.imageUrl) ?? undefined}
+                            src={(u.thumbUrl ?? u.displayUrl ?? u.imageUrl) ?? undefined}
+                            loading="lazy"
                             alt=""
                             className="block h-full w-full object-cover"
                           />
@@ -9724,7 +9730,8 @@ export function App() {
                       >
                         {isSourceJob(j.id) && <SourceLockBadge />}
                         <img
-                          src={j.displayUrl ?? undefined}
+                          src={(j.thumbUrl ?? j.displayUrl) ?? undefined}
+                          loading="lazy"
                           alt=""
                           className="block h-full w-full object-cover"
                         />
@@ -9737,7 +9744,8 @@ export function App() {
                       >
                         {isSourceJob(j.id) && <SourceLockBadge />}
                         <img
-                          src={j.displayUrl ?? undefined}
+                          src={(j.thumbUrl ?? j.displayUrl) ?? undefined}
+                          loading="lazy"
                           alt=""
                           className="block h-full w-full object-cover"
                         />
@@ -11210,7 +11218,8 @@ export function App() {
                       >
                         {isSourceUpload(u.id) && <SourceLockBadge />}
                         <img
-                          src={(u.displayUrl ?? u.imageUrl) ?? undefined}
+                          src={(u.thumbUrl ?? u.displayUrl ?? u.imageUrl) ?? undefined}
+                            loading="lazy"
                           alt=""
                           className="block h-full w-full object-cover"
                         />
@@ -11252,7 +11261,8 @@ export function App() {
                       {isSourceJob(j.id) && <SourceLockBadge />}
                         {isSourceJob(j.id) && <SourceLockBadge />}
                         <img
-                        src={j.displayUrl ?? undefined}
+                        src={(j.thumbUrl ?? j.displayUrl) ?? undefined}
+                          loading="lazy"
                         alt=""
                         className="block h-full w-full object-cover"
                       />
@@ -11265,7 +11275,8 @@ export function App() {
                       style={thumbStyle}
                     >
                       <img
-                        src={j.displayUrl ?? undefined}
+                        src={(j.thumbUrl ?? j.displayUrl) ?? undefined}
+                          loading="lazy"
                         alt=""
                         className="block h-full w-full object-cover"
                       />
@@ -11768,15 +11779,15 @@ export function App() {
                     )}
                     <div className="flex gap-2"><dt className="text-[var(--dim)] shrink-0">時刻</dt><dd>{fmtTime(selected.createdAt)}</dd></div>
                   </dl>
-                  {selected.usedParams && (
+                  {selectedUsedParams && (
                     <details className="mt-2">
                       <summary className="cursor-pointer text-sm font-medium py-1">使用パラメータ（最終ペイロード）</summary>
                       <pre className={`mt-2 overflow-x-auto bg-[var(--surface-alt)] p-3 text-xs ${MONO}`}>
                         {(() => {
                           try {
-                            return JSON.stringify(JSON.parse(selected.usedParams), null, 2);
+                            return JSON.stringify(JSON.parse(selectedUsedParams), null, 2);
                           } catch {
-                            return selected.usedParams;
+                            return selectedUsedParams;
                           }
                         })()}
                       </pre>
@@ -11888,7 +11899,7 @@ export function App() {
                       >
                         {j.displayUrl ? (
                           <span className="relative shrink-0">
-                            <img src={j.displayUrl} alt="" className="block h-16 w-16 object-cover" />
+                            <img src={j.thumbUrl ?? j.displayUrl} loading="lazy" alt="" className="block h-16 w-16 object-cover" />
                             {locked && <SourceLockBadge />}
                           </span>
                         ) : (
@@ -12016,7 +12027,7 @@ export function App() {
                         aria-label={`保存画像 ${s.name}`}
                       >
                         {thumb ? (
-                          <img src={thumb} alt="" className="h-16 w-16 shrink-0 object-cover" />
+                          <img src={thumb} loading="lazy" alt="" className="h-16 w-16 shrink-0 object-cover" />
                         ) : (
                           <span className="flex h-16 w-16 shrink-0 items-center justify-center bg-[var(--surface-alt)] text-xs text-[var(--dim)]">
                             画像なし
@@ -12164,7 +12175,7 @@ export function App() {
                 {uploadImages.map((u) => {
                   const locked = isSourceUpload(u.id);
                   const isChecked = checkedUploadIds.includes(u.id);
-                  const thumb = u.displayUrl ?? u.imageUrl;
+                  const thumb = u.thumbUrl ?? u.displayUrl ?? u.imageUrl;
                   return (
                   <li key={u.id} className="border-b border-[var(--border)]">
                     <div className="flex w-full items-center gap-2 px-3 py-2">
@@ -12190,7 +12201,7 @@ export function App() {
                       >
                         {thumb ? (
                           <span className="relative shrink-0">
-                            <img src={thumb} alt="" className="block h-16 w-16 object-cover" />
+                            <img src={thumb} loading="lazy" alt="" className="block h-16 w-16 object-cover" />
                             {locked && <SourceLockBadge />}
                           </span>
                         ) : (

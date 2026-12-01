@@ -37,9 +37,15 @@ export interface JobView {
   // init image (the path itself never leaves the server).
   canSendToEditor: boolean;
   resultSeed: number | null;
+  // Byte size of the original image file (null until completed).
+  byteSize: number | null;
+  // The img2img resize mode the job ran with (record copy).
+  resizeMode: number | null;
   imageUrl: string | null;
   displayUrl: string | null;
-  usedParams: string | null;
+  // 128px thumbnail URL; null for images that predate thumbnails
+  // (clients fall back to displayUrl).
+  thumbUrl: string | null;
   loraHashes: string | null;
   error: string | null;
   createdAt: string;
@@ -137,20 +143,19 @@ export interface EditorSourceView {
   fileName: string | null;
 }
 
-export interface EditorSourceResponse {
-  ok: boolean;
-  error: string | null;
-  source: EditorSourceView;
-}
-
 export interface UploadImageView {
   id: number;
   fileName: string | null;
   storedName: string;
   mimeType: string;
   byteSize: number;
+  // Natural pixel dimensions (null when unreadable).
+  width: number | null;
+  height: number | null;
   imageUrl: string | null;
   displayUrl: string | null;
+  // 128px thumbnail URL; null for images that predate thumbnails.
+  thumbUrl: string | null;
   // The positive prompt extracted from a PNG's embedded WebUI
   // infotext at upload time; null for JPEGs and metadata-less
   // PNGs.
@@ -222,13 +227,21 @@ export interface Actions {
     request: { prompt: string };
     response: OkResponse;
   };
+  // The full job list (no limit): the client builds its local
+  // imageInfo from this plus listUploadImages and manages the
+  // Editor / Preview / Inpaint selections itself (2026-12-01
+  // client-managed selection rework — the server holds no
+  // "current image" slots anymore).
   listJobs: {
-    request: { limit?: number };
+    request: Record<string, never>;
     response: { jobs: JobView[] };
   };
-  getEditorSource: {
-    request: Record<string, never>;
-    response: { source: EditorSourceView };
+  // usedParams is fetched on demand for one job (the history
+  // detail): it duplicates the job's parameter columns and stays
+  // out of the list payload.
+  getJobUsedParams: {
+    request: { jobId: number };
+    response: { usedParams: string | null };
   };
   uploadEditorImage: {
     request: {
@@ -241,15 +254,13 @@ export interface Actions {
       // simply not stored (the original still thumbnails).
       displayDataBase64?: string;
     };
-    response: EditorSourceResponse;
+    // The created upload record; adopting it as the img2img
+    // source is the client's own local selection.
+    response: { ok: boolean; error: string | null; upload: UploadImageView | null };
   };
   listUploadImages: {
-    request: { limit?: number };
+    request: Record<string, never>;
     response: { uploads: UploadImageView[] };
-  };
-  setEditorSourceFromUpload: {
-    request: { uploadId: number };
-    response: EditorSourceResponse;
   };
   deleteUploadImage: {
     request: { uploadId: number };
@@ -264,31 +275,6 @@ export interface Actions {
       index: number;
     };
     response: SaveImageResponse;
-  };
-  setEditorSourceFromJob: {
-    request: { jobId: number };
-    response: EditorSourceResponse;
-  };
-  clearEditorSource: {
-    request: Record<string, never>;
-    response: EditorSourceResponse;
-  };
-  // The img2img source slot, independent of the Editor slot:
-  // the image shown in the prompt row's source image area and
-  // used as the img2img / inpaint init image. Uploads land
-  // here; the Editor image is copied here only by the explicit
-  // adopt action (the image area's 元画像に採用 button).
-  getSourceImage: {
-    request: Record<string, never>;
-    response: EditorSourceResponse;
-  };
-  adoptEditorSource: {
-    request: Record<string, never>;
-    response: EditorSourceResponse;
-  };
-  clearSourceImage: {
-    request: Record<string, never>;
-    response: EditorSourceResponse;
   };
   createJob: {
     request: CreateJobRequest;
