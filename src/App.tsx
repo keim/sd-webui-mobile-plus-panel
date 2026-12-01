@@ -761,6 +761,15 @@ const PIXEL_SIZES: number[] = [1024, 1280, 1440];
 // The Inpaint mask brush uses the same list; its blur gets a
 // smaller stepped list of its own (the value is a mask-blur px).
 const DRAW_BRUSH_SIZES: number[] = [1, 2, 4, 7, 10, 15, 20, 40, 70, 100, 250];
+// Draw tool types: the type IS the alpha choice (the type
+// popup replaced the alpha slider). Each mode has its own
+// list; the selected type is remembered per mode through the
+// mode settings' alpha slot.
+const DRAW_PEN_TYPE_ALPHAS: number[] = [100, 75, 50, 25];
+const DRAW_ERASER_TYPE_ALPHAS: number[] = [100, 25];
+function drawTypeName(tool: "pen" | "eraser", alpha: number): string {
+  return tool === "pen" ? `${alpha}%サインペン` : `${alpha}%消しゴム`;
+}
 const MASK_BLUR_SIZES: number[] = [0, 1, 2, 3, 4, 5, 6, 8, 10, 12, 14, 16];
 
 // Index of the stepped-slider stop nearest to a saved value
@@ -2663,6 +2672,7 @@ export function App() {
   const [drawOpen, setDrawOpen] = useState(false);
   const [drawColor, setDrawColor] = useState("#000000");
   const [colorPickerOpen, setColorPickerOpen] = useState(false);
+  const [drawTypeOpen, setDrawTypeOpen] = useState(false);
   // Choosing a color closes the picker popup: a press that
   // starts inside the picker sets the flag, and the next
   // document-level mouseup / touchend ends the choice — even
@@ -6044,6 +6054,7 @@ export function App() {
     setLayerOpen(false);
     setCropOpen(false);
     setColorPickerOpen(false);
+    setDrawTypeOpen(false);
     switchDrawTool("pen");
     resetDrawLayer();
     setEditError(null);
@@ -6059,6 +6070,7 @@ export function App() {
     setLayerOpen(false);
     setCropOpen(false);
     setColorPickerOpen(false);
+    setDrawTypeOpen(false);
     resetDrawLayer();
   }
 
@@ -9892,6 +9904,43 @@ export function App() {
                       />
                     </div>
                   )}
+                  {drawOpen && drawTypeOpen && (
+                    <div
+                      className="absolute inset-x-2 z-20 border border-[var(--border)] bg-[var(--surface)] py-1"
+                      role="group"
+                      aria-label="種類の選択"
+                      style={{ bottom: "8rem" }}
+                    >
+                      {(drawTool === "pen"
+                        ? DRAW_PEN_TYPE_ALPHAS
+                        : DRAW_ERASER_TYPE_ALPHAS
+                      ).map((a) => (
+                        <button
+                          key={a}
+                          type="button"
+                          aria-label={drawTypeName(drawTool, a)}
+                          aria-pressed={drawAlpha === a}
+                          onClick={() => {
+                            setDrawAlpha(a);
+                            setDrawTypeOpen(false);
+                          }}
+                          className="flex w-full items-center px-4 py-0 text-left"
+                          style={{
+                            minHeight: "2.5rem",
+                            fontWeight: drawAlpha === a ? 700 : 400,
+                            backgroundColor:
+                              drawAlpha === a
+                                ? "var(--surface-alt)"
+                                : undefined,
+                          }}
+                        >
+                          <span className="text-sm">
+                            {drawTypeName(drawTool, a)}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
                   {drawOpen && (
                     <div
                       className="absolute inset-x-0 z-10 grid border-t border-[var(--border)] bg-[var(--surface)]"
@@ -9906,7 +9955,10 @@ export function App() {
                         type="button"
                         aria-label="描画色"
                         aria-pressed={colorPickerOpen}
-                        onClick={() => setColorPickerOpen((v) => !v)}
+                        onClick={() => {
+                          setDrawTypeOpen(false);
+                          setColorPickerOpen((v) => !v);
+                        }}
                         className="flex flex-col items-center justify-center gap-0.5 px-1 py-0"
                         style={{ minHeight: "3.25rem" }}
                       >
@@ -9918,25 +9970,22 @@ export function App() {
                           style={{ backgroundColor: drawColor }}
                         />
                       </button>
-                      <label
-                        className="flex flex-col items-center justify-center gap-0.5 px-2 py-0"
+                      <button
+                        type="button"
+                        aria-label="種類"
+                        aria-pressed={drawTypeOpen}
+                        onClick={() => {
+                          setColorPickerOpen(false);
+                          setDrawTypeOpen((v) => !v);
+                        }}
+                        className="flex flex-col items-center justify-center gap-0.5 px-1 py-0"
                         style={{ minHeight: "3.25rem" }}
                       >
-                        <span className="text-xs font-semibold leading-none">
-                          アルファ {drawAlpha}%
+                        <span className="text-xs font-semibold leading-none">種類</span>
+                        <span className="text-xs font-semibold leading-tight">
+                          {drawTypeName(drawTool, drawAlpha)}
                         </span>
-                        <input
-                          type="range"
-                          min={0}
-                          max={100}
-                          step={25}
-                          aria-label="アルファ"
-                          value={drawAlpha}
-                          onChange={(e) => setDrawAlpha(Number(e.target.value))}
-                          className="w-full min-w-0"
-                          style={{ height: "1.25rem", minHeight: "1.25rem", padding: 0, margin: 0 }}
-                        />
-                      </label>
+                      </button>
                       <label
                         className="flex flex-col items-center justify-center gap-0.5 px-2 py-0"
                         style={{ minHeight: "3.25rem" }}
