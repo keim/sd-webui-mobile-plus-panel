@@ -796,10 +796,11 @@ const DRAW_PEN_TYPES: DrawPenType[] = [
   { id: "marker", name: "マーカー", blurRate: 1, blurOffset: 0, alpha: 0.25, multiplePerlin: false, distanceRate: 0.25 },
   { id: "pencil", name: "鉛筆", blurRate: 1, blurOffset: 0, alpha: 0.5, multiplePerlin: true, distanceRate: 0.25 },
 ];
-type DrawEraserType = { id: string; name: string; alpha: number };
-const DRAW_ERASER_TYPES: DrawEraserType[] = [
-  { id: "e100", name: "100%消しゴム", alpha: 100 },
-  { id: "e25", name: "25%消しゴム", alpha: 25 },
+// Erasers share the pen spec model; their dabs are applied
+// with destination-out instead of source-over.
+const DRAW_ERASER_TYPES: DrawPenType[] = [
+  { id: "eraser", name: "消しゴム", blurRate: 0, blurOffset: 0, alpha: 1, multiplePerlin: false, distanceRate: 0.25 },
+  { id: "eraserWeak", name: "消しゴム弱", blurRate: 1, blurOffset: 0, alpha: 0.14, multiplePerlin: false, distanceRate: 0.25 },
 ];
 
 // --- Stamp pen ------------------------------------------------
@@ -2943,19 +2944,13 @@ export function App() {
   // per mode — switching swaps the live brush for the
   // incoming mode's last-used one.
   const [drawPenTypeId, setDrawPenTypeId] = useState("sign");
-  const [drawEraserTypeId, setDrawEraserTypeId] = useState("e100");
+  const [drawEraserTypeId, setDrawEraserTypeId] = useState("eraser");
   const drawPenType =
     DRAW_PEN_TYPES.find((t) => t.id === drawPenTypeId) ??
     (DRAW_PEN_TYPES[0] as DrawPenType);
   const drawEraserType =
     DRAW_ERASER_TYPES.find((t) => t.id === drawEraserTypeId) ??
-    (DRAW_ERASER_TYPES[0] as DrawEraserType);
-  // Percent-scale alpha for the eraser's immediate stroke
-  // path (pen strokes read their 0..1 alpha from the spec).
-  const drawAlpha =
-    drawTool === "pen"
-      ? Math.round(drawPenType.alpha * 100)
-      : drawEraserType.alpha;
+    (DRAW_ERASER_TYPES[0] as DrawPenType);
   const drawModeSettingsRef = useRef<{
     pen: { brush: number };
     eraser: { brush: number };
@@ -3000,6 +2995,11 @@ export function App() {
   const drawCurrentRef = useRef<HTMLCanvasElement | null>(null);
   const drawUpperRef = useRef<HTMLCanvasElement | null>(null);
   const drawSnapshotRef = useRef<HTMLCanvasElement | null>(null);
+  // How many of the in-progress eraser stroke's dabs have
+  // already been applied to the layer (dabs are applied
+  // incrementally as the stroke grows; the placement walk is
+  // prefix-stable, so recomputation never moves earlier dabs).
+  const drawEraserAppliedRef = useRef(0);
   // The current layer's painted bounding box, tracked
   // geometrically from committed pen strokes (points ± brush
   // radius; the eraser never expands it, and it never shrinks —
@@ -4661,43 +4661,42 @@ export function App() {
     };
   }
 
-  function drawDrawStroke(
-    from: { x: number; y: number },
-    to: { x: number; y: number },
+  // Draws a list of dabs with the stroke's stamp. The stamp
+  // is drawn (solid + blur) * 2 px across — wider than the
+  // nominal brush size, which measures the 50%-alpha core.
+  // Erasing draws the raw mask with destination-out (only the
+  // alpha shape matters); painting draws the tinted stamp
+  // with source-over.
+  function dabPlacements(
+    ctx: CanvasRenderingContext2D,
+    placements: { x: number; y: number; angle: number }[],
+    style: { spec: DrawPenType; color: string; brush: number },
+    composite: "source-over" | "destination-out",
   ) {
-    const canvas = drawCurrentRef.current;
-    if (!canvas) return;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return;
-    ctx.lineWidth = Number(drawBrush) || 24;
-    ctx.lineCap = "round";
-    ctx.lineJoin = "round";
-    ctx.globalAlpha = Math.max(0, Math.min(100, drawAlpha)) / 100;
-    if (drawTool === "eraser") {
-      ctx.globalCompositeOperation = "destination-out";
-      ctx.strokeStyle = "rgba(0, 0, 0, 1)";
-    } else {
-      ctx.globalCompositeOperation = "source-over";
-      ctx.strokeStyle = drawColor;
+    const spec = style.spec;
+    const geo = stampGeometry(spec, style.brush);
+    if (geo.total <= 0 || placements.length === 0) return;
+    const image =
+      composite === "destination-out"
+        ? getStampMask(spec, style.brush)
+        : getTintedStamp(spec, style.brush, style.color);
+    const d = geo.total * 2;
+    ctx.save();
+    ctx.globalAlpha = Math.max(0, Math.min(1, spec.alpha));
+    ctx.globalCompositeOperation = composite;
+    for (const p of placements) {
+      ctx.save();
+      ctx.translate(p.x, p.y);
+      if (p.angle) ctx.rotate(p.angle);
+      ctx.drawImage(image, -d / 2, -d / 2, d, d);
+      ctx.restore();
     }
-    ctx.beginPath();
-    ctx.moveTo(from.x, from.y);
-    ctx.lineTo(to.x, to.y);
-    ctx.stroke();
-    ctx.globalCompositeOperation = "source-over";
-    ctx.globalAlpha = 1;
-    // A pen stroke always leaves paint behind; the eraser case is
-    // settled exactly on pointer-up (see onDrawPointerUp). The
-    // current-layer canvas is in the DOM, so no mirror sync is
-    // needed — the stroke is already visible.
-    if (drawTool !== "eraser") setDrawPainted(true);
+    ctx.restore();
   }
 
-  // Dabs the stroke's stamp bitmap along its path. Shared by
-  // the preview render and the commit, so both place the
-  // identical dabs (same seeded placements). The stamp is
-  // drawn (solid + blur) * 2 px across — wider than the
-  // nominal brush size, which measures the 50%-alpha core.
+  // Dabs the stroke's stamp bitmap along its whole path.
+  // Shared by the pen preview render and the commit, so both
+  // place the identical dabs (same seeded placements).
   function drawStampPlacements(
     ctx: CanvasRenderingContext2D,
     points: { x: number; y: number }[],
@@ -4708,28 +4707,47 @@ export function App() {
       seed: number;
     },
   ) {
-    const spec = style.spec;
-    const geo = stampGeometry(spec, style.brush);
-    if (geo.total <= 0) return;
     const placements = computeStampPlacements(
       points,
-      Math.max(1, style.brush * spec.distanceRate),
+      Math.max(1, style.brush * style.spec.distanceRate),
       style.seed,
-      spec.multiplePerlin,
+      style.spec.multiplePerlin,
     );
-    const tinted = getTintedStamp(spec, style.brush, style.color);
-    const d = geo.total * 2;
-    ctx.save();
-    ctx.globalAlpha = Math.max(0, Math.min(1, spec.alpha));
-    ctx.globalCompositeOperation = "source-over";
-    for (const p of placements) {
-      ctx.save();
-      ctx.translate(p.x, p.y);
-      if (p.angle) ctx.rotate(p.angle);
-      ctx.drawImage(tinted, -d / 2, -d / 2, d, d);
-      ctx.restore();
-    }
-    ctx.restore();
+    dabPlacements(ctx, placements, style, "source-over");
+  }
+
+  // Applies the eraser stroke's not-yet-applied dabs to the
+  // layer. A preview canvas cannot show destination-out
+  // against the layer below, so the eraser works directly on
+  // the layer (the stroke-start snapshot covers pinch
+  // rollback, exactly as the old segment eraser did).
+  function applyEraserDabs() {
+    const canvas = drawCurrentRef.current;
+    const style = drawStrokeStyleRef.current;
+    if (!canvas || !style) return;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    const placements = computeStampPlacements(
+      drawPointsRef.current,
+      Math.max(1, style.brush * style.spec.distanceRate),
+      style.seed,
+      false,
+    );
+    const from = drawEraserAppliedRef.current;
+    if (placements.length <= from) return;
+    dabPlacements(ctx, placements.slice(from), style, "destination-out");
+    drawEraserAppliedRef.current = placements.length;
+  }
+
+  // Settles an eraser stroke (pointer-up, or a pointer-cancel
+  // which has always settled like an up): flush any remaining
+  // dabs, drop the stroke state, and settle the layer.
+  function settleEraserStroke() {
+    applyEraserDabs();
+    drawPointsRef.current = [];
+    drawStrokeStyleRef.current = null;
+    drawEraserAppliedRef.current = 0;
+    noteActiveDrawLayerPainted();
   }
 
   function renderDrawPreview() {
@@ -6063,8 +6081,9 @@ export function App() {
     drawDrawingRef.current = true;
     drawLastPointRef.current = point;
     if (drawTool === "eraser") {
-      // The eraser paints immediately (unchanged): snapshot the
-      // layer so a pinch can roll this stroke back.
+      // The eraser applies its dabs immediately: snapshot the
+      // layer so a pinch can roll this stroke back. The tool
+      // settings are fixed at stroke start.
       const src = drawCurrentRef.current;
       if (src) {
         if (!drawSnapshotRef.current) {
@@ -6075,7 +6094,16 @@ export function App() {
         snap.height = src.height;
         snap.getContext("2d")?.drawImage(src, 0, 0);
       }
-      drawDrawStroke(point, point);
+      drawPointsRef.current = [{ x: point.x, y: point.y }];
+      drawStrokeStyleRef.current = {
+        color: drawColor,
+        spec: drawEraserType,
+        brush: drawBrush,
+        scale: point.scale,
+        seed: (Math.random() * 0xffffffff) >>> 0,
+      };
+      drawEraserAppliedRef.current = 0;
+      applyEraserDabs();
     } else {
       // Pen: accumulate the path on the preview canvas; the
       // layer itself is touched only on pointer-up. The tool
@@ -6128,17 +6156,10 @@ export function App() {
     ) {
       clearDrawLongPress();
     }
-    if (drawTool === "eraser") {
-      const point = drawPointFromEvent(e);
-      if (!point) return;
-      const last = drawLastPointRef.current ?? point;
-      drawDrawStroke(last, point);
-      drawLastPointRef.current = point;
-      return;
-    }
-    // Pen: append this event's coalesced points (an empty list —
-    // synthetic events — falls back to the event itself) and
-    // re-render the whole path on the preview canvas.
+    // Append this event's coalesced points (an empty list —
+    // synthetic events — falls back to the event itself). The
+    // pen re-renders the whole path on the preview canvas; the
+    // eraser applies the newly placed dabs to the layer.
     const native = e.nativeEvent;
     const coalesced =
       typeof native.getCoalescedEvents === "function"
@@ -6156,7 +6177,13 @@ export function App() {
       drawLastPointRef.current = p;
       appended = true;
     }
-    if (appended) renderDrawPreview();
+    if (appended) {
+      if (drawTool === "eraser") {
+        applyEraserDabs();
+      } else {
+        renderDrawPreview();
+      }
+    }
   }
 
   function onDrawPointerUp(e: ReactPointerEvent<HTMLElement>) {
@@ -6170,7 +6197,7 @@ export function App() {
     }
     if (!wasDrawing) return;
     if (drawTool === "eraser") {
-      noteActiveDrawLayerPainted();
+      settleEraserStroke();
     } else {
       commitDrawStroke();
     }
@@ -6188,7 +6215,7 @@ export function App() {
     if (!wasDrawing) return;
     if (drawTool === "eraser") {
       // Unchanged: a cancel settles an eraser stroke like an up.
-      noteActiveDrawLayerPainted();
+      settleEraserStroke();
     } else {
       // A cancelled pen stroke is discarded, never committed.
       discardDrawPreview();
@@ -6218,6 +6245,9 @@ export function App() {
         ctx.drawImage(snap, 0, 0);
       }
     }
+    drawPointsRef.current = [];
+    drawStrokeStyleRef.current = null;
+    drawEraserAppliedRef.current = 0;
     noteActiveDrawLayerPainted();
   }
 
