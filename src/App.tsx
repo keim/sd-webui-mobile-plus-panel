@@ -127,7 +127,7 @@ const DRAW_BLEND_MODES = [
 ] as const;
 // Cap on drawing layers: every layer is a natural-size bitmap
 // once painted, and mobile browsers bound total canvas memory.
-const DRAW_LAYER_MAX = 5;
+const DRAW_LAYER_MAX = 10;
 // Move-mode bbox drag (切り抜きツールの移動モード): the
 // active layer is moved / scaled by its bounding box. "move"
 // arms only past the tap threshold; the corner kinds scale
@@ -2812,6 +2812,8 @@ export function App() {
   // from the Preview pane.
   const [toneOpen, setToneOpen] = useState(false);
   const [adjustOpen, setAdjustOpen] = useState(false);
+  // The blend-mode list popup inside the adjust popup.
+  const [blendPopupOpen, setBlendPopupOpen] = useState(false);
   const [layerOpen, setLayerOpen] = useState(false);
   const [cropOpen, setCropOpen] = useState(false);
   // Free-range selection （切り取り）: whether the polygon has
@@ -2917,6 +2919,7 @@ export function App() {
     setLayerOpen(next === "layer");
     setCropOpen(next === "crop");
     setColorPickerOpen(false);
+    setBlendPopupOpen(false);
   }
   const [tone, setTone] = useState({ brightness: 0, saturation: 0, contrast: 0, temperature: 0 });
   const [editError, setEditError] = useState<string | null>(null);
@@ -4401,6 +4404,132 @@ export function App() {
     order[j] = tmp;
     syncDrawLayerUI();
     rebuildDrawComposites();
+  }
+
+  // Move a layer to an absolute stack position (index into
+  // the bottom→top order). The drag-reorder gestures' core.
+  function reorderDrawLayerTo(id: number, toIdx: number) {
+    const order = drawLayerOrderRef.current;
+    const from = order.indexOf(id);
+    if (from < 0) return;
+    const clamped = Math.max(0, Math.min(order.length - 1, toIdx));
+    if (from === clamped) return;
+    order.splice(from, 1);
+    order.splice(clamped, 0, id);
+    syncDrawLayerUI();
+    rebuildDrawComposites();
+  }
+
+  // --- Layer drag reorder (panel rows & thumbnail rail) ---
+  // Both surfaces list the stack top-first. A press arms a
+  // candidate: on the RAIL, moving past 10px starts the drag,
+  // while holding still for 500ms opens the layer panel
+  // instead (long-press). On the PANEL, holding still for
+  // 450ms arms the drag (a press that moves first scrolls the
+  // list and cancels via pointercancel). While armed,
+  // crossing a sibling's midpoint live-reorders the stack.
+  // A finished drag — and the rail long-press — swallows the
+  // click that follows so it does not also select the layer.
+  const [layerDragId, setLayerDragId] = useState<number | null>(null);
+  const layerDragRef = useRef<{
+    id: number;
+    pointerId: number;
+    surface: "panel" | "rail";
+    startY: number;
+    armed: boolean;
+    el: HTMLElement;
+    timer: number | undefined;
+  } | null>(null);
+  const layerDragSwallowRef = useRef(false);
+
+  function layerDragOrderIndex(
+    surface: "panel" | "rail",
+    clientY: number,
+  ): number {
+    const attr = surface === "panel" ? "data-layer-row" : "data-layer-rail-thumb";
+    const els = document.querySelectorAll(`[${attr}]`);
+    let disp = 0;
+    els.forEach((el) => {
+      if (Number(el.getAttribute(attr)) === layerDragRef.current?.id) return;
+      const r = el.getBoundingClientRect();
+      if (clientY > r.top + r.height / 2) disp++;
+    });
+    // disp is the drop slot in display order (0 = top) among
+    // the other layers; display slot p maps to order index
+    // count-1-p.
+    return drawLayerOrderRef.current.length - 1 - disp;
+  }
+
+  function onLayerDragPointerDown(
+    e: ReactPointerEvent<HTMLElement>,
+    id: number,
+    surface: "panel" | "rail",
+  ) {
+    // Presses on a row's inner buttons keep their own clicks.
+    if (surface === "panel" && (e.target as HTMLElement).closest("button")) return;
+    const cand = {
+      id,
+      pointerId: e.pointerId,
+      surface,
+      startY: e.clientY,
+      armed: false,
+      el: e.currentTarget,
+      timer: undefined as number | undefined,
+    };
+    layerDragRef.current = cand;
+    cand.timer = window.setTimeout(() => {
+      if (layerDragRef.current !== cand) return;
+      if (surface === "rail") {
+        // Long-press on a rail thumbnail opens the layer panel.
+        layerDragRef.current = null;
+        layerDragSwallowRef.current = true;
+        selectProcessTool("layer");
+      } else {
+        cand.armed = true;
+        setLayerDragId(id);
+        try {
+          cand.el.setPointerCapture(cand.pointerId);
+        } catch {
+          // Capture is best-effort; moves still target the row.
+        }
+      }
+    }, surface === "rail" ? 500 : 450);
+  }
+
+  function onLayerDragPointerMove(e: ReactPointerEvent<HTMLElement>) {
+    const cand = layerDragRef.current;
+    if (!cand || cand.pointerId !== e.pointerId) return;
+    if (!cand.armed) {
+      if (
+        cand.surface === "rail" &&
+        Math.abs(e.clientY - cand.startY) > 10
+      ) {
+        window.clearTimeout(cand.timer);
+        cand.armed = true;
+        setLayerDragId(cand.id);
+        try {
+          (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+        } catch {
+          // Best-effort, as above.
+        }
+      } else {
+        return;
+      }
+    }
+    e.preventDefault();
+    reorderDrawLayerTo(
+      cand.id,
+      layerDragOrderIndex(cand.surface, e.clientY),
+    );
+  }
+
+  function onLayerDragPointerEnd(e: ReactPointerEvent<HTMLElement>) {
+    const cand = layerDragRef.current;
+    if (!cand || cand.pointerId !== e.pointerId) return;
+    window.clearTimeout(cand.timer);
+    if (cand.armed) layerDragSwallowRef.current = true;
+    layerDragRef.current = null;
+    setLayerDragId(null);
   }
 
   function deleteDrawLayer(id: number) {
@@ -9240,6 +9369,7 @@ export function App() {
   );
   const activeBlend = activeLayerEntry?.blend ?? "source-over";
   const activeAlpha = activeLayerEntry?.alpha ?? 100;
+  const activeVisible = activeLayerEntry?.visible ?? true;
   const activeBlendStyle = {
     opacity: activeAlpha / 100,
     mixBlendMode: (activeBlend === "source-over"
@@ -10399,14 +10529,37 @@ export function App() {
                               aria-pressed={isActive}
                               data-layer-rail-thumb={layer.id}
                               data-layer-active={isActive || undefined}
-                              onPointerDown={(e) => e.stopPropagation()}
-                              onClick={() => selectDrawLayer(layer.id)}
+                              onPointerDown={(e) => {
+                                e.stopPropagation();
+                                onLayerDragPointerDown(e, layer.id, "rail");
+                              }}
+                              onPointerMove={(e) => {
+                                e.stopPropagation();
+                                onLayerDragPointerMove(e);
+                              }}
+                              onPointerUp={(e) => {
+                                e.stopPropagation();
+                                onLayerDragPointerEnd(e);
+                              }}
+                              onPointerCancel={(e) => {
+                                e.stopPropagation();
+                                onLayerDragPointerEnd(e);
+                              }}
+                              onClick={() => {
+                                if (layerDragSwallowRef.current) {
+                                  layerDragSwallowRef.current = false;
+                                  return;
+                                }
+                                selectDrawLayer(layer.id);
+                              }}
                               className="flex shrink-0 items-center justify-center overflow-hidden"
                               style={{
                                 width: "2.25rem",
                                 height: "2.25rem",
                                 minHeight: "2.25rem",
                                 padding: 0,
+                                touchAction: "none",
+                                opacity: layerDragId === layer.id ? 0.55 : undefined,
                                 borderRadius: "0.375rem",
                                 backgroundColor: "#fff",
                                 backgroundImage:
@@ -10643,6 +10796,39 @@ export function App() {
                       {editError}
                     </p>
                   )}
+                  {adjustOpen && blendPopupOpen && (
+                    <div
+                      className="absolute inset-x-0 z-20 border-t border-[var(--border)] bg-[var(--surface)]"
+                      role="group"
+                      aria-label="演算方法の選択"
+                      style={{ bottom: "7.75rem" }}
+                    >
+                      <div className="grid grid-cols-4">
+                        {DRAW_BLEND_MODES.map((m) => (
+                          <button
+                            key={m.value}
+                            type="button"
+                            aria-label={m.label}
+                            aria-pressed={activeBlend === m.value}
+                            onClick={() => {
+                              setActiveDrawBlend(m.value);
+                              setBlendPopupOpen(false);
+                            }}
+                            className="flex items-center justify-center px-1 py-0 text-xs font-semibold"
+                            style={{
+                              minHeight: "2.5rem",
+                              backgroundColor:
+                                activeBlend === m.value
+                                  ? "var(--surface-alt)"
+                                  : undefined,
+                            }}
+                          >
+                            {m.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
                   {adjustOpen && (
                     <div
                       className="absolute inset-x-0 z-10 grid border-t border-[var(--border)] bg-[var(--surface)]"
@@ -10650,27 +10836,55 @@ export function App() {
                       aria-label="レイヤー調整"
                       style={{
                         bottom: "4.25rem",
-                        gridTemplateColumns: "1fr 2fr",
+                        gridTemplateColumns: "1fr 1fr 3fr",
                       }}
                     >
-                      <label className="flex flex-col items-center justify-center gap-0.5 px-1" style={{ minHeight: "3.25rem" }}>
+                      <div className="flex flex-col items-center justify-center gap-0.5 px-1" style={{ minHeight: "3.25rem" }}>
+                        <span className="text-xs font-semibold leading-none">
+                          可視選択
+                        </span>
+                        <button
+                          type="button"
+                          aria-label="レイヤーの可視切替"
+                          aria-pressed={activeVisible}
+                          onClick={() => toggleDrawLayerVisible(activeDrawLayerId)}
+                          className="flex w-full items-center justify-center gap-1 border border-[var(--border)] bg-[var(--surface)] px-1 text-xs font-semibold"
+                          style={{ height: "1.25rem", minHeight: "1.25rem" }}
+                        >
+                          {activeVisible ? (
+                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                              <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z" />
+                              <circle cx="12" cy="12" r="3" />
+                            </svg>
+                          ) : (
+                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                              <path d="M9.88 9.88a3 3 0 1 0 4.24 4.24" />
+                              <path d="M10.73 5.08A10.4 10.4 0 0 1 12 5c6.5 0 10 7 10 7a17.2 17.2 0 0 1-2.16 3.19" />
+                              <path d="M6.61 6.61A13.5 13.5 0 0 0 2 12s3.5 7 10 7a9.7 9.7 0 0 0 5.39-1.61" />
+                              <path d="m2 2 20 20" />
+                            </svg>
+                          )}
+                          {activeVisible ? "表示" : "非表示"}
+                        </button>
+                      </div>
+                      <div className="flex flex-col items-center justify-center gap-0.5 px-1" style={{ minHeight: "3.25rem" }}>
                         <span className="text-xs font-semibold leading-none">
                           演算方法
                         </span>
-                        <select
+                        <button
+                          type="button"
                           aria-label="レイヤーの演算方法"
-                          value={activeBlend}
-                          onChange={(e) => setActiveDrawBlend(e.target.value)}
-                          className="w-full border border-[var(--border)] bg-[var(--surface)] px-2 text-xs text-[var(--fg)]"
-                          style={{ height: "1.25rem", minHeight: "1.25rem", padding: "0 0.5rem", margin: 0 }}
+                          aria-expanded={blendPopupOpen}
+                          onClick={() => setBlendPopupOpen((v) => !v)}
+                          className="flex w-full items-center justify-center gap-1 border border-[var(--border)] bg-[var(--surface)] px-1 text-xs font-semibold"
+                          style={{ height: "1.25rem", minHeight: "1.25rem" }}
                         >
-                          {DRAW_BLEND_MODES.map((m) => (
-                            <option key={m.value} value={m.value}>
-                              {m.label}
-                            </option>
-                          ))}
-                        </select>
-                      </label>
+                          {DRAW_BLEND_MODES.find((m) => m.value === activeBlend)?.label ?? "通常"}
+                          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                            <path d="m6 9 6 6 6-6" />
+                          </svg>
+                        </button>
+                      </div>
                       <div className="flex flex-col items-center justify-center gap-0.5 px-1" style={{ minHeight: "3.25rem" }}>
                         <span className="text-xs font-semibold leading-none">
                           アルファ {activeAlpha}%
@@ -10753,7 +10967,7 @@ export function App() {
                       aria-label="自動選択のモデル"
                       style={{ bottom: "7.75rem" }}
                     >
-                      <div className="grid grid-cols-2">
+                      <div className="grid grid-cols-1">
                         {AUTO_SELECT_MODELS.map((m) => (
                           <button
                             key={m.id}
@@ -10903,10 +11117,25 @@ export function App() {
                               aria-pressed={isActive}
                               data-layer-row={layer.id}
                               data-layer-active={isActive || undefined}
-                              onClick={() => selectDrawLayer(layer.id)}
+                              onPointerDown={(e) =>
+                                onLayerDragPointerDown(e, layer.id, "panel")
+                              }
+                              onPointerMove={onLayerDragPointerMove}
+                              onPointerUp={onLayerDragPointerEnd}
+                              onPointerCancel={onLayerDragPointerEnd}
+                              onClick={() => {
+                                if (layerDragSwallowRef.current) {
+                                  layerDragSwallowRef.current = false;
+                                  return;
+                                }
+                                selectDrawLayer(layer.id);
+                              }}
                               className="flex w-full cursor-pointer items-center gap-2 px-2 py-1"
                               style={{
                                 minHeight: "3.25rem",
+                                touchAction:
+                                  layerDragId === layer.id ? "none" : "pan-y",
+                                opacity: layerDragId === layer.id ? 0.55 : undefined,
                                 backgroundColor: isActive
                                   ? "var(--surface-alt)"
                                   : undefined,
