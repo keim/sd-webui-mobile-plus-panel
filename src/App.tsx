@@ -765,8 +765,9 @@ const DRAW_BRUSH_SIZES: number[] = [1, 2, 4, 7, 10, 15, 20, 40, 70, 100, 250];
 // Draw tool types. Each mode has its own list, and the
 // selected type is remembered per mode. Every pen is a stamp
 // pen described by a parameter set (the pen spec):
-//   blurRate       blur band width per unit of solid radius
-//   blurOffset     constant added to the blur band width (px)
+//   blurRate       the blur band's share of the stamp radius
+//                  (solid : blur = 1 - blurRate : blurRate;
+//                  0 = hard disc, 1 = no solid core)
 //   alpha          overall alpha, 0..1
 //   multiplePerlin multiply the Perlin noise texture in
 //   distanceRate   dab spacing per unit of brush size
@@ -775,12 +776,14 @@ const DRAW_BRUSH_SIZES: number[] = [1, 2, 4, 7, 10, 15, 20, 40, 70, 100, 250];
 // the diameter at which the blur band's alpha reaches 50%
 // of the solid (see stampGeometry below), and the stamp
 // texture is scaled so its radius maps to
-// solidRadius + blurWidth.
+// solidRadius + blurWidth. (There is deliberately no
+// absolute blur offset: it made some brush sizes
+// unsolvable, and a pure ratio keeps the profile
+// size-independent.)
 type DrawPenType = {
   id: string;
   name: string;
   blurRate: number;
-  blurOffset: number;
   alpha: number;
   multiplePerlin: boolean;
   distanceRate: number;
@@ -793,21 +796,19 @@ type DrawPenType = {
 const alphaFor8Overlaps = (target: number) =>
   1 - Math.pow(1 - target, 1 / 8);
 const DRAW_PEN_TYPES: DrawPenType[] = [
-  { id: "sign", name: "サインペン", blurRate: 0, blurOffset: 0, alpha: 1, multiplePerlin: false, distanceRate: 0.125 },
-  { id: "sign75", name: "75%サインペン", blurRate: 0, blurOffset: 0, alpha: alphaFor8Overlaps(0.75), multiplePerlin: false, distanceRate: 0.125 },
-  { id: "sign50", name: "50%サインペン", blurRate: 0, blurOffset: 0, alpha: alphaFor8Overlaps(0.5), multiplePerlin: false, distanceRate: 0.125 },
-  { id: "sign25", name: "25%サインペン", blurRate: 0, blurOffset: 0, alpha: alphaFor8Overlaps(0.25), multiplePerlin: false, distanceRate: 0.125 },
-  { id: "nijimiS", name: "にじみペン小", blurRate: 0.5, blurOffset: 0, alpha: 1, multiplePerlin: false, distanceRate: 0.25 },
-  { id: "nijimiL", name: "にじみペン大", blurRate: 1, blurOffset: 0, alpha: 1, multiplePerlin: false, distanceRate: 0.25 },
-  { id: "kumo", name: "雲ペン", blurRate: 1, blurOffset: 0, alpha: 1, multiplePerlin: true, distanceRate: 0.25 },
-  { id: "marker", name: "マーカー", blurRate: 1, blurOffset: 0, alpha: 0.25, multiplePerlin: false, distanceRate: 0.25 },
-  { id: "pencil", name: "鉛筆", blurRate: 1, blurOffset: 0, alpha: 0.5, multiplePerlin: true, distanceRate: 0.25 },
+  { id: "sign", name: "サインペン", blurRate: 0, alpha: 1, multiplePerlin: false, distanceRate: 0.125 },
+  { id: "sign75", name: "75%サインペン", blurRate: 0, alpha: alphaFor8Overlaps(0.75), multiplePerlin: false, distanceRate: 0.125 },
+  { id: "sign50", name: "50%サインペン", blurRate: 0, alpha: alphaFor8Overlaps(0.5), multiplePerlin: false, distanceRate: 0.125 },
+  { id: "sign25", name: "25%サインペン", blurRate: 0, alpha: alphaFor8Overlaps(0.25), multiplePerlin: false, distanceRate: 0.125 },
+  { id: "nijimi", name: "にじみペン", blurRate: 0.5, alpha: 0.293, multiplePerlin: false, distanceRate: 0.25 },
+  { id: "pencil", name: "鉛筆", blurRate: 0, alpha: 0.293, multiplePerlin: true, distanceRate: 0.25 },
+  { id: "kumo", name: "雲ペン", blurRate: 1, alpha: 0.293, multiplePerlin: true, distanceRate: 0.5 },
 ];
 // Erasers share the pen spec model; their dabs are applied
 // with destination-out instead of source-over.
 const DRAW_ERASER_TYPES: DrawPenType[] = [
-  { id: "eraser", name: "消しゴム", blurRate: 0, blurOffset: 0, alpha: 1, multiplePerlin: false, distanceRate: 0.25 },
-  { id: "eraserWeak", name: "消しゴム弱", blurRate: 1, blurOffset: 0, alpha: 0.14, multiplePerlin: false, distanceRate: 0.25 },
+  { id: "eraser", name: "消しゴム", blurRate: 0, alpha: 1, multiplePerlin: false, distanceRate: 0.25 },
+  { id: "eraserWeak", name: "消しゴム弱", blurRate: 1, alpha: 0.14, multiplePerlin: false, distanceRate: 0.25 },
 ];
 
 // --- Stamp pen ------------------------------------------------
@@ -839,23 +840,25 @@ function stampFalloff(rFrac: number, solidFrac: number): number {
   return (Math.exp(-BLUR_K * t) - Math.exp(-BLUR_K)) / (1 - Math.exp(-BLUR_K));
 }
 
-// Solves the stamp geometry for a brush size. The size is
-// DEFINED as the 50%-alpha diameter:
+// Solves the stamp geometry for a brush size. blurRate is
+// the blur band's share of the total radius
+// (solid = total * (1 - blurRate), blur = total * blurRate),
+// and the size is DEFINED as the 50%-alpha diameter:
 //   size / 2 = solid + blur * BLUR_T50
-//   blur     = solid * blurRate + blurOffset
+//            = total * (1 - blurRate * (1 - BLUR_T50))
 // The stamp is drawn (solid + blur) * 2 px across, with the
-// texture's 128px radius mapped to solid + blur.
+// texture's 128px radius mapped to solid + blur. The profile
+// (solidFrac = 1 - blurRate) does not depend on the size, so
+// one mask per pen serves every brush size.
 function stampGeometry(
   spec: DrawPenType,
   size: number,
 ): { solid: number; blur: number; total: number; solidFrac: number } {
   const half = Math.max(0, (Number(size) || 0) / 2);
-  const solid = Math.max(
-    0,
-    (half - BLUR_T50 * spec.blurOffset) / (1 + BLUR_T50 * spec.blurRate),
-  );
-  const blur = Math.max(0, solid * spec.blurRate + spec.blurOffset);
-  const total = solid + blur;
+  const rate = Math.max(0, Math.min(1, spec.blurRate));
+  const total = half / (1 - rate * (1 - BLUR_T50));
+  const solid = total * (1 - rate);
+  const blur = total * rate;
   return { solid, blur, total, solidFrac: total > 0 ? solid / total : 1 };
 }
 
@@ -911,11 +914,11 @@ function ensurePerlinNoise() {
 
 const stampMaskCache = new Map<string, HTMLCanvasElement>();
 
-// The stamp mask for one pen at one brush size (the blur
-// offset makes the profile size-dependent, so masks are
-// cached per pen + size), white RGB with the shape in alpha.
-function getStampMask(spec: DrawPenType, size: number): HTMLCanvasElement {
-  const key = `${spec.id}:${size}`;
+// The stamp mask for one pen (the profile is
+// size-independent, so masks are cached per pen), white RGB
+// with the shape in alpha.
+function getStampMask(spec: DrawPenType): HTMLCanvasElement {
+  const key = spec.id;
   const cached = stampMaskCache.get(key);
   if (cached) return cached;
   const canvas = document.createElement("canvas");
@@ -924,14 +927,14 @@ function getStampMask(spec: DrawPenType, size: number): HTMLCanvasElement {
   const ctx = canvas.getContext("2d");
   if (ctx) {
     const img = ctx.createImageData(STAMP_SIZE, STAMP_SIZE);
-    const geo = stampGeometry(spec, size);
+    const solidFrac = 1 - Math.max(0, Math.min(1, spec.blurRate));
     const noise = spec.multiplePerlin ? perlinNoiseData : null;
     const half = STAMP_SIZE / 2;
     for (let y = 0; y < STAMP_SIZE; y++) {
       for (let x = 0; x < STAMP_SIZE; x++) {
         const idx = y * STAMP_SIZE + x;
         const d = Math.hypot(x - half + 0.5, y - half + 0.5) / half;
-        let a = stampFalloff(d, geo.solidFrac);
+        let a = stampFalloff(d, solidFrac);
         if (noise) a *= (noise[idx * 4] as number) / 255;
         const o = idx * 4;
         img.data[o] = 255;
@@ -953,13 +956,12 @@ const tintedStampCache = new Map<string, HTMLCanvasElement>();
 ensurePerlinNoise();
 
 // The stamp mask tinted with a pen color (white RGB pushed
-// through source-in), cached per pen + size + color.
+// through source-in), cached per pen + color.
 function getTintedStamp(
   spec: DrawPenType,
-  size: number,
   color: string,
 ): HTMLCanvasElement {
-  const key = `${spec.id}:${size}:${color}`;
+  const key = `${spec.id}:${color}`;
   const cached = tintedStampCache.get(key);
   if (cached) return cached;
   const canvas = document.createElement("canvas");
@@ -967,7 +969,7 @@ function getTintedStamp(
   canvas.height = STAMP_SIZE;
   const ctx = canvas.getContext("2d");
   if (ctx) {
-    ctx.drawImage(getStampMask(spec, size), 0, 0);
+    ctx.drawImage(getStampMask(spec), 0, 0);
     ctx.globalCompositeOperation = "source-in";
     ctx.fillStyle = color;
     ctx.fillRect(0, 0, STAMP_SIZE, STAMP_SIZE);
@@ -4685,8 +4687,8 @@ export function App() {
     if (geo.total <= 0 || placements.length === 0) return;
     const image =
       composite === "destination-out"
-        ? getStampMask(spec, style.brush)
-        : getTintedStamp(spec, style.brush, style.color);
+        ? getStampMask(spec)
+        : getTintedStamp(spec, style.color);
     const d = geo.total * 2;
     ctx.save();
     ctx.globalAlpha = Math.max(0, Math.min(1, spec.alpha));
