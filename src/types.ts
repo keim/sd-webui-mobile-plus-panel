@@ -262,6 +262,15 @@ export interface Actions {
     request: { jobId: number };
     response: { usedParams: string | null };
   };
+  // Process pane background removal: the current layer's PNG
+  // goes to the backend, which relays it to the sd-webui-rembg
+  // extension's /rembg endpoint (u2net) and returns the alpha
+  // PNG. error "rembg_not_installed" when the extension is
+  // absent from the WebUI.
+  removeBackground: {
+    request: { imageBase64: string };
+    response: { ok: boolean; error?: string; imageBase64?: string };
+  };
   uploadEditorImage: {
     request: {
       // base64 of at most 25 MB of image bytes is ~35M characters.

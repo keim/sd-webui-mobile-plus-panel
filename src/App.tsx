@@ -3010,8 +3010,8 @@ export function App() {
   // drawing code; the state below only mirrors them for the
   // layer panel's rendering.
   const [drawLayers, setDrawLayers] = useState<
-    { id: number; thumb: string | null; visible: boolean; blend: string; alpha: number }[]
-  >([{ id: 1, thumb: null, visible: true, blend: "source-over", alpha: 100 }]);
+    { id: number; thumb: string | null; visible: boolean; blend: string; alpha: number; painted: boolean }[]
+  >([{ id: 1, thumb: null, visible: true, blend: "source-over", alpha: 100, painted: false }]);
   const [activeDrawLayerId, setActiveDrawLayerId] = useState(1);
   // There is no fixed base image any more: on pane entry the
   // source image is copied into the single initial layer (an
@@ -4223,6 +4223,7 @@ export function App() {
         visible: drawLayerDataRef.current.get(id)?.visible ?? true,
         blend: drawLayerDataRef.current.get(id)?.blend ?? "source-over",
         alpha: drawLayerDataRef.current.get(id)?.alpha ?? 100,
+        painted: drawLayerDataRef.current.get(id)?.painted ?? false,
       })),
     );
     setActiveDrawLayerId(drawActiveLayerRef.current);
@@ -5937,6 +5938,140 @@ export function App() {
     setDrawPainted(anyDrawLayerPainted());
     syncDrawLayerUI();
     rebuildDrawComposites();
+  }
+
+  // --- Background removal （背景除去， 2026-12-02) ---
+  // The crop row's person-icon button, between コピー and
+  // 貼り付け: the CURRENT layer's rendered image goes to the
+  // backend's removeBackground action (sd-webui-rembg, u2net)
+  // and the returned alpha image is pasted as a NEW raster
+  // layer directly above the current one. When the extension
+  // is not installed the backend says so and the pane shows
+  // the install notice instead of pasting.
+  const [cropNotice, setCropNotice] = useState<string | null>(null);
+  const cropNoticeTimerRef = useRef<number | undefined>(undefined);
+  const showCropNotice = (text: string) => {
+    setCropNotice(text);
+    window.clearTimeout(cropNoticeTimerRef.current);
+    cropNoticeTimerRef.current = window.setTimeout(
+      () => setCropNotice(null),
+      5000,
+    );
+  };
+
+  // Crop a full-size canvas to its non-transparent bounding
+  // box — the stored form of a raster layer.
+  function storedFromAlphaCanvas(
+    full: HTMLCanvasElement,
+  ): DrawStoredImage | null {
+    const ctx = full.getContext("2d");
+    if (!ctx) return null;
+    const w = full.width;
+    const h = full.height;
+    if (w <= 0 || h <= 0) return null;
+    const data = ctx.getImageData(0, 0, w, h).data;
+    let minX = w;
+    let minY = h;
+    let maxX = -1;
+    let maxY = -1;
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        if ((data[(y * w + x) * 4 + 3] ?? 0) > 0) {
+          if (x < minX) minX = x;
+          if (x > maxX) maxX = x;
+          if (y < minY) minY = y;
+          if (y > maxY) maxY = y;
+        }
+      }
+    }
+    if (maxX < 0) return null;
+    const cw = maxX - minX + 1;
+    const ch = maxY - minY + 1;
+    const out = document.createElement("canvas");
+    out.width = cw;
+    out.height = ch;
+    const octx = out.getContext("2d");
+    if (!octx) return null;
+    octx.drawImage(full, -minX, -minY);
+    return { image: out, x: minX, y: minY, w: cw, h: ch };
+  }
+
+  // Insert a content layer directly above the active one and
+  // make it active (addDrawLayer's placement, doCropPaste's
+  // content).
+  function insertStoredLayerAboveActive(stored: DrawStoredImage): boolean {
+    const order = drawLayerOrderRef.current;
+    if (order.length >= DRAW_LAYER_MAX) return false;
+    if (drawDrawingRef.current) cancelDrawStrokeForPinch();
+    stashActiveDrawLayer();
+    const id = drawLayerSeqRef.current++;
+    const ai = order.indexOf(drawActiveLayerRef.current);
+    order.splice(ai + 1, 0, id);
+    drawLayerDataRef.current.set(id, {
+      stored,
+      cutout: null,
+      bbox: {
+        minX: stored.x,
+        minY: stored.y,
+        maxX: stored.x + stored.w,
+        maxY: stored.y + stored.h,
+      },
+      painted: true,
+      visible: true,
+      blend: "source-over",
+      alpha: 100,
+    });
+    drawActiveLayerRef.current = id;
+    loadDrawLayerToCanvas(id);
+    drawThumbsRef.current.set(id, makeDrawThumb());
+    setDrawPainted(anyDrawLayerPainted());
+    syncDrawLayerUI();
+    rebuildDrawComposites();
+    return true;
+  }
+
+  const removeBg = useMutation({
+    mutationFn: (imageBase64: string) =>
+      api.removeBackground({ imageBase64 }),
+    onSuccess: (res) => {
+      if (!res.ok || !res.imageBase64) {
+        if (res.error === "rembg_not_installed") {
+          showCropNotice("sd-webui-rembg をインストールしてください");
+        } else {
+          showCropNotice("背景除去に失敗しました");
+        }
+        return;
+      }
+      const img = new Image();
+      img.onload = () => {
+        const src = drawCurrentRef.current;
+        if (!src) return;
+        const full = document.createElement("canvas");
+        full.width = src.width;
+        full.height = src.height;
+        const fctx = full.getContext("2d");
+        if (!fctx) return;
+        fctx.drawImage(img, 0, 0, full.width, full.height);
+        const stored = storedFromAlphaCanvas(full);
+        if (!stored) {
+          showCropNotice("背景除去の結果が空でした");
+          return;
+        }
+        clearCropSelection();
+        insertStoredLayerAboveActive(stored);
+      };
+      img.onerror = () => showCropNotice("背景除去に失敗しました");
+      img.src = `data:image/png;base64,${res.imageBase64}`;
+    },
+    onError: () => showCropNotice("背景除去に失敗しました"),
+  });
+
+  function doRemoveBackground() {
+    const src = drawCurrentRef.current;
+    if (!src || removeBg.isPending) return;
+    if (drawLayerOrderRef.current.length >= DRAW_LAYER_MAX) return;
+    const url = src.toDataURL("image/png");
+    removeBg.mutate(url.slice(url.indexOf(",") + 1));
   }
 
   // The popup's モード button: toggle the crop tool between
@@ -10507,6 +10642,14 @@ export function App() {
                       ))}
                     </div>
                   )}
+                  {cropNotice && (
+                    <p
+                      role="status"
+                      className="absolute left-2 top-2 z-20 max-w-[calc(100%-1rem)] border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-sm"
+                    >
+                      {cropNotice}
+                    </p>
+                  )}
                   {cropOpen && (
                     <div
                       className="absolute inset-x-0 z-10 border-t border-[var(--border)] bg-[var(--surface)]"
@@ -10514,7 +10657,7 @@ export function App() {
                       aria-label="切り取り操作"
                       style={{ bottom: "4.25rem" }}
                     >
-                      <div className="grid grid-cols-4">
+                      <div className="grid grid-cols-5">
                         <button
                           type="button"
                           aria-label="選択範囲を切り取り"
@@ -10545,6 +10688,24 @@ export function App() {
                             <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
                           </svg>
                           コピー
+                        </button>
+                        <button
+                          type="button"
+                          aria-label="背景除去"
+                          disabled={
+                            removeBg.isPending ||
+                            drawLayers.length >= DRAW_LAYER_MAX ||
+                            !(drawLayers.find((l) => l.id === activeDrawLayerId)?.painted ?? false)
+                          }
+                          onClick={doRemoveBackground}
+                          className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 text-xs font-semibold disabled:opacity-50"
+                          style={{ minHeight: "3.25rem" }}
+                        >
+                          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                            <path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2" />
+                            <circle cx="12" cy="7" r="4" />
+                          </svg>
+                          背景除去
                         </button>
                         <button
                           type="button"

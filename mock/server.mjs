@@ -47,7 +47,16 @@ const state = {
   prompt: "",
   saveSettingsCalls: 0,
   savePromptCalls: 0,
+  // sd-webui-rembg presence for the removeBackground action;
+  // tests flip it through the mock-only mockSetRembgInstalled
+  // action to exercise the install-notice path.
+  rembgInstalled: true,
 };
+
+// Canned rembg result for the mock: a 96x96 RGBA PNG, opaque
+// ellipse in the middle, transparent around it.
+const MOCK_CUTOUT_PNG_B64 =
+  "iVBORw0KGgoAAAANSUhEUgAAAGAAAABgCAYAAADimHc4AAABbUlEQVR42u3d21HAMBBD0XhroRbK4oOyqIVeoInY3se5FWhXkZxkJpPnAQAAAAAAhfj8/v2rrH91XvTP18diQJKrO6sZq/visxuxpiw+qxEx9TDNcnivaYvPloaYvvzbOmL68m/rCcu/qyss/66+sPy7OuPBjOeAai/NTukNy7+rWwV1r6Dq7+t36w/LvzuHCppyF4TDBnSpn93zSEDHBHS7+nfOJQEOYQaon4vzSYAKYgC6GNC9/3fMKQEqiAFgAAPAAAaAAQzwEHZ43tcMqPBF4pu8Na8KcgYwAAxgABjAADCAAR7GDs8pASqIAehkQPdz4O35JEAFMSB9TLvWjwR0rqBuKdg1jwQ4hBlQLrZd6udIAqqbsFu/CppwBlRNwQnd0WmYinpV0KTb0CopOKkzOg9XQV9MGDKzrpg0bEY9MXHoTDrSXIU3PvDIcAHE1ArIkj5/UWLAGSP8R+yCGdO+WxtzeAMAAAAACvMP2gyh1N/Y8lcAAAAASUVORK5CYII=";
 
 const MODEL_STEPS = { "Template A": 20, "Template B": 20, "Template C": 10 };
 const GEN_MS = 7000; // simulated generation duration
@@ -492,6 +501,19 @@ const ACTIONS = {
   getJobUsedParams: async (args) => {
     const job = state.jobs.get(args.jobId);
     return { usedParams: job ? job.usedParams : null };
+  },
+  removeBackground: async (args) => {
+    if (!state.rembgInstalled) {
+      return { ok: false, error: "rembg_not_installed" };
+    }
+    if (!args.imageBase64) return { ok: false, error: "image required" };
+    return { ok: true, imageBase64: MOCK_CUTOUT_PNG_B64 };
+  },
+  // Mock-only test hook (not a real backend action): flip the
+  // simulated sd-webui-rembg presence.
+  mockSetRembgInstalled: async (args) => {
+    state.rembgInstalled = !!args.installed;
+    return { ok: true };
   },
   uploadEditorImage: async (args) => {
     const bytes = Buffer.from(args.dataBase64, "base64");
