@@ -146,7 +146,7 @@ function jobView(j) {
 }
 // The positive prompt embedded in a PNG's WebUI infotext —
 // mirrors _extract_png_prompt in the extension backend.
-function extractPngPrompt(bytes) {
+function pngTextChunks(bytes) {
   const texts = {};
   let pos = 8;
   while (pos + 8 <= bytes.length) {
@@ -177,24 +177,114 @@ function extractPngPrompt(bytes) {
       }
     } catch { /* skip malformed chunks */ }
   }
-  if (texts.parameters) {
-    const lines = texts.parameters.split("\n");
-    if (lines.length && lines[lines.length - 1].startsWith("Steps: ")) lines.pop();
-    const out = [];
-    for (const line of lines) {
-      if (line.startsWith("Negative prompt:")) break;
-      out.push(line);
-    }
-    return out.join("\n").trim() || null;
+  return texts;
+}
+function promptFromInfotext(text) {
+  const lines = text.split("\n");
+  if (lines.length && lines[lines.length - 1].startsWith("Steps: ")) lines.pop();
+  const out = [];
+  for (const line of lines) {
+    if (line.startsWith("Negative prompt:")) break;
+    out.push(line);
   }
+  return out.join("\n").trim() || null;
+}
+function extractPngPrompt(bytes) {
+  const texts = pngTextChunks(bytes);
+  if (texts.parameters) return promptFromInfotext(texts.parameters);
   if (texts.prompt) return texts.prompt.trim() || null;
   return null;
+}
+// Port of the backend's _parse_infotext: fill every generation
+// field the infotext carries.
+const INFOTEXT_KEYS = [
+  "Steps", "Sampler", "CFG scale", "Seed", "Size", "Model hash",
+  "Model", "VAE hash", "VAE", "Clip skip", "Denoising strength",
+  "Schedule type", "Lora hashes", "Hires upscale", "Hires upscaler",
+  "ENSD", "Eta",
+];
+const INFOTEXT_SCHEDULERS = [
+  "SGM Uniform", "DDIM Uniform", "Align Your Steps", "Karras",
+  "Exponential", "Uniform", "Normal", "Simple", "Beta",
+];
+function parseInfotext(text) {
+  const out = {};
+  if (!text) return out;
+  const lines = text.split("\n");
+  const stepsAt = lines.findIndex((ln) => ln.startsWith("Steps: "));
+  if (stepsAt === -1) {
+    const p = promptFromInfotext(text);
+    if (p) out.prompt = p;
+    return out;
+  }
+  const promptLines = [];
+  const negativeLines = [];
+  let inNegative = false;
+  for (const ln of lines.slice(0, stepsAt)) {
+    if (ln.startsWith("Negative prompt:")) {
+      inNegative = true;
+      negativeLines.push(ln.slice("Negative prompt:".length).trim());
+    } else if (inNegative) negativeLines.push(ln);
+    else promptLines.push(ln);
+  }
+  const prompt = promptLines.join("\n").trim();
+  if (prompt) out.prompt = prompt;
+  const negative = negativeLines.join("\n").trim();
+  if (negative) out.negativePrompt = negative;
+  const paramsLine = lines[stepsAt];
+  const marks = [];
+  for (const key of INFOTEXT_KEYS) {
+    const re = new RegExp("(?:^|, )" + key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + ": ", "");
+    const m = re.exec(paramsLine);
+    if (m) marks.push({ start: m.index, end: m.index + m[0].length, key });
+  }
+  marks.sort((a, b) => a.start - b.start);
+  const params = {};
+  marks.forEach((mk, i) => {
+    const stop = i + 1 < marks.length ? marks[i + 1].start : paramsLine.length;
+    let v = paramsLine.slice(mk.end, stop).trim();
+    if (v.endsWith(",")) v = v.slice(0, -1).trim();
+    params[mk.key] = v;
+  });
+  const asInt = (k) => { const v = parseInt(params[k], 10); return Number.isNaN(v) ? null : v; };
+  const asFloat = (k) => { const v = parseFloat(params[k]); return Number.isNaN(v) ? null : v; };
+  if (asInt("Steps") != null) out.steps = asInt("Steps");
+  if (asFloat("CFG scale") != null) out.cfg = asFloat("CFG scale");
+  if (asInt("Seed") != null) out.resultSeed = asInt("Seed");
+  if (params.Model) out.model = params.Model;
+  if (asFloat("Denoising strength") != null) {
+    out.denoisingStrength = asFloat("Denoising strength");
+    out.mode = "img2img";
+  } else {
+    out.mode = "txt2img";
+  }
+  if (params["Lora hashes"]) out.loraHashes = params["Lora hashes"];
+  let sampler = params.Sampler || null;
+  let scheduler = params["Schedule type"] || null;
+  if (sampler && !scheduler) {
+    for (const suffix of INFOTEXT_SCHEDULERS) {
+      if (sampler.endsWith(" " + suffix)) {
+        scheduler = suffix;
+        sampler = sampler.slice(0, -suffix.length - 1);
+        break;
+      }
+    }
+  }
+  if (sampler) out.sampler = sampler;
+  if (scheduler) out.scheduler = scheduler;
+  return out;
 }
 function uploadView(u) {
   return {
     id: u.id, fileName: u.fileName, storedName: u.storedName,
     mimeType: u.mimeType, byteSize: u.byteSize,
     width: u.width ?? null, height: u.height ?? null,
+    negativePrompt: u.negativePrompt ?? null,
+    resultSeed: u.resultSeed ?? null, steps: u.steps ?? null,
+    cfg: u.cfg ?? null, sampler: u.sampler ?? null,
+    scheduler: u.scheduler ?? null, model: u.model ?? null,
+    mode: u.mode ?? null, denoisingStrength: u.denoisingStrength ?? null,
+    loraHashes: u.loraHashes ?? null, infotext: u.infotext ?? null,
     imageUrl: fileUrl(u.imageKey),
     displayUrl: fileUrl(u.displayKey || u.imageKey),
     thumbUrl: fileUrl(thumbKeyOf(u.imageKey)),
@@ -424,12 +514,31 @@ const ACTIONS = {
       }
     }
     await putFile(thumbKeyOf(imageKey), thumbBytes);
+    let prompt = null;
+    let meta = {};
+    let infotext = null;
+    if (isPng) {
+      const texts = pngTextChunks(bytes);
+      if (texts.parameters) {
+        infotext = texts.parameters;
+        meta = parseInfotext(infotext);
+        prompt = meta.prompt ?? null;
+      }
+      if (prompt == null) prompt = extractPngPrompt(bytes);
+    }
     const upload = {
       id, fileName: args.fileName || storedName, storedName,
       mimeType: args.mimeType || (isPng ? "image/png" : "image/jpeg"),
       byteSize: bytes.length, imageKey, displayKey,
       width: null, height: null,
-      prompt: isPng ? extractPngPrompt(bytes) : null,
+      prompt,
+      negativePrompt: meta.negativePrompt ?? null,
+      resultSeed: meta.resultSeed ?? null, steps: meta.steps ?? null,
+      cfg: meta.cfg ?? null, sampler: meta.sampler ?? null,
+      scheduler: meta.scheduler ?? null, model: meta.model ?? null,
+      mode: meta.mode ?? null,
+      denoisingStrength: meta.denoisingStrength ?? null,
+      loraHashes: meta.loraHashes ?? null, infotext,
       createdAt: nowIso(),
     };
     state.uploads.set(id, upload);

@@ -141,6 +141,10 @@ export interface EditorSourceView {
   mimeType: string | null;
   byteSize: number | null;
   fileName: string | null;
+  // The image's positive prompt (the job's recorded prompt, or
+  // an upload's infotext prompt); null when unknown. Feeds the
+  // image area's prompt-load button.
+  prompt: string | null;
 }
 
 export interface UploadImageView {
@@ -160,6 +164,21 @@ export interface UploadImageView {
   // infotext at upload time; null for JPEGs and metadata-less
   // PNGs.
   prompt: string | null;
+  // Generation metadata recovered from the same infotext (each
+  // null when the metadata did not carry it): the upload record
+  // fills every column the PNG's parameters chunk provides.
+  negativePrompt: string | null;
+  resultSeed: number | null;
+  steps: number | null;
+  cfg: number | null;
+  sampler: string | null;
+  scheduler: string | null;
+  model: string | null;
+  mode: string | null;
+  denoisingStrength: number | null;
+  loraHashes: string | null;
+  // The raw infotext, kept verbatim on the record.
+  infotext: string | null;
   createdAt: string;
 }
 

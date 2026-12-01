@@ -2447,6 +2447,7 @@ export function App() {
     mimeType: null,
     byteSize: null,
     fileName: null,
+    prompt: null,
   };
   const resolveImageRef = (ref: ImageRef | null): EditorSource => {
     if (!ref) return NONE_SOURCE;
@@ -2465,6 +2466,7 @@ export function App() {
         mimeType: "image/png",
         byteSize: j.byteSize,
         fileName: null,
+        prompt: j.prompt,
       };
     }
     const u = uploadImages.find((x) => x.id === ref.id);
@@ -2479,6 +2481,7 @@ export function App() {
       mimeType: u.mimeType,
       byteSize: u.byteSize,
       fileName: u.fileName,
+      prompt: u.prompt,
     };
   };
   // The img2img source, independent of the Editor selection:
@@ -8459,6 +8462,51 @@ export function App() {
       switchTab("process");
     }
   };
+  // ポジティブプロンプトの読み込み (2026-12-01): the image
+  // area button left of 元画像に採用. Loads the selected image's
+  // positive prompt into the prompt area as-is — the recorded
+  // prompt includes template-derived words, and that is fine.
+  // A prompt area that already holds text asks first.
+  const [promptLoadConfirm, setPromptLoadConfirm] = useState(false);
+  const loadSelectedPrompt = () => {
+    const p = editorSource.prompt;
+    if (!p) return;
+    if (prompt.trim() !== "") {
+      setPromptLoadConfirm(true);
+      return;
+    }
+    setPrompt(p);
+  };
+  const promptLoadButton = (
+    <button
+      type="button"
+      aria-label="ポジティブプロンプトを読み込む"
+      disabled={!editorSource.prompt}
+      onClick={(e) => {
+        e.stopPropagation();
+        loadSelectedPrompt();
+      }}
+      className="flex items-center justify-center border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] rounded-[var(--radius)] disabled:opacity-50"
+      style={{ width: "2.25rem", height: "2.25rem", minHeight: "2.25rem" }}
+    >
+      <svg
+        width="18"
+        height="18"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="2"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        aria-hidden="true"
+      >
+        <path d="M4 6h16" />
+        <path d="M4 12h16" />
+        <path d="M4 18h10" />
+      </svg>
+    </button>
+  );
+
   // 元画像に採用 (adopt as the img2img source): copies the image
   // area's current image into the source slot and switches the
   // mode to img2img (the adopt mutation does both). Shown only
@@ -8835,7 +8883,12 @@ export function App() {
             />
           )}
           {imageNamePlate("left-0")}
-          {renderEditorImageButtons(adoptSourceButton)}
+          {renderEditorImageButtons(
+            <>
+              {promptLoadButton}
+              {adoptSourceButton}
+            </>,
+          )}
         </>
       ) : (
         <div className="absolute inset-0 flex items-center justify-center bg-[var(--surface-alt)]">
@@ -12106,6 +12159,27 @@ export function App() {
                     <div className="flex gap-2"><dt className="text-[var(--dim)] shrink-0">ファイル名</dt><dd className="break-all">{selectedUpload.fileName ?? selectedUpload.storedName}</dd></div>
                     <div className="flex gap-2"><dt className="text-[var(--dim)] shrink-0">形式</dt><dd>{selectedUpload.mimeType === "image/png" ? "PNG" : selectedUpload.mimeType === "image/jpeg" ? "JPEG" : selectedUpload.mimeType}</dd></div>
                     <div className="flex gap-2"><dt className="text-[var(--dim)] shrink-0">サイズ</dt><dd>{fmtBytes(selectedUpload.byteSize)}</dd></div>
+                    {selectedUpload.width != null && selectedUpload.height != null && (
+                      <div className="flex gap-2"><dt className="text-[var(--dim)] shrink-0">寸法</dt><dd>{selectedUpload.width}×{selectedUpload.height}</dd></div>
+                    )}
+                    {selectedUpload.model && (
+                      <div className="flex gap-2"><dt className="text-[var(--dim)] shrink-0">モデル</dt><dd className="break-all">{selectedUpload.model}</dd></div>
+                    )}
+                    {selectedUpload.resultSeed != null && (
+                      <div className="flex gap-2"><dt className="text-[var(--dim)] shrink-0">seed</dt><dd>{selectedUpload.resultSeed}</dd></div>
+                    )}
+                    {selectedUpload.steps != null && (
+                      <div className="flex gap-2"><dt className="text-[var(--dim)] shrink-0">Steps/CFG</dt><dd>{selectedUpload.steps} / {selectedUpload.cfg ?? "—"}</dd></div>
+                    )}
+                    {selectedUpload.sampler && (
+                      <div className="flex gap-2"><dt className="text-[var(--dim)] shrink-0">サンプラー</dt><dd>{selectedUpload.sampler}{selectedUpload.scheduler ? ` / ${selectedUpload.scheduler}` : ""}</dd></div>
+                    )}
+                    {selectedUpload.mode === "img2img" && (
+                      <div className="flex gap-2"><dt className="text-[var(--dim)] shrink-0">処理</dt><dd>{`img2img（denoise ${selectedUpload.denoisingStrength ?? "—"}）`}</dd></div>
+                    )}
+                    {selectedUpload.loraHashes && (
+                      <div className="flex gap-2"><dt className="text-[var(--dim)] shrink-0">LoRA</dt><dd className="break-all">{selectedUpload.loraHashes}</dd></div>
+                    )}
                     <div className="flex gap-2"><dt className="text-[var(--dim)] shrink-0">アップ時刻</dt><dd>{fmtTime(selectedUpload.createdAt)}</dd></div>
                   </dl>
                   {selectedUpload.prompt && (
@@ -12113,6 +12187,18 @@ export function App() {
                       <div className="text-sm text-[var(--dim)]">ポジティブプロンプト</div>
                       <p className="mt-0.5 whitespace-pre-wrap break-words text-sm">{selectedUpload.prompt}</p>
                     </div>
+                  )}
+                  {selectedUpload.negativePrompt && (
+                    <div className="mt-2">
+                      <div className="text-sm text-[var(--dim)]">ネガティブプロンプト</div>
+                      <p className="mt-0.5 whitespace-pre-wrap break-words text-sm">{selectedUpload.negativePrompt}</p>
+                    </div>
+                  )}
+                  {selectedUpload.infotext && (
+                    <details className="mt-2">
+                      <summary className="cursor-pointer text-sm font-medium py-1">生成情報（infotext）</summary>
+                      <pre className={`mt-2 overflow-x-auto bg-[var(--surface-alt)] p-3 text-xs ${MONO}`}>{selectedUpload.infotext}</pre>
+                    </details>
                   )}
                   <button
                     type="button"
@@ -12354,6 +12440,48 @@ export function App() {
                 />
               )}
             </button>
+          </div>
+        </div>
+      )}
+
+      {/* --- prompt-load overwrite confirmation --- */}
+      {promptLoadConfirm && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4"
+          style={{ backgroundColor: "rgba(38,24,58,0.55)" }}
+          role="dialog"
+          aria-modal="true"
+          aria-label="プロンプト上書きの確認"
+          onClick={() => setPromptLoadConfirm(false)}
+        >
+          <div
+            className="w-full max-w-sm border border-[var(--border)] bg-[var(--surface)] p-5 rounded-[var(--radius)]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h3 className="text-base font-semibold">ポジティブプロンプトを上書きしますか？</h3>
+            <p className="mt-2 text-sm text-[var(--text)]">
+              プロンプトエリアの現在の内容は、選択中の画像のポジティブプロンプトで置き換わります。
+            </p>
+            <div className="mt-4 flex gap-2">
+              <button
+                type="button"
+                onClick={() => setPromptLoadConfirm(false)}
+                className="flex-1 border border-[var(--border)] bg-[var(--surface-alt)] px-4 py-2.5 text-sm font-medium rounded-[var(--radius)]"
+              >
+                キャンセル
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (editorSource.prompt) setPrompt(editorSource.prompt);
+                  setPromptLoadConfirm(false);
+                }}
+                className="flex-1 px-4 py-2.5 text-sm font-semibold text-white rounded-[var(--radius)]"
+                style={{ backgroundColor: "var(--accent)" }}
+              >
+                上書きする
+              </button>
+            </div>
           </div>
         </div>
       )}
