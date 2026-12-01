@@ -262,13 +262,14 @@ export interface Actions {
     request: { jobId: number };
     response: { usedParams: string | null };
   };
-  // Process pane background removal: the current layer's PNG
-  // goes to the backend, which relays it to the sd-webui-rembg
-  // extension's /rembg endpoint (u2net) and returns the alpha
-  // PNG. error "rembg_not_installed" when the extension is
-  // absent from the WebUI.
+  // Process pane auto-select: the current layer's PNG goes to
+  // the backend, which relays it to the sd-webui-rembg
+  // extension's /rembg endpoint with return_mask on and the
+  // chosen model, and returns the grayscale MASK PNG — the
+  // pane turns it into the crop selection. error
+  // "rembg_not_installed" when the extension is absent.
   removeBackground: {
-    request: { imageBase64: string };
+    request: { imageBase64: string; model: string };
     response: { ok: boolean; error?: string; imageBase64?: string };
   };
   uploadEditorImage: {

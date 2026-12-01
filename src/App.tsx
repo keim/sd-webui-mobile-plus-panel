@@ -2864,6 +2864,7 @@ export function App() {
     cropPointDragRef.current = null;
     cropRectDragRef.current = null;
     clearCropSelection();
+    setAutoSelectOpen(false);
     setCropModeBoth("select");
   }
 
@@ -3056,6 +3057,13 @@ export function App() {
   // size the overlay markers.
   const cropPointsRef = useRef<{ x: number; y: number }[]>([]);
   const cropClosedRef = useRef(false);
+  // Auto-select （自動選択）: a rembg mask can BE the selection
+  // instead of a polygon. Held as a stored image (white RGB,
+  // the mask as alpha, cropped to its bbox) — the same shape
+  // extraction produces for polygons. Mutually exclusive with
+  // the polygon: setting one clears the other, and any fresh
+  // polygon press clears the mask.
+  const cropMaskRef = useRef<DrawStoredImage | null>(null);
   const cropPointersRef = useRef<Set<number>>(new Set());
   const cropTapRef = useRef<{
     pointerId: number;
@@ -4802,7 +4810,8 @@ export function App() {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, aw, ah);
     const points = cropPointsRef.current;
-    if (points.length === 0 || disp.width <= 0) return;
+    const maskSel = cropMaskRef.current;
+    if ((points.length === 0 && !maskSel) || disp.width <= 0) return;
     const aRect = area.getBoundingClientRect();
     const cRect = disp.getBoundingClientRect();
     if (cRect.width <= 0) return;
@@ -4810,6 +4819,31 @@ export function App() {
     const ky = cRect.height / disp.height;
     const ox = cRect.left - aRect.left;
     const oy = cRect.top - aRect.top;
+    if (points.length === 0 && maskSel) {
+      // Mask selection: the stored mask is white with the
+      // mask as alpha, so drawing it tints the subject (soft
+      // edges included); its bbox gets the same black/white
+      // dashed boundary as a polygon.
+      const mx = ox + maskSel.x * kx;
+      const my = oy + maskSel.y * ky;
+      const mw = maskSel.w * kx;
+      const mh = maskSel.h * ky;
+      ctx.save();
+      ctx.globalAlpha = 0.55;
+      ctx.drawImage(maskSel.image, mx, my, mw, mh);
+      ctx.restore();
+      ctx.lineWidth = 2;
+      ctx.setLineDash([4, 4]);
+      ctx.strokeStyle = "#000000";
+      ctx.lineDashOffset = 0;
+      ctx.strokeRect(mx, my, mw, mh);
+      ctx.strokeStyle = "#ffffff";
+      ctx.lineDashOffset = 4;
+      ctx.strokeRect(mx, my, mw, mh);
+      ctx.setLineDash([]);
+      ctx.lineDashOffset = 0;
+      return;
+    }
     const pts = points.map((p) => ({ x: ox + p.x * kx, y: oy + p.y * ky }));
     const closed = cropClosedRef.current;
     // While a rectangle drag is in flight the points ARE the
@@ -4976,6 +5010,7 @@ export function App() {
 
   function clearCropSelection() {
     cropPointsRef.current = [];
+    cropMaskRef.current = null;
     cropClosedRef.current = false;
     cropTapRef.current = null;
     cropPointDragRef.current = null;
@@ -4996,8 +5031,13 @@ export function App() {
 
   // The closed selection is usable when its polygon's bbox
   // (clamped to the image) has area — i.e. the polygon
-  // intersects the image at all.
+  // intersects the image at all. A mask selection is usable
+  // by construction (it was cropped to its non-empty bbox).
   function updateCropUsable() {
+    if (cropMaskRef.current && cropPointsRef.current.length === 0) {
+      setCropUsable(true);
+      return;
+    }
     const bb = cropPolygonBBox(cropPointsRef.current);
     setCropUsable(bb.maxX - bb.minX > 0 && bb.maxY - bb.minY > 0);
   }
@@ -5489,6 +5529,15 @@ export function App() {
     // press inside a closed selection arms a selection move;
     // any other press arms a tap that turns into a rectangle
     // selection once it moves.
+    // A fresh press replaces a mask selection with a polygon
+    // one (the two are mutually exclusive).
+    if (cropMaskRef.current) {
+      cropMaskRef.current = null;
+      cropClosedRef.current = false;
+      setCropClosed(false);
+      setCropUsable(false);
+      renderCropOverlay();
+    }
     const tol = 24 * (point.scale || 1);
     let nearIdx = -1;
     let nearDist = Infinity;
@@ -5823,12 +5872,34 @@ export function App() {
   }
 
   // The cutout image: the active layer's pixels inside the
-  // polygon, cropped to the polygon's bounding box with the
-  // polygon applied as alpha — exactly a stored layer image.
+  // selection, cropped to the selection's bounding box with
+  // the selection applied as alpha — exactly a stored layer
+  // image. The selection is the polygon, or the auto-select
+  // mask when one is set.
   function extractCropStored(): DrawStoredImage | null {
     const src = drawCurrentRef.current;
+    if (!src) return null;
+    const maskSel = cropMaskRef.current;
+    if (maskSel && cropPointsRef.current.length === 0) {
+      const out = document.createElement("canvas");
+      out.width = maskSel.w;
+      out.height = maskSel.h;
+      const octx = out.getContext("2d");
+      if (!octx) return null;
+      octx.drawImage(src, -maskSel.x, -maskSel.y);
+      octx.globalCompositeOperation = "destination-in";
+      octx.drawImage(maskSel.image, 0, 0);
+      octx.globalCompositeOperation = "source-over";
+      return {
+        image: out,
+        x: maskSel.x,
+        y: maskSel.y,
+        w: maskSel.w,
+        h: maskSel.h,
+      };
+    }
     const points = cropPointsRef.current;
-    if (!src || points.length < 3) return null;
+    if (points.length < 3) return null;
     const bb = cropPolygonBBox(points);
     const w = bb.maxX - bb.minX;
     const h = bb.maxY - bb.minY;
@@ -5857,7 +5928,18 @@ export function App() {
   function eraseCropRegion() {
     const canvas = drawCurrentRef.current;
     const ctx = canvas?.getContext("2d");
-    if (!canvas || !ctx || cropPointsRef.current.length < 3) return;
+    if (!canvas || !ctx) return;
+    const maskSel = cropMaskRef.current;
+    if (maskSel && cropPointsRef.current.length === 0) {
+      // destination-out erases in proportion to the mask's
+      // alpha, so a soft mask erases softly.
+      ctx.globalCompositeOperation = "destination-out";
+      ctx.drawImage(maskSel.image, maskSel.x, maskSel.y);
+      ctx.globalCompositeOperation = "source-over";
+      noteActiveDrawLayerPainted();
+      return;
+    }
+    if (cropPointsRef.current.length < 3) return;
     traceCropPath(ctx, cropPointsRef.current, 0, 0);
     ctx.globalCompositeOperation = "destination-out";
     ctx.fillStyle = "#000000";
@@ -5940,14 +6022,25 @@ export function App() {
     rebuildDrawComposites();
   }
 
-  // --- Background removal （背景除去， 2026-12-02) ---
-  // The crop row's person-icon button, between コピー and
-  // 貼り付け: the CURRENT layer's rendered image goes to the
-  // backend's removeBackground action (sd-webui-rembg, u2net)
-  // and the returned alpha image is pasted as a NEW raster
-  // layer directly above the current one. When the extension
-  // is not installed the backend says so and the pane shows
-  // the install notice instead of pasting.
+  // --- Auto-select （自動選択， 2026-12-02) ---
+  // The crop row's leftmost button opens a model popup; the
+  // chosen model runs on the CURRENT layer's rendered image
+  // through the backend's removeBackground action
+  // (sd-webui-rembg, return_mask), and the returned mask
+  // becomes the crop SELECTION (cropMaskRef) — cut / copy /
+  // move then work on it like a polygon selection. While the
+  // request runs, a 処理中 overlay blocks the pane. When the
+  // extension is not installed the backend says so and the
+  // pane shows the install notice instead.
+  const AUTO_SELECT_MODELS: { id: string; label: string }[] = [
+    { id: "u2net", label: "標準" },
+    { id: "u2netp", label: "軽量" },
+    { id: "u2net_human_seg", label: "人物特化" },
+    { id: "silueta", label: "軽量" },
+    { id: "isnet-general-use", label: "高精度" },
+    { id: "isnet-anime", label: "アニメ特化" },
+  ];
+  const [autoSelectOpen, setAutoSelectOpen] = useState(false);
   const [cropNotice, setCropNotice] = useState<string | null>(null);
   const cropNoticeTimerRef = useRef<number | undefined>(undefined);
   const showCropNotice = (text: string) => {
@@ -5996,49 +6089,15 @@ export function App() {
     return { image: out, x: minX, y: minY, w: cw, h: ch };
   }
 
-  // Insert a content layer directly above the active one and
-  // make it active (addDrawLayer's placement, doCropPaste's
-  // content).
-  function insertStoredLayerAboveActive(stored: DrawStoredImage): boolean {
-    const order = drawLayerOrderRef.current;
-    if (order.length >= DRAW_LAYER_MAX) return false;
-    if (drawDrawingRef.current) cancelDrawStrokeForPinch();
-    stashActiveDrawLayer();
-    const id = drawLayerSeqRef.current++;
-    const ai = order.indexOf(drawActiveLayerRef.current);
-    order.splice(ai + 1, 0, id);
-    drawLayerDataRef.current.set(id, {
-      stored,
-      cutout: null,
-      bbox: {
-        minX: stored.x,
-        minY: stored.y,
-        maxX: stored.x + stored.w,
-        maxY: stored.y + stored.h,
-      },
-      painted: true,
-      visible: true,
-      blend: "source-over",
-      alpha: 100,
-    });
-    drawActiveLayerRef.current = id;
-    loadDrawLayerToCanvas(id);
-    drawThumbsRef.current.set(id, makeDrawThumb());
-    setDrawPainted(anyDrawLayerPainted());
-    syncDrawLayerUI();
-    rebuildDrawComposites();
-    return true;
-  }
-
   const removeBg = useMutation({
-    mutationFn: (imageBase64: string) =>
-      api.removeBackground({ imageBase64 }),
+    mutationFn: (args: { imageBase64: string; model: string }) =>
+      api.removeBackground(args),
     onSuccess: (res) => {
       if (!res.ok || !res.imageBase64) {
         if (res.error === "rembg_not_installed") {
           showCropNotice("sd-webui-rembg をインストールしてください");
         } else {
-          showCropNotice("背景除去に失敗しました");
+          showCropNotice("自動選択に失敗しました");
         }
         return;
       }
@@ -6052,26 +6111,50 @@ export function App() {
         const fctx = full.getContext("2d");
         if (!fctx) return;
         fctx.drawImage(img, 0, 0, full.width, full.height);
+        // The response is a grayscale mask: turn it into a
+        // white-with-alpha canvas (faint noise under 8 is cut)
+        // and crop it to its bbox — the stored selection form.
+        const idata = fctx.getImageData(0, 0, full.width, full.height);
+        const px = idata.data;
+        for (let i = 0; i < px.length; i += 4) {
+          let a = px[i] ?? 0;
+          if (a < 8) a = 0;
+          px[i] = 255;
+          px[i + 1] = 255;
+          px[i + 2] = 255;
+          px[i + 3] = a;
+        }
+        fctx.putImageData(idata, 0, 0);
         const stored = storedFromAlphaCanvas(full);
         if (!stored) {
-          showCropNotice("背景除去の結果が空でした");
+          showCropNotice("自動選択の結果が空でした");
           return;
         }
-        clearCropSelection();
-        insertStoredLayerAboveActive(stored);
+        // The mask becomes the selection: the polygon is
+        // cleared and the crop tool is in selection mode.
+        cropPointsRef.current = [];
+        cropMaskRef.current = stored;
+        cropClosedRef.current = true;
+        setCropClosed(true);
+        setCropUsable(true);
+        setCropModeBoth("select");
+        renderCropOverlay();
       };
-      img.onerror = () => showCropNotice("背景除去に失敗しました");
+      img.onerror = () => showCropNotice("自動選択に失敗しました");
       img.src = `data:image/png;base64,${res.imageBase64}`;
     },
-    onError: () => showCropNotice("背景除去に失敗しました"),
+    onError: () => showCropNotice("自動選択に失敗しました"),
   });
 
-  function doRemoveBackground() {
+  function doAutoSelect(model: string) {
     const src = drawCurrentRef.current;
     if (!src || removeBg.isPending) return;
-    if (drawLayerOrderRef.current.length >= DRAW_LAYER_MAX) return;
+    setAutoSelectOpen(false);
     const url = src.toDataURL("image/png");
-    removeBg.mutate(url.slice(url.indexOf(",") + 1));
+    removeBg.mutate({
+      imageBase64: url.slice(url.indexOf(",") + 1),
+      model,
+    });
   }
 
   // The popup's モード button: toggle the crop tool between
@@ -6090,6 +6173,7 @@ export function App() {
     cropTapRef.current = null;
     const next = cropModeRef.current === "select" ? "move" : "select";
     setCropModeBoth(next);
+    setAutoSelectOpen(false);
     if (next === "move") clearCropSelection();
     renderCropOverlay();
     renderDrawBBoxOverlay();
@@ -10650,6 +10734,43 @@ export function App() {
                       {cropNotice}
                     </p>
                   )}
+                  {removeBg.isPending && (
+                    <div
+                      className="absolute inset-0 z-30 flex items-center justify-center"
+                      style={{ background: "rgba(0, 0, 0, 0.25)" }}
+                      role="status"
+                      aria-label="自動選択の処理中"
+                    >
+                      <p className="border border-[var(--border)] bg-[var(--surface)] px-4 py-2 text-sm font-semibold">
+                        処理中...
+                      </p>
+                    </div>
+                  )}
+                  {cropOpen && autoSelectOpen && (
+                    <div
+                      className="absolute inset-x-0 z-20 border-t border-[var(--border)] bg-[var(--surface)]"
+                      role="group"
+                      aria-label="自動選択のモデル"
+                      style={{ bottom: "7.75rem" }}
+                    >
+                      <div className="grid grid-cols-2">
+                        {AUTO_SELECT_MODELS.map((m) => (
+                          <button
+                            key={m.id}
+                            type="button"
+                            aria-label={m.id}
+                            disabled={removeBg.isPending}
+                            onClick={() => doAutoSelect(m.id)}
+                            className="flex items-baseline justify-center gap-1.5 px-1 py-0 disabled:opacity-50"
+                            style={{ minHeight: "2.75rem" }}
+                          >
+                            <span className="text-sm font-semibold">{m.id}</span>
+                            <span className="text-xs text-[var(--dim)]">（{m.label}）</span>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
                   {cropOpen && (
                     <div
                       className="absolute inset-x-0 z-10 border-t border-[var(--border)] bg-[var(--surface)]"
@@ -10658,6 +10779,24 @@ export function App() {
                       style={{ bottom: "4.25rem" }}
                     >
                       <div className="grid grid-cols-5">
+                        <button
+                          type="button"
+                          aria-label="自動選択"
+                          aria-expanded={autoSelectOpen}
+                          disabled={
+                            removeBg.isPending ||
+                            !(drawLayers.find((l) => l.id === activeDrawLayerId)?.painted ?? false)
+                          }
+                          onClick={() => setAutoSelectOpen((v) => !v)}
+                          className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 text-xs font-semibold disabled:opacity-50"
+                          style={{ minHeight: "3.25rem" }}
+                        >
+                          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                            <path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2" />
+                            <circle cx="12" cy="7" r="4" />
+                          </svg>
+                          自動選択
+                        </button>
                         <button
                           type="button"
                           aria-label="選択範囲を切り取り"
@@ -10688,24 +10827,6 @@ export function App() {
                             <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
                           </svg>
                           コピー
-                        </button>
-                        <button
-                          type="button"
-                          aria-label="背景除去"
-                          disabled={
-                            removeBg.isPending ||
-                            drawLayers.length >= DRAW_LAYER_MAX ||
-                            !(drawLayers.find((l) => l.id === activeDrawLayerId)?.painted ?? false)
-                          }
-                          onClick={doRemoveBackground}
-                          className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 text-xs font-semibold disabled:opacity-50"
-                          style={{ minHeight: "3.25rem" }}
-                        >
-                          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                            <path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2" />
-                            <circle cx="12" cy="7" r="4" />
-                          </svg>
-                          背景除去
                         </button>
                         <button
                           type="button"
