@@ -761,14 +761,228 @@ const PIXEL_SIZES: number[] = [1024, 1280, 1440];
 // The Inpaint mask brush uses the same list; its blur gets a
 // smaller stepped list of its own (the value is a mask-blur px).
 const DRAW_BRUSH_SIZES: number[] = [1, 2, 4, 7, 10, 15, 20, 40, 70, 100, 250];
-// Draw tool types: the type IS the alpha choice (the type
-// popup replaced the alpha slider). Each mode has its own
-// list; the selected type is remembered per mode through the
-// mode settings' alpha slot.
-const DRAW_PEN_TYPE_ALPHAS: number[] = [100, 75, 50, 25];
-const DRAW_ERASER_TYPE_ALPHAS: number[] = [100, 25];
-function drawTypeName(tool: "pen" | "eraser", alpha: number): string {
-  return tool === "pen" ? `${alpha}%サインペン` : `${alpha}%消しゴム`;
+// Draw tool types. Each mode has its own list, and the
+// selected type is remembered per mode. Line types carry
+// only an alpha; stamp types additionally name a stamp
+// bitmap that is dabbed along the stroke path.
+type DrawStampKind = "nijimiS" | "nijimiL" | "kumo";
+type DrawPenType = {
+  id: string;
+  name: string;
+  alpha: number;
+  stamp: DrawStampKind | null;
+};
+const DRAW_PEN_TYPES: DrawPenType[] = [
+  { id: "sign", name: "サインペン", alpha: 100, stamp: null },
+  { id: "sign75", name: "75%サインペン", alpha: 75, stamp: null },
+  { id: "sign50", name: "50%サインペン", alpha: 50, stamp: null },
+  { id: "sign25", name: "25%サインペン", alpha: 25, stamp: null },
+  { id: "nijimiS", name: "にじみペン小", alpha: 100, stamp: "nijimiS" },
+  { id: "nijimiL", name: "にじみペン大", alpha: 100, stamp: "nijimiL" },
+  { id: "kumo", name: "雲ペン", alpha: 100, stamp: "kumo" },
+];
+type DrawEraserType = { id: string; name: string; alpha: number };
+const DRAW_ERASER_TYPES: DrawEraserType[] = [
+  { id: "e100", name: "100%消しゴム", alpha: 100 },
+  { id: "e25", name: "25%消しゴム", alpha: 25 },
+];
+
+// --- Stamp pen ------------------------------------------------
+// A stamp bitmap is a 256x256 white-plus-alpha mask generated
+// at runtime (see the format note in the tech memo): the RGB
+// is plain white and the shape lives in the alpha channel; the
+// pen color is tinted in at draw time. All stamp kinds share
+// the "50%径" profile — alpha 100% out to 50% of the radius,
+// then a normalized exponential falloff to 0 at the rim:
+// にじみペン小 k=4 (tight bleed), にじみペン大 k=1 (wide
+// bleed), 雲ペン k=1 multiplied by Perlin noise (fBm, seed 42)
+// and dabbed with a random rotation per stamp so the noise
+// pattern does not repeat visibly along the stroke.
+const STAMP_SIZE = 256;
+
+function stampFalloff(rFrac: number, solid: number, k: number): number {
+  if (rFrac <= solid) return 1;
+  if (rFrac >= 1) return 0;
+  const t = (rFrac - solid) / (1 - solid);
+  return (Math.exp(-k * t) - Math.exp(-k)) / (1 - Math.exp(-k));
+}
+
+function mulberry32(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+// Classic 2D Perlin noise over a seeded permutation, sampled
+// as fBm. Used once to build the 雲ペン mask.
+function makePerlinField(size: number, seed: number): Float32Array {
+  const rand = mulberry32(seed);
+  const perm = new Uint8Array(512);
+  const base = Array.from({ length: 256 }, (_, i) => i);
+  for (let i = 255; i > 0; i--) {
+    const j = Math.floor(rand() * (i + 1));
+    const tmp = base[i] as number;
+    base[i] = base[j] as number;
+    base[j] = tmp;
+  }
+  for (let i = 0; i < 512; i++) perm[i] = base[i & 255] as number;
+  const grad = (h: number, x: number, y: number): number => {
+    switch (h & 7) {
+      case 0: return x + y;
+      case 1: return x - y;
+      case 2: return -x + y;
+      case 3: return -x - y;
+      case 4: return x;
+      case 5: return -x;
+      case 6: return y;
+      default: return -y;
+    }
+  };
+  const fade = (t: number) => t * t * t * (t * (t * 6 - 15) + 10);
+  const noise2 = (x: number, y: number): number => {
+    const X = Math.floor(x) & 255;
+    const Y = Math.floor(y) & 255;
+    const xf = x - Math.floor(x);
+    const yf = y - Math.floor(y);
+    const u = fade(xf);
+    const v = fade(yf);
+    const aa = perm[(perm[X] as number) + Y] as number;
+    const ab = perm[(perm[X] as number) + Y + 1] as number;
+    const ba = perm[(perm[X + 1] as number) + Y] as number;
+    const bb = perm[(perm[X + 1] as number) + Y + 1] as number;
+    const x1 = grad(aa, xf, yf) * (1 - u) + grad(ba, xf - 1, yf) * u;
+    const x2 = grad(ab, xf, yf - 1) * (1 - u) + grad(bb, xf - 1, yf - 1) * u;
+    return x1 * (1 - v) + x2 * v;
+  };
+  const field = new Float32Array(size * size);
+  let min = Infinity;
+  let max = -Infinity;
+  for (let py = 0; py < size; py++) {
+    for (let px = 0; px < size; px++) {
+      let amp = 1;
+      let freq = 6 / size;
+      let sum = 0;
+      let norm = 0;
+      for (let oct = 0; oct < 4; oct++) {
+        sum += amp * noise2(px * freq, py * freq);
+        norm += amp;
+        amp *= 0.5;
+        freq *= 2;
+      }
+      const val = sum / norm;
+      field[py * size + px] = val;
+      if (val < min) min = val;
+      if (val > max) max = val;
+    }
+  }
+  const range = max - min || 1;
+  for (let i = 0; i < field.length; i++) {
+    field[i] = ((field[i] as number) - min) / range;
+  }
+  return field;
+}
+
+const stampMaskCache = new Map<DrawStampKind, HTMLCanvasElement>();
+
+function getStampMask(kind: DrawStampKind): HTMLCanvasElement {
+  const cached = stampMaskCache.get(kind);
+  if (cached) return cached;
+  const canvas = document.createElement("canvas");
+  canvas.width = STAMP_SIZE;
+  canvas.height = STAMP_SIZE;
+  const ctx = canvas.getContext("2d");
+  if (ctx) {
+    const img = ctx.createImageData(STAMP_SIZE, STAMP_SIZE);
+    const k = kind === "nijimiS" ? 4 : 1;
+    const noise = kind === "kumo" ? makePerlinField(STAMP_SIZE, 42) : null;
+    const half = STAMP_SIZE / 2;
+    for (let y = 0; y < STAMP_SIZE; y++) {
+      for (let x = 0; x < STAMP_SIZE; x++) {
+        const idx = y * STAMP_SIZE + x;
+        const d = Math.hypot(x - half + 0.5, y - half + 0.5) / half;
+        let a = stampFalloff(d, 0.5, k);
+        if (noise) a *= noise[idx] as number;
+        const o = idx * 4;
+        img.data[o] = 255;
+        img.data[o + 1] = 255;
+        img.data[o + 2] = 255;
+        img.data[o + 3] = Math.round(255 * Math.max(0, Math.min(1, a)));
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+  }
+  stampMaskCache.set(kind, canvas);
+  return canvas;
+}
+
+const tintedStampCache = new Map<string, HTMLCanvasElement>();
+
+// The stamp mask tinted with a pen color (white RGB pushed
+// through source-in), cached per kind + color.
+function getTintedStamp(kind: DrawStampKind, color: string): HTMLCanvasElement {
+  const key = `${kind}:${color}`;
+  const cached = tintedStampCache.get(key);
+  if (cached) return cached;
+  const canvas = document.createElement("canvas");
+  canvas.width = STAMP_SIZE;
+  canvas.height = STAMP_SIZE;
+  const ctx = canvas.getContext("2d");
+  if (ctx) {
+    ctx.drawImage(getStampMask(kind), 0, 0);
+    ctx.globalCompositeOperation = "source-in";
+    ctx.fillStyle = color;
+    ctx.fillRect(0, 0, STAMP_SIZE, STAMP_SIZE);
+    ctx.globalCompositeOperation = "source-over";
+  }
+  tintedStampCache.set(key, canvas);
+  return canvas;
+}
+
+// Dab placements along a stroke path: the first point, then
+// one dab every 25% of the brush diameter of arc length,
+// carrying the remainder across segments so the density is
+// speed-independent. Angles come from a seeded PRNG (the
+// stroke's seed), so the preview renders and the commit
+// replay produce the identical dab sequence; only 雲ペン
+// consumes the angles.
+function computeStampPlacements(
+  points: { x: number; y: number }[],
+  brush: number,
+  seed: number,
+  randomRotation: boolean,
+): { x: number; y: number; angle: number }[] {
+  const out: { x: number; y: number; angle: number }[] = [];
+  const first = points[0];
+  if (!first) return out;
+  const rand = mulberry32(seed);
+  const nextAngle = () => (randomRotation ? rand() * Math.PI * 2 : 0);
+  out.push({ x: first.x, y: first.y, angle: nextAngle() });
+  const spacing = Math.max(1, (Number(brush) || 24) * 0.25);
+  let since = 0;
+  for (let i = 1; i < points.length; i++) {
+    const from = points[i - 1] as { x: number; y: number };
+    const to = points[i] as { x: number; y: number };
+    const segLen = Math.hypot(to.x - from.x, to.y - from.y);
+    if (segLen <= 0) continue;
+    let walked = 0;
+    while (since + (segLen - walked) >= spacing) {
+      walked += spacing - since;
+      const f = walked / segLen;
+      out.push({
+        x: from.x + (to.x - from.x) * f,
+        y: from.y + (to.y - from.y) * f,
+        angle: nextAngle(),
+      });
+      since = 0;
+    }
+    since += segLen - walked;
+  }
+  return out;
 }
 const MASK_BLUR_SIZES: number[] = [0, 1, 2, 3, 4, 5, 6, 8, 10, 12, 14, 16];
 
@@ -2694,29 +2908,35 @@ export function App() {
       document.removeEventListener("touchend", finish);
     };
   }, [colorPickerOpen]);
-  const [drawAlpha, setDrawAlpha] = useState(100);
   const [drawBrush, setDrawBrush] = useState(20);
   const [drawTool, setDrawTool] = useState<"pen" | "eraser">("pen");
-  // Pen and eraser remember their own brush size / alpha:
-  // switching modes swaps the live values for the incoming
-  // mode's last-used ones.
+  // Pen and eraser each remember their own type: the type
+  // states are per mode, so they persist across mode switches
+  // by construction. The brush size is likewise remembered
+  // per mode — switching swaps the live brush for the
+  // incoming mode's last-used one.
+  const [drawPenTypeId, setDrawPenTypeId] = useState("sign");
+  const [drawEraserTypeId, setDrawEraserTypeId] = useState("e100");
+  const drawPenType =
+    DRAW_PEN_TYPES.find((t) => t.id === drawPenTypeId) ??
+    (DRAW_PEN_TYPES[0] as DrawPenType);
+  const drawEraserType =
+    DRAW_ERASER_TYPES.find((t) => t.id === drawEraserTypeId) ??
+    (DRAW_ERASER_TYPES[0] as DrawEraserType);
+  const drawAlpha =
+    drawTool === "pen" ? drawPenType.alpha : drawEraserType.alpha;
   const drawModeSettingsRef = useRef<{
-    pen: { brush: number; alpha: number };
-    eraser: { brush: number; alpha: number };
+    pen: { brush: number };
+    eraser: { brush: number };
   }>({
-    pen: { brush: 20, alpha: 100 },
-    eraser: { brush: 20, alpha: 100 },
+    pen: { brush: 20 },
+    eraser: { brush: 20 },
   });
 
   function switchDrawTool(next: "pen" | "eraser") {
     if (next === drawTool) return;
-    drawModeSettingsRef.current[drawTool] = {
-      brush: drawBrush,
-      alpha: drawAlpha,
-    };
-    const s = drawModeSettingsRef.current[next];
-    setDrawBrush(s.brush);
-    setDrawAlpha(s.alpha);
+    drawModeSettingsRef.current[drawTool] = { brush: drawBrush };
+    setDrawBrush(drawModeSettingsRef.current[next].brush);
     setDrawTool(next);
   }
   // Long-press eyedropper: a press held ~500ms without moving
@@ -2858,6 +3078,8 @@ export function App() {
     alpha: number;
     brush: number;
     scale: number;
+    stamp: DrawStampKind | null;
+    seed: number;
   } | null>(null);
   const drawDrawingRef = useRef(false);
   const drawLastPointRef = useRef<{ x: number; y: number } | null>(null);
@@ -4471,6 +4693,42 @@ export function App() {
     ctx.globalAlpha = 1;
   }
 
+  // Dabs the stroke's stamp bitmap along its path. Shared by
+  // the preview render and the commit, so both place the
+  // identical dabs (same seeded placements).
+  function drawStampPlacements(
+    ctx: CanvasRenderingContext2D,
+    points: { x: number; y: number }[],
+    style: {
+      stamp: DrawStampKind | null;
+      color: string;
+      alpha: number;
+      brush: number;
+      seed: number;
+    },
+  ) {
+    if (!style.stamp) return;
+    const placements = computeStampPlacements(
+      points,
+      style.brush,
+      style.seed,
+      style.stamp === "kumo",
+    );
+    const tinted = getTintedStamp(style.stamp, style.color);
+    const d = Number(style.brush) || 24;
+    ctx.save();
+    ctx.globalAlpha = Math.max(0, Math.min(100, style.alpha)) / 100;
+    ctx.globalCompositeOperation = "source-over";
+    for (const p of placements) {
+      ctx.save();
+      ctx.translate(p.x, p.y);
+      if (p.angle) ctx.rotate(p.angle);
+      ctx.drawImage(tinted, -d / 2, -d / 2, d, d);
+      ctx.restore();
+    }
+    ctx.restore();
+  }
+
   function renderDrawPreview() {
     const disp = drawPreviewRef.current;
     if (!disp) return;
@@ -4480,7 +4738,11 @@ export function App() {
     const style = drawStrokeStyleRef.current;
     const points = drawPointsRef.current;
     if (!style || points.length === 0) return;
-    strokeDrawPath(ctx, points, style);
+    if (style.stamp) {
+      drawStampPlacements(ctx, points, style);
+    } else {
+      strokeDrawPath(ctx, points, style);
+    }
   }
 
   // Drops the in-progress pen stroke without touching the layer
@@ -5718,7 +5980,11 @@ export function App() {
       if (touches) {
         const ctx = canvas.getContext("2d");
         if (ctx) {
-          strokeDrawPath(ctx, points, style);
+          if (style.stamp) {
+            drawStampPlacements(ctx, points, style);
+          } else {
+            strokeDrawPath(ctx, points, style);
+          }
           expandDrawBBox(points, style.brush);
           committed = true;
         }
@@ -5823,6 +6089,8 @@ export function App() {
         alpha: drawAlpha,
         brush: drawBrush,
         scale: point.scale,
+        stamp: drawPenType.stamp,
+        seed: (Math.random() * 0xffffffff) >>> 0,
       };
       renderDrawPreview();
     }
@@ -9912,33 +10180,46 @@ export function App() {
                       style={{ bottom: "8rem" }}
                     >
                       {(drawTool === "pen"
-                        ? DRAW_PEN_TYPE_ALPHAS
-                        : DRAW_ERASER_TYPE_ALPHAS
-                      ).map((a) => (
-                        <button
-                          key={a}
-                          type="button"
-                          aria-label={drawTypeName(drawTool, a)}
-                          aria-pressed={drawAlpha === a}
-                          onClick={() => {
-                            setDrawAlpha(a);
-                            setDrawTypeOpen(false);
-                          }}
-                          className="flex w-full items-center px-4 py-0 text-left"
-                          style={{
-                            minHeight: "2.5rem",
-                            fontWeight: drawAlpha === a ? 700 : 400,
-                            backgroundColor:
-                              drawAlpha === a
+                        ? DRAW_PEN_TYPES.map((t) => ({
+                            id: t.id,
+                            name: t.name,
+                          }))
+                        : DRAW_ERASER_TYPES.map((t) => ({
+                            id: t.id,
+                            name: t.name,
+                          }))
+                      ).map((t) => {
+                        const selected =
+                          drawTool === "pen"
+                            ? drawPenTypeId === t.id
+                            : drawEraserTypeId === t.id;
+                        return (
+                          <button
+                            key={t.id}
+                            type="button"
+                            aria-label={t.name}
+                            aria-pressed={selected}
+                            onClick={() => {
+                              if (drawTool === "pen") {
+                                setDrawPenTypeId(t.id);
+                              } else {
+                                setDrawEraserTypeId(t.id);
+                              }
+                              setDrawTypeOpen(false);
+                            }}
+                            className="flex w-full items-center px-4 py-0 text-left"
+                            style={{
+                              minHeight: "2.5rem",
+                              fontWeight: selected ? 700 : 400,
+                              backgroundColor: selected
                                 ? "var(--surface-alt)"
                                 : undefined,
-                          }}
-                        >
-                          <span className="text-sm">
-                            {drawTypeName(drawTool, a)}
-                          </span>
-                        </button>
-                      ))}
+                            }}
+                          >
+                            <span className="text-sm">{t.name}</span>
+                          </button>
+                        );
+                      })}
                     </div>
                   )}
                   {drawOpen && (
@@ -9983,7 +10264,9 @@ export function App() {
                       >
                         <span className="text-xs font-semibold leading-none">種類</span>
                         <span className="text-xs font-semibold leading-tight">
-                          {drawTypeName(drawTool, drawAlpha)}
+                          {drawTool === "pen"
+                            ? drawPenType.name
+                            : drawEraserType.name}
                         </span>
                       </button>
                       <label
