@@ -785,11 +785,18 @@ type DrawPenType = {
   multiplePerlin: boolean;
   distanceRate: number;
 };
+// Sign pens: the per-dab alpha is derived so that 8
+// overlapping dabs build up to the named coverage —
+// 1 - (1 - a)^8 = target. At distanceRate 0.125 a point on a
+// stroke is covered by about 8 dabs, so one pass of the pen
+// lays down the named alpha.
+const alphaFor8Overlaps = (target: number) =>
+  1 - Math.pow(1 - target, 1 / 8);
 const DRAW_PEN_TYPES: DrawPenType[] = [
   { id: "sign", name: "サインペン", blurRate: 0, blurOffset: 0, alpha: 1, multiplePerlin: false, distanceRate: 0.125 },
-  { id: "sign75", name: "75%サインペン", blurRate: 0, blurOffset: 0, alpha: 0.75, multiplePerlin: false, distanceRate: 0.125 },
-  { id: "sign50", name: "50%サインペン", blurRate: 0, blurOffset: 0, alpha: 0.5, multiplePerlin: false, distanceRate: 0.125 },
-  { id: "sign25", name: "25%サインペン", blurRate: 0, blurOffset: 0, alpha: 0.25, multiplePerlin: false, distanceRate: 0.125 },
+  { id: "sign75", name: "75%サインペン", blurRate: 0, blurOffset: 0, alpha: alphaFor8Overlaps(0.75), multiplePerlin: false, distanceRate: 0.125 },
+  { id: "sign50", name: "50%サインペン", blurRate: 0, blurOffset: 0, alpha: alphaFor8Overlaps(0.5), multiplePerlin: false, distanceRate: 0.125 },
+  { id: "sign25", name: "25%サインペン", blurRate: 0, blurOffset: 0, alpha: alphaFor8Overlaps(0.25), multiplePerlin: false, distanceRate: 0.125 },
   { id: "nijimiS", name: "にじみペン小", blurRate: 0.5, blurOffset: 0, alpha: 1, multiplePerlin: false, distanceRate: 0.25 },
   { id: "nijimiL", name: "にじみペン大", blurRate: 1, blurOffset: 0, alpha: 1, multiplePerlin: false, distanceRate: 0.25 },
   { id: "kumo", name: "雲ペン", blurRate: 1, blurOffset: 0, alpha: 1, multiplePerlin: true, distanceRate: 0.25 },
