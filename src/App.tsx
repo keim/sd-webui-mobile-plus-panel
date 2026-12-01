@@ -6070,6 +6070,17 @@ export function App() {
 
   function onDrawPointerDown(e: ReactPointerEvent<HTMLElement>) {
     if (!drawOpen) return;
+    // Only the primary pointer starts a stroke. On the zoom
+    // area the zoom handler runs BEFORE this one: the second
+    // finger's pointer-down registers the pinch, whose start
+    // callback cancels the first finger's stroke — after
+    // which the "already drawing" guard below no longer
+    // holds, and without the primary check that same event
+    // would start a new stroke for the second finger, with
+    // both fingers' moves feeding it (a line drawn between
+    // the fingers). Over the canvas the draw handler runs
+    // first, which is why the bug only showed in the margin.
+    if (!e.isPrimary) return;
     // A second finger is the start of a pinch, never a stroke.
     if (drawDrawingRef.current) return;
     const point = drawPointFromEvent(e);
@@ -6155,6 +6166,10 @@ export function App() {
 
   function onDrawPointerMove(e: ReactPointerEvent<HTMLElement>) {
     if (!drawDrawingRef.current) return;
+    // A stroke belongs to the primary pointer; moves from any
+    // other pointer (the second finger of a pinch) never feed
+    // it.
+    if (!e.isPrimary) return;
     // Moving more than a few px is a stroke, not a long-press.
     const lp = drawLongPressRef.current;
     if (
@@ -9892,6 +9907,7 @@ export function App() {
               {editorSource.kind !== "none" && editorSource.displayUrl ? (
                 <>
                   <div
+                    data-process-area
                     ref={(el) => {
                       processBoxRef.current = el;
                       processZoom.areaRef.current = el;
