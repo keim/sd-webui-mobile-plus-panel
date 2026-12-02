@@ -2895,6 +2895,9 @@ export function App() {
       dofDepthRef.current = null;
       dofSourceRef.current = null;
       dofFocalRef.current = null;
+      dofPreviewResultRef.current = null;
+      dofDragRef.current = null;
+      setDofPreviewDims(null);
       setDofOpen(false);
       setDofFocal(null);
     }
@@ -3166,6 +3169,18 @@ export function App() {
   const dofDepthRef = useRef<HTMLCanvasElement | null>(null);
   const dofSourceRef = useRef<HTMLCanvasElement | null>(null);
   const dofOverlayRef = useRef<HTMLCanvasElement | null>(null);
+  // Live preview (display-resolution): the last computed
+  // preview result, its dimensions (the preview canvas element
+  // follows them), a version counter that triggers the draw
+  // into the mounted canvas, and the focal drag in flight.
+  // The preview is recomputed ONLY on the focal target's
+  // pointer-up and the strength slider's pointer-up (keim
+  // spec 2026-12-02) — never continuously during a drag.
+  const [dofPreviewDims, setDofPreviewDims] = useState<{ w: number; h: number } | null>(null);
+  const [dofPreviewVersion, setDofPreviewVersion] = useState(0);
+  const dofPreviewResultRef = useRef<HTMLCanvasElement | null>(null);
+  const dofPreviewCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const dofDragRef = useRef<{ pointerId: number } | null>(null);
   const [drawNatural, setDrawNatural] = useState<{ w: number; h: number } | null>(null);
   const [processBox, setProcessBox] = useState<{ w: number; h: number } | null>(null);
   const processBoxRef = useRef<HTMLDivElement | null>(null);
@@ -3191,6 +3206,17 @@ export function App() {
     if (dofOpen) renderDofOverlay();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [processZoom.transform, processBox, dofOpen, dofFocal]);
+  // Draw the latest preview result into the mounted preview
+  // canvas whenever a recompute lands (or it remounts).
+  useEffect(() => {
+    const c = dofPreviewCanvasRef.current;
+    const r = dofPreviewResultRef.current;
+    if (!c || !r) return;
+    const ctx = c.getContext("2d");
+    if (!ctx) return;
+    ctx.clearRect(0, 0, c.width, c.height);
+    ctx.drawImage(r, 0, 0, c.width, c.height);
+  }, [dofPreviewVersion, dofPreviewDims, dofOpen]);
   // The active layer's bbox overlay is screen-sized like the
   // crop overlay: redraw on view changes and on the layer UI
   // syncs that follow every bbox recalculation (stroke
@@ -6000,7 +6026,10 @@ export function App() {
   function onProcessAreaPointerMove(e: ReactPointerEvent<HTMLDivElement>) {
     processZoom.handlers.onPointerMove(e);
     if (e.target !== e.currentTarget) return;
-    if (dofOpen) return;
+    if (dofOpen) {
+      onDofPointerMove(e);
+      return;
+    }
     if (cropOpen) onCropPointerMove(e);
     else onDrawPointerMove(e);
   }
@@ -6008,7 +6037,10 @@ export function App() {
   function onProcessAreaPointerUp(e: ReactPointerEvent<HTMLDivElement>) {
     processZoom.handlers.onPointerUp(e);
     if (e.target !== e.currentTarget) return;
-    if (dofOpen) return;
+    if (dofOpen) {
+      onDofPointerUp(e);
+      return;
+    }
     if (cropOpen) onCropPointerUp(e);
     else onDrawPointerUp(e);
   }
@@ -6016,7 +6048,10 @@ export function App() {
   function onProcessAreaPointerCancel(e: ReactPointerEvent<HTMLDivElement>) {
     processZoom.handlers.onPointerCancel(e);
     if (e.target !== e.currentTarget) return;
-    if (dofOpen) return;
+    if (dofOpen) {
+      onDofPointerCancel();
+      return;
+    }
     if (cropOpen) onCropPointerCancel(e);
     else onDrawPointerCancel(e);
   }
@@ -6352,17 +6387,18 @@ export function App() {
   // layer stack, sends it to the backend's estimateDepth
   // action (Depth Anything V2 Small) and keeps the returned
   // grayscale depth map. A double (white/black) circle on the
-  // image marks the focal point: tapping moves it and samples
-  // the depth there as the focal depth. The control popup
-  // above the filter panel holds a 10-step blur-strength
-  // slider (the maximum blur diameter is 10% of (W + H) / 2,
-  // reached at strength 10 for a pixel at the farthest depth
-  // from the focal value) and a 確定 button. Confirming
-  // composites the blur on the FRONT end (a 4-level blur
-  // pyramid blended per pixel by |depth − focal depth|) and
-  // registers the result as a NEW layer at the top of the
-  // stack, then closes the popup. No live preview: strength
-  // changes apply at 確定.
+  // image marks the focal point: it is DRAGGABLE — a press
+  // sets it, moves follow the finger, and the depth there is
+  // sampled as the focal depth. The control popup above the
+  // filter panel holds a 10-step blur-strength slider (the
+  // maximum blur diameter is 10% of (W + H) / 2, reached at
+  // strength 10 for a pixel at the farthest depth from the
+  // focal value) and a 確定 button. A display-resolution
+  // preview of the blur (built by the same compositor) is
+  // recomputed ONLY on the focal target's pointer-up and the
+  // strength slider's pointer-up. Confirming composites the
+  // blur at full resolution and registers the result as a
+  // NEW layer at the top of the stack, then closes the popup.
   function sampleDofDepth(x: number, y: number): number {
     const depth = dofDepthRef.current;
     if (!depth) return 0;
@@ -6429,8 +6465,13 @@ export function App() {
     ctx.stroke();
   }
 
-  function onDofPointerDown(e: ReactPointerEvent<HTMLElement>) {
-    if (!dofOpen || !e.isPrimary) return;
+  // The focal target is draggable: a press sets the focal
+  // point and starts a drag, moves follow the finger (the
+  // circle and the sampled depth update live), and the
+  // preview is recomputed only when the press is RELEASED
+  // (keim spec 2026-12-02). A second finger (pinch) cancels
+  // the drag without recomputing.
+  function moveDofFocalTo(e: { clientX: number; clientY: number }) {
     const point = drawPointFromEvent(e);
     const disp = drawCurrentRef.current;
     if (!point || !disp) return;
@@ -6441,6 +6482,121 @@ export function App() {
       depth: sampleDofDepth(point.x, point.y),
     });
     renderDofOverlay();
+  }
+
+  function onDofPointerDown(e: ReactPointerEvent<HTMLElement>) {
+    if (!dofOpen || !e.isPrimary) return;
+    if (dofDragRef.current) {
+      // A second finger arrived: this is a pinch, not a drag.
+      dofDragRef.current = null;
+      return;
+    }
+    dofDragRef.current = { pointerId: e.pointerId };
+    moveDofFocalTo(e);
+  }
+
+  function onDofPointerMove(e: ReactPointerEvent<HTMLElement>) {
+    const drag = dofDragRef.current;
+    if (!dofOpen || !drag || drag.pointerId !== e.pointerId || !e.isPrimary) return;
+    moveDofFocalTo(e);
+  }
+
+  function onDofPointerUp(e: ReactPointerEvent<HTMLElement>) {
+    const drag = dofDragRef.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    dofDragRef.current = null;
+    moveDofFocalTo(e);
+    updateDofPreview();
+  }
+
+  function onDofPointerCancel() {
+    dofDragRef.current = null;
+  }
+
+  // The blur composite, shared by the preview (scaled) and
+  // the confirm (scale 1). Works on scaled copies of the
+  // source snapshot and the depth map: the maximum blur
+  // diameter is 10% of (W + H) / 2 of the ORIGINAL image,
+  // scaled by the strength (10 steps) and by the working
+  // scale; per pixel the wanted diameter is that maximum
+  // times |depth − focal depth| / 255, composited from a
+  // 4-level blur pyramid (diameters 0 / D/4 / D/2 / D; canvas
+  // blur's radius is a standard deviation, sigma = D / 2).
+  function buildDofResultCanvas(scale: number): HTMLCanvasElement | null {
+    const src = dofSourceRef.current;
+    const depthCanvas = dofDepthRef.current;
+    const focal = dofFocalRef.current;
+    if (!src || !depthCanvas || !focal) return null;
+    const w = Math.max(1, Math.round(src.width * scale));
+    const h = Math.max(1, Math.round(src.height * scale));
+    const sCan = document.createElement("canvas");
+    sCan.width = w;
+    sCan.height = h;
+    const sctx = sCan.getContext("2d");
+    if (!sctx) return null;
+    sctx.drawImage(src, 0, 0, w, h);
+    const dCan = document.createElement("canvas");
+    dCan.width = w;
+    dCan.height = h;
+    const dctx0 = dCan.getContext("2d");
+    if (!dctx0) return null;
+    dctx0.drawImage(depthCanvas, 0, 0, w, h);
+    const maxDiameter = ((src.width + src.height) / 2) * 0.1 * scale;
+    const diameter = maxDiameter * (dofStrength / 10);
+    const sigmas = [0, diameter / 8, diameter / 4, diameter / 2];
+    const levels: ImageData[] = [];
+    for (const sigma of sigmas) {
+      const c = document.createElement("canvas");
+      c.width = w;
+      c.height = h;
+      const cctx = c.getContext("2d");
+      if (!cctx) return null;
+      if (sigma > 0) cctx.filter = `blur(${sigma}px)`;
+      cctx.drawImage(sCan, 0, 0);
+      cctx.filter = "none";
+      levels.push(cctx.getImageData(0, 0, w, h));
+    }
+    const depthData = dctx0.getImageData(0, 0, w, h).data;
+    const out = document.createElement("canvas");
+    out.width = w;
+    out.height = h;
+    const octx = out.getContext("2d");
+    if (!octx) return null;
+    const outData = octx.createImageData(w, h);
+    const od = outData.data;
+    const levelData = levels.map((l) => l.data);
+    for (let i = 0; i < od.length; i += 4) {
+      const t = Math.abs((depthData[i] ?? 0) - focal.depth) / 255;
+      const pos = t * 3;
+      const li = Math.min(2, Math.floor(pos));
+      const frac = pos - li;
+      const a = levelData[li];
+      const b = levelData[li + 1];
+      if (!a || !b) continue;
+      od[i] = (a[i] ?? 0) * (1 - frac) + (b[i] ?? 0) * frac;
+      od[i + 1] = (a[i + 1] ?? 0) * (1 - frac) + (b[i + 1] ?? 0) * frac;
+      od[i + 2] = (a[i + 2] ?? 0) * (1 - frac) + (b[i + 2] ?? 0) * frac;
+      od[i + 3] = (a[i + 3] ?? 0) * (1 - frac) + (b[i + 3] ?? 0) * frac;
+    }
+    octx.putImageData(outData, 0, 0);
+    return out;
+  }
+
+  // Recompute the display-resolution preview (long edge at
+  // most 512px — the on-screen image is ~400px wide, so this
+  // is representative) and publish it to the preview canvas.
+  // Called when the session opens and on the two pointer-up
+  // timings (focal target, strength slider).
+  function updateDofPreview() {
+    const src = dofSourceRef.current;
+    if (!src || !dofDepthRef.current || !dofFocalRef.current) return;
+
+    const scale = Math.min(1, 512 / Math.max(src.width, src.height));
+    const result = buildDofResultCanvas(scale);
+    if (!result) return;
+    dofPreviewResultRef.current = result;
+    setDofPreviewDims({ w: result.width, h: result.height });
+    setDofPreviewVersion((v) => v + 1);
   }
 
   const estimateDepth = useMutation({
@@ -6469,6 +6625,7 @@ export function App() {
         const cy = depth.height / 2;
         setDofFocalBoth({ x: cx, y: cy, depth: sampleDofDepth(cx, cy) });
         setDofOpen(true);
+        updateDofPreview();
       };
       img.onerror = () => showCropNotice("深度推定に失敗しました");
       img.src = `data:image/png;base64,${res.imageBase64}`;
@@ -6498,6 +6655,9 @@ export function App() {
   function closeDof() {
     dofDepthRef.current = null;
     dofSourceRef.current = null;
+    dofPreviewResultRef.current = null;
+    dofDragRef.current = null;
+    setDofPreviewDims(null);
     setDofFocalBoth(null);
     setDofOpen(false);
   }
@@ -6512,60 +6672,10 @@ export function App() {
       showCropNotice("レイヤーが上限に達しています");
       return;
     }
-    const w = src.width;
-    const h = src.height;
-    // Maximum blur diameter: 10% of (W + H) / 2 at strength
-    // 10; the strength slider scales it linearly (10 steps).
-    const maxDiameter = ((w + h) / 2) * 0.1;
-    const diameter = maxDiameter * (dofStrength / 10);
-    // Blur pyramid: 4 levels whose blur diameters are
-    // 0 / D/4 / D/2 / D (canvas blur's radius is a standard
-    // deviation, so sigma = diameter / 2). Per pixel, the
-    // wanted diameter is D × |depth − focal| / 255 and the
-    // two neighbouring levels are mixed by that fraction.
-    const sigmas = [0, diameter / 8, diameter / 4, diameter / 2];
-    const levels: ImageData[] = [];
-    for (const sigma of sigmas) {
-      const c = document.createElement("canvas");
-      c.width = w;
-      c.height = h;
-      const cctx = c.getContext("2d");
-      if (!cctx) return;
-      if (sigma > 0) cctx.filter = `blur(${sigma}px)`;
-      cctx.drawImage(src, 0, 0);
-      cctx.filter = "none";
-      levels.push(cctx.getImageData(0, 0, w, h));
-    }
-    const dctx = depthCanvas.getContext("2d");
-    if (!dctx) return;
-    const depthData = dctx.getImageData(0, 0, w, h).data;
-    const out = document.createElement("canvas");
-    out.width = w;
-    out.height = h;
-    const octx = out.getContext("2d");
-    if (!octx) return;
-    const outData = octx.createImageData(w, h);
-    const od = outData.data;
-    const l0 = levels[0]?.data;
-    const l1 = levels[1]?.data;
-    const l2 = levels[2]?.data;
-    const l3 = levels[3]?.data;
-    if (!l0 || !l1 || !l2 || !l3) return;
-    const levelData = [l0, l1, l2, l3];
-    for (let i = 0; i < od.length; i += 4) {
-      const t = Math.abs((depthData[i] ?? 0) - focal.depth) / 255;
-      const pos = t * 3;
-      const li = Math.min(2, Math.floor(pos));
-      const frac = pos - li;
-      const a = levelData[li];
-      const b = levelData[li + 1];
-      if (!a || !b) continue;
-      od[i] = (a[i] ?? 0) * (1 - frac) + (b[i] ?? 0) * frac;
-      od[i + 1] = (a[i + 1] ?? 0) * (1 - frac) + (b[i + 1] ?? 0) * frac;
-      od[i + 2] = (a[i + 2] ?? 0) * (1 - frac) + (b[i + 2] ?? 0) * frac;
-      od[i + 3] = (a[i + 3] ?? 0) * (1 - frac) + (b[i + 3] ?? 0) * frac;
-    }
-    octx.putImageData(outData, 0, 0);
+    // Full-resolution composite (the preview uses the same
+    // builder at a reduced scale).
+    const out = buildDofResultCanvas(1);
+    if (!out) return;
     const stored = storedFromAlphaCanvas(out);
     if (!stored) {
       showCropNotice("焦点深度の結果が空でした");
@@ -10746,9 +10856,9 @@ export function App() {
                         width={drawNatural.w}
                         height={drawNatural.h}
                         onPointerDown={dofOpen ? onDofPointerDown : cropOpen ? onCropPointerDown : onDrawPointerDown}
-                        onPointerMove={cropOpen ? onCropPointerMove : onDrawPointerMove}
-                        onPointerUp={cropOpen ? onCropPointerUp : onDrawPointerUp}
-                        onPointerCancel={cropOpen ? onCropPointerCancel : onDrawPointerCancel}
+                        onPointerMove={dofOpen ? onDofPointerMove : cropOpen ? onCropPointerMove : onDrawPointerMove}
+                        onPointerUp={dofOpen ? onDofPointerUp : cropOpen ? onCropPointerUp : onDrawPointerUp}
+                        onPointerCancel={dofOpen ? onDofPointerCancel : cropOpen ? onCropPointerCancel : onDrawPointerCancel}
                         className="absolute"
                         style={{
                           left: drawRect.left,
@@ -10772,6 +10882,24 @@ export function App() {
                         aria-hidden="true"
                         width={drawNatural.w}
                         height={drawNatural.h}
+                        className="absolute"
+                        style={{
+                          left: drawRect.left,
+                          top: drawRect.top,
+                          width: drawRect.w,
+                          height: drawRect.h,
+                          pointerEvents: "none",
+                          transform: processZoom.transform,
+                        }}
+                      />
+                    )}
+                    {dofOpen && dofPreviewDims && drawRect && drawNatural && (
+                      <canvas
+                        ref={dofPreviewCanvasRef}
+                        data-dof-preview="true"
+                        aria-hidden="true"
+                        width={dofPreviewDims.w}
+                        height={dofPreviewDims.h}
                         className="absolute"
                         style={{
                           left: drawRect.left,
@@ -11310,6 +11438,7 @@ export function App() {
                           value={dofStrength}
                           aria-label="ぼかし強度"
                           onChange={(e) => setDofStrength(Number(e.target.value))}
+                          onPointerUp={() => updateDofPreview()}
                           className="w-full"
                           style={{ height: "1.25rem", minHeight: "1.25rem", padding: 0, margin: 0 }}
                         />
