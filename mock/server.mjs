@@ -508,7 +508,7 @@ const ACTIONS = {
       return { ok: false, error: "rembg_not_installed" };
     }
     if (!args.imageBase64) return { ok: false, error: "image required" };
-    const MODELS = ["u2net", "u2netp", "u2net_human_seg", "silueta", "isnet-general-use", "isnet-anime"];
+    const MODELS = ["u2net", "u2net_human_seg", "silueta", "isnet-general-use", "isnet-anime", "birefnet-general", "birefnet-general-lite"];
     const model = args.model || "u2net";
     if (!MODELS.includes(model)) {
       return { ok: false, error: `unknown rembg model: ${model}` };

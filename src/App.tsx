@@ -633,10 +633,12 @@ function styleSummary(
   return parts.join(",");
 }
 
-// Lock badge shown at the top-left of the image that is
+// Badge shown at the top-left of the image that is
 // currently adopted as the img2img source (元画像) in the
 // list views (Editor history panel, List pane, Preview
-// strip) — 2026-11-27.
+// strip) — 2026-11-27. The glyph is the picture icon, the
+// same as the adopt button's (元画像に採用), since
+// 2026-12-02 (keim: a lock read as "locked", not "source").
 function SourceLockBadge() {
   return (
     <span
@@ -655,8 +657,9 @@ function SourceLockBadge() {
         strokeLinecap="round"
         strokeLinejoin="round"
       >
-        <rect x="4" y="11" width="16" height="9" />
-        <path d="M8 11V7a4 4 0 0 1 8 0v4" />
+        <rect width="18" height="18" x="3" y="3" rx="2" ry="2" />
+        <circle cx="9" cy="9" r="2" />
+        <path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21" />
       </svg>
     </span>
   );
@@ -2602,10 +2605,16 @@ export function App() {
   }
 
   // Detach the img2img source image (the source area's ×).
-  // The mode toggle is NOT reset: the area stays on whichever
-  // side the user selected, empty, as the upload target.
+  // Detaching also returns the mode toggle to the txt2img
+  // side (keim, 2026-12-02): with no source image the i2i
+  // side has nothing to work on, so the toggle follows the
+  // detach — the counterpart of the adopt button's switch
+  // to the i2i side. The settings snapshot is saved
+  // immediately, the same discipline as switchToI2iSide.
   function clearSourceImage() {
     setSourceSel(null);
+    markSettingsImmediate();
+    setImg2imgChecked(false);
   }
 
   // 元画像に採用 (the image area's adopt button): copy the image
@@ -6162,11 +6171,12 @@ export function App() {
   // extension is not installed the backend says so and the
   // pane shows the install notice instead.
   const AUTO_SELECT_MODELS: { id: string; label: string }[] = [
+    { id: "birefnet-general", label: "最高品質" },
+    { id: "birefnet-general-lite", label: "高品質高速" },
     { id: "u2net", label: "標準" },
-    { id: "u2netp", label: "軽量" },
+    { id: "isnet-general-use", label: "標準" },
+    { id: "silueta", label: "軽量高速" },
     { id: "u2net_human_seg", label: "人物特化" },
-    { id: "silueta", label: "軽量" },
-    { id: "isnet-general-use", label: "高精度" },
     { id: "isnet-anime", label: "アニメ特化" },
   ];
   const [autoSelectOpen, setAutoSelectOpen] = useState(false);
@@ -9096,9 +9106,9 @@ export function App() {
   // measured rect needed here. Tapping the image opens the
   // Inpaint pane; with no image set, tapping opens the file
   // picker (this area is the Editor's only upload entry point).
-  // The round × at the top-right detaches the source image; the
-  // mode stays on the img2img side, so the area remains as the
-  // upload target.
+  // The round × at the top-right detaches the source image and
+  // returns the mode to txt2img (clearSourceImage), so this
+  // area closes with the detach.
   const sourceImageArea = (
     <div
       className="relative min-h-0 min-w-0 border border-[var(--border)] bg-[var(--surface-alt)]"
@@ -9276,7 +9286,8 @@ export function App() {
   // Automatic switches to the i2i side: uploading, and a user
   // image-list selection (preview-column tap / History pane
   // set). A completed generation's auto-set and the delete-next
-  // load never move this.
+  // load never move this. The one automatic switch back to the
+  // txt2img side: detaching the source image （元画像を外す）.
   const modeSideLabel = img2imgChecked
     ? maskPainted
       ? "inpaint"
@@ -10975,11 +10986,11 @@ export function App() {
                             aria-label={m.id}
                             disabled={removeBg.isPending}
                             onClick={() => doAutoSelect(m.id)}
-                            className="flex items-baseline justify-center gap-1.5 px-1 py-0 disabled:opacity-50"
+                            className="flex items-center justify-center gap-1.5 px-1 py-0 disabled:opacity-50"
                             style={{ minHeight: "2.75rem" }}
                           >
-                            <span className="text-sm font-semibold">{m.id}</span>
-                            <span className="text-xs text-[var(--dim)]">（{m.label}）</span>
+                            <span className="font-semibold">{m.id}</span>
+                            <span className="text-sm text-[var(--dim)]">（{m.label}）</span>
                           </button>
                         ))}
                       </div>
