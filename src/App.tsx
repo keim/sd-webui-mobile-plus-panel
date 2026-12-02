@@ -3169,7 +3169,7 @@ export function App() {
   const dofDepthRef = useRef<HTMLCanvasElement | null>(null);
   const dofSourceRef = useRef<HTMLCanvasElement | null>(null);
   const dofOverlayRef = useRef<HTMLCanvasElement | null>(null);
-  // Live preview (display-resolution): the last computed
+  // Live preview (full resolution): the last computed
   // preview result, its dimensions (the preview canvas element
   // follows them), a version counter that triggers the draw
   // into the mounted canvas, and the focal drag in flight.
@@ -6417,7 +6417,7 @@ export function App() {
   // filter panel holds a 10-step blur-strength slider (the
   // maximum blur diameter is 10% of (W + H) / 2, reached at
   // strength 10 for a pixel at the farthest depth from the
-  // focal value) and a 確定 button. A display-resolution
+  // focal value) and a 確定 button. A full-resolution
   // preview of the blur (built by the same compositor) is
   // recomputed ONLY on the focal target's pointer-up and the
   // strength slider's pointer-up. Confirming composites the
@@ -6606,17 +6606,20 @@ export function App() {
     return out;
   }
 
-  // Recompute the display-resolution preview (long edge at
-  // most 512px — the on-screen image is ~400px wide, so this
-  // is representative) and publish it to the preview canvas.
-  // Called when the session opens and on the two pointer-up
-  // timings (focal target, strength slider).
+  // Recompute the preview and publish it to the preview
+  // canvas. Called when the session opens and on the two
+  // pointer-up timings (focal target, strength slider).
   function updateDofPreview() {
     const src = dofSourceRef.current;
     if (!src || !dofDepthRef.current || !dofFocalRef.current) return;
 
-    const scale = Math.min(1, 512 / Math.max(src.width, src.height));
-    const result = buildDofResultCanvas(scale);
+    // EXPERIMENT (keim, 2026-12-02): the preview is computed
+    // at FULL resolution (scale 1, same as the confirm) to
+    // see how the pointer-up recompute feels on the real
+    // device. It was a display-resolution copy (long edge
+    // 512 px) before; the recompute TIMING is unchanged
+    // (focal pointer-up, slider pointer-up, session start).
+    const result = buildDofResultCanvas(1);
     if (!result) return;
     dofPreviewResultRef.current = result;
     setDofPreviewDims({ w: result.width, h: result.height });
