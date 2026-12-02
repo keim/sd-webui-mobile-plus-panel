@@ -6368,14 +6368,38 @@ export function App() {
       img.onerror = () => showCropNotice("自動選択に失敗しました");
       img.src = `data:image/png;base64,${res.imageBase64}`;
     },
-    onError: () => showCropNotice("自動選択に失敗しました"),
+    onError: (e) =>
+      showCropNotice(
+        e instanceof Error && e.message === "timeout"
+          ? "自動選択がタイムアウトしました（30秒）"
+          : "自動選択に失敗しました",
+      ),
   });
 
   function doAutoSelect(model: string) {
     const src = drawCurrentRef.current;
     if (!src || removeBg.isPending) return;
     setAutoSelectOpen(false);
-    const url = src.toDataURL("image/png");
+    // Send a downscaled JPEG copy, not the full-size PNG
+    // (same fix as estimateDepth, 2026-12-02): the PNG of a
+    // photo is several MB of base64 and the phone-to-host
+    // tunnel leg dominated the wait. Every rembg model
+    // internally works at 1024 px or less (u2net family
+    // 320, birefnet/isnet 1024), so capping the send at
+    // 1024 px on the long edge loses nothing; JPEG goes
+    // over a white background because the layer canvas can
+    // carry alpha. The returned mask is stretched back to
+    // the full source size on arrival.
+    const sendScale = Math.min(1, 1024 / Math.max(src.width, src.height));
+    const send = document.createElement("canvas");
+    send.width = Math.max(1, Math.round(src.width * sendScale));
+    send.height = Math.max(1, Math.round(src.height * sendScale));
+    const sendCtx = send.getContext("2d");
+    if (!sendCtx) return;
+    sendCtx.fillStyle = "#ffffff";
+    sendCtx.fillRect(0, 0, send.width, send.height);
+    sendCtx.drawImage(src, 0, 0, send.width, send.height);
+    const url = send.toDataURL("image/jpeg", 0.85);
     removeBg.mutate({
       imageBase64: url.slice(url.indexOf(",") + 1),
       model,
