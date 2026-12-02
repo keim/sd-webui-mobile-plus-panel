@@ -6568,8 +6568,8 @@ export function App() {
     if (!dctx0) return null;
     dctx0.drawImage(depthCanvas, 0, 0, w, h);
     const maxDiameter = ((src.width + src.height) / 2) * 0.1 * scale;
-    // Strength scale (keim, 2026-12-02): the slider is 11
-    // steps, s = 0..10, and the blur coefficient is
+    // Strength scale (keim, 2026-12-02): the slider runs
+    // s = 0..10 in 0.5 steps, and the blur coefficient is
     // 6 / (11 − s) in the units of the original linear
     // strength (diameter factor = coefficient / 10), with
     // s = 0 = blur off. The curve follows the F-number's
@@ -11499,7 +11499,7 @@ export function App() {
                           type="range"
                           min={0}
                           max={10}
-                          step={1}
+                          step={0.5}
                           value={dofStrength}
                           aria-label="ぼかし強度"
                           onChange={(e) => setDofStrength(Number(e.target.value))}
