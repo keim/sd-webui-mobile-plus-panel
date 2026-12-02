@@ -3163,7 +3163,7 @@ export function App() {
   // value (1..10). Declared here because the overlay-redraw
   // effect below reads dofOpen / dofFocal in its deps.
   const [dofOpen, setDofOpen] = useState(false);
-  const [dofStrength, setDofStrength] = useState(5);
+  const [dofStrength, setDofStrength] = useState(9);
   const [dofFocal, setDofFocal] = useState<{ x: number; y: number; depth: number } | null>(null);
   const dofFocalRef = useRef<{ x: number; y: number; depth: number } | null>(null);
   const dofDepthRef = useRef<HTMLCanvasElement | null>(null);
@@ -6414,10 +6414,12 @@ export function App() {
   // image marks the focal point: it is DRAGGABLE — a press
   // sets it, moves follow the finger, and the depth there is
   // sampled as the focal depth. The control popup above the
-  // filter panel holds a 10-step blur-strength slider (the
-  // maximum blur diameter is 10% of (W + H) / 2, reached at
-  // strength 10 for a pixel at the farthest depth from the
-  // focal value) and a 確定 button. A full-resolution
+  // filter panel holds an 11-step blur-strength slider
+  // (s = 0..10, coefficient 6 / (11 − s), s = 0 is blur
+  // off; the diameter cap is 10% of (W + H) / 2 at
+  // coefficient 10, so the effective maximum at s = 10 is
+  // 60% of the cap, for a pixel at the farthest depth from
+  // the focal value) and a 確定 button. A full-resolution
   // preview of the blur (built by the same compositor) is
   // recomputed ONLY on the focal target's pointer-up and the
   // strength slider's pointer-up. Confirming composites the
@@ -6566,7 +6568,16 @@ export function App() {
     if (!dctx0) return null;
     dctx0.drawImage(depthCanvas, 0, 0, w, h);
     const maxDiameter = ((src.width + src.height) / 2) * 0.1 * scale;
-    const diameter = maxDiameter * (dofStrength / 10);
+    // Strength scale (keim, 2026-12-02): the slider is 11
+    // steps, s = 0..10, and the blur coefficient is
+    // 6 / (11 − s) in the units of the original linear
+    // strength (diameter factor = coefficient / 10), with
+    // s = 0 = blur off. The curve follows the F-number's
+    // 1/N response: the maximum (s = 10, coefficient 6) is
+    // calibrated to about F1.4 in the 50 mm reference
+    // conditions computed when the scale was designed.
+    const coef = dofStrength <= 0 ? 0 : 6 / (11 - dofStrength);
+    const diameter = maxDiameter * (coef / 10);
     const sigmas = [0, diameter / 8, diameter / 4, diameter / 2];
     const levels: ImageData[] = [];
     for (const sigma of sigmas) {
@@ -11486,7 +11497,7 @@ export function App() {
                         <span className="text-xs font-semibold leading-none">ぼかし強度 {dofStrength}</span>
                         <input
                           type="range"
-                          min={1}
+                          min={0}
                           max={10}
                           step={1}
                           value={dofStrength}
