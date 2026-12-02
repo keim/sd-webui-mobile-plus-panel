@@ -26,6 +26,7 @@ export type ApiResponse<A extends keyof Actions> = Actions[A]["response"];
 const ACTION_TIMEOUTS: Record<string, number> = {
   estimateDepth: 30_000,
   removeBackground: 30_000,
+  detectFaces: 30_000,
 };
 
 async function call(action: string, args: unknown): Promise<unknown> {

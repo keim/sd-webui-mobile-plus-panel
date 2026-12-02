@@ -284,6 +284,27 @@ export interface Actions {
     request: { imageBase64: string };
     response: { ok: boolean; error?: string; imageBase64?: string };
   };
+  // Process pane face detection （顔検出）: the current layer's
+  // image goes to the backend, which runs imgutils' anime
+  // face detector (YOLOv8, in the WebUI venv) and returns the
+  // face boxes in NORMALIZED coordinates (fractions of the
+  // sent image) — the pane turns them into the crop
+  // selection. error "imgutils_unavailable" when dghs-imgutils
+  // is not installed in the WebUI venv.
+  detectFaces: {
+    request: { imageBase64: string };
+    response: {
+      ok: boolean;
+      error?: string;
+      faces?: {
+        x: number;
+        y: number;
+        w: number;
+        h: number;
+        confidence: number;
+      }[];
+    };
+  };
   uploadEditorImage: {
     request: {
       // base64 of at most 25 MB of image bytes is ~35M characters.
