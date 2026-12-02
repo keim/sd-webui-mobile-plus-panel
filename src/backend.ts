@@ -20,12 +20,33 @@ export const MOCK_BADGE_LABEL: string | null = null;
 export async function callAction(
   action: string,
   args: unknown,
+  timeoutMs?: number,
 ): Promise<unknown> {
-  const res = await fetch(`./api/${action}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(args ?? {}),
-  });
+  // Optional per-action timeout (api.ts sets one for the
+  // long-running AI actions): abort the fetch and surface a
+  // plain "timeout" error so the UI can say so, instead of
+  // leaving the user staring at a spinner forever.
+  const controller =
+    timeoutMs && timeoutMs > 0 ? new AbortController() : null;
+  const timer = controller
+    ? setTimeout(() => controller.abort(), timeoutMs)
+    : null;
+  let res: Response;
+  try {
+    res = await fetch(`./api/${action}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(args ?? {}),
+      signal: controller?.signal,
+    });
+  } catch (e) {
+    if (controller && (e as { name?: string })?.name === "AbortError") {
+      throw new Error("timeout");
+    }
+    throw e;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
   let body: unknown = null;
   try {
     body = await res.json();

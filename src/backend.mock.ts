@@ -16,6 +16,7 @@ export const MOCK_BADGE_LABEL: string | null =
 export async function callAction(
   action: string,
   args: unknown,
+  _timeoutMs?: number,
 ): Promise<unknown> {
   return callMockAction(action, args);
 }

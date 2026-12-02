@@ -16,8 +16,19 @@ export { IS_MOCK_BUILD, MOCK_BADGE_LABEL } from "./backend";
 export type ApiRequest<A extends keyof Actions> = Actions[A]["request"];
 export type ApiResponse<A extends keyof Actions> = Actions[A]["response"];
 
+// Per-action fetch timeouts (ms). The AI actions move
+// multi-hundred-KB payloads over whatever route the phone
+// has to the WebUI host; without a timeout a stalled route
+// leaves the pane's processing overlay up forever. 30 s is
+// generous against the measured backend times (depth
+// estimation: ~8 s cold including the model load, ~0.1 s
+// warm) while still failing visibly instead of hanging.
+const ACTION_TIMEOUTS: Record<string, number> = {
+  estimateDepth: 30_000,
+};
+
 async function call(action: string, args: unknown): Promise<unknown> {
-  return callAction(action, args);
+  return callAction(action, args, ACTION_TIMEOUTS[action]);
 }
 
 type Api = {

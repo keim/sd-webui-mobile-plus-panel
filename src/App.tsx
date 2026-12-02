@@ -6630,7 +6630,12 @@ export function App() {
       img.onerror = () => showCropNotice("深度推定に失敗しました");
       img.src = `data:image/png;base64,${res.imageBase64}`;
     },
-    onError: () => showCropNotice("深度推定に失敗しました"),
+    onError: (e) =>
+      showCropNotice(
+        e instanceof Error && e.message === "timeout"
+          ? "深度推定がタイムアウトしました（30秒）"
+          : "深度推定に失敗しました",
+      ),
   });
 
   function startDof() {
@@ -6646,7 +6651,27 @@ export function App() {
     if (!fctx) return;
     compositeDrawLayers(fctx, flat.width, flat.height);
     dofSourceRef.current = flat;
-    const url = flat.toDataURL("image/png");
+    // What is SENT is a downscaled JPEG copy, not the PNG:
+    // a full-size photo PNG is several MB of base64 and the
+    // phone-to-host tunnel leg made the initial call take
+    // over a minute (measured 2026-12-02: the backend itself
+    // needs ~8 s cold including the model load and ~0.1 s
+    // warm at 1500x700). The estimator internally works at
+    // ~1106 px on the long edge, so capping the send at
+    // 1024 px loses nothing; JPEG over a white background
+    // (the flattened stack can carry alpha) keeps the
+    // payload in the hundreds of KB. The returned depth map
+    // is stretched back to the full source size on arrival.
+    const sendScale = Math.min(1, 1024 / Math.max(flat.width, flat.height));
+    const send = document.createElement("canvas");
+    send.width = Math.max(1, Math.round(flat.width * sendScale));
+    send.height = Math.max(1, Math.round(flat.height * sendScale));
+    const sendCtx = send.getContext("2d");
+    if (!sendCtx) return;
+    sendCtx.fillStyle = "#ffffff";
+    sendCtx.fillRect(0, 0, send.width, send.height);
+    sendCtx.drawImage(flat, 0, 0, send.width, send.height);
+    const url = send.toDataURL("image/jpeg", 0.85);
     estimateDepth.mutate({
       imageBase64: url.slice(url.indexOf(",") + 1),
     });
