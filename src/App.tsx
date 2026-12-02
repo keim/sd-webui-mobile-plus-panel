@@ -6613,13 +6613,15 @@ export function App() {
     const src = dofSourceRef.current;
     if (!src || !dofDepthRef.current || !dofFocalRef.current) return;
 
-    // EXPERIMENT (keim, 2026-12-02): the preview is computed
-    // at FULL resolution (scale 1, same as the confirm) to
-    // see how the pointer-up recompute feels on the real
-    // device. It was a display-resolution copy (long edge
-    // 512 px) before; the recompute TIMING is unchanged
-    // (focal pointer-up, slider pointer-up, session start).
-    const result = buildDofResultCanvas(1);
+    // Preview resolution (keim, 2026-12-02): full size up
+    // to a 2048 px long edge, capped there for larger
+    // images. (It started as a 512 px display-resolution
+    // copy; the full-size experiment felt fine on the real
+    // device, so the cap was widened to 2048.) The
+    // recompute TIMING is the pointer-up one (focal target,
+    // strength slider, session start).
+    const scale = Math.min(1, 2048 / Math.max(src.width, src.height));
+    const result = buildDofResultCanvas(scale);
     if (!result) return;
     dofPreviewResultRef.current = result;
     setDofPreviewDims({ w: result.width, h: result.height });
