@@ -273,6 +273,17 @@ export interface Actions {
     request: { imageBase64: string; model: string };
     response: { ok: boolean; error?: string; imageBase64?: string };
   };
+  // Process pane focus depth （焦点深度）: the flattened layer
+  // stack goes to the backend, which runs Depth Anything V2
+  // Small (transformers, in the WebUI venv) and returns the
+  // grayscale DEPTH PNG at the input's size. The pane picks a
+  // focal depth from it and composites the blur itself.
+  // error "depth_unavailable" when transformers/torch cannot
+  // be imported in the venv.
+  estimateDepth: {
+    request: { imageBase64: string };
+    response: { ok: boolean; error?: string; imageBase64?: string };
+  };
   uploadEditorImage: {
     request: {
       // base64 of at most 25 MB of image bytes is ~35M characters.

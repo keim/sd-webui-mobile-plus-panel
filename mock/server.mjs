@@ -517,6 +517,14 @@ const ACTIONS = {
     await new Promise((r) => setTimeout(r, 500));
     return { ok: true, imageBase64: MOCK_MASK_PNG_B64 };
   },
+  estimateDepth: async (args) => {
+    if (!args.imageBase64) return { ok: false, error: "image required" };
+    // A short delay so the pane's processing overlay shows.
+    // The canned mask fixture doubles as a depth map (bright
+    // center = one depth, dark surround = another).
+    await new Promise((r) => setTimeout(r, 500));
+    return { ok: true, imageBase64: MOCK_MASK_PNG_B64 };
+  },
   // Mock-only test hook (not a real backend action): flip the
   // simulated rembg availability.
   mockSetRembgAvailable: async (args) => {

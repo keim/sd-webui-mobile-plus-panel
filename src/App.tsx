@@ -2440,6 +2440,12 @@ export function App() {
   type ImageRef = { kind: "job" | "upload"; id: number };
   const [editorSel, setEditorSel] = useState<ImageRef | null>(null);
   const [sourceSel, setSourceSel] = useState<ImageRef | null>(null);
+  // The display JPEG behind the editor's main image: switching
+  // the selection swaps the URL, and an uncached file can take
+  // a moment to arrive. The URL whose load has finished (or
+  // failed) is remembered so the view can show a spinner while
+  // the current URL is still in flight.
+  const [editorImgLoadedUrl, setEditorImgLoadedUrl] = useState<string | null>(null);
   const NONE_SOURCE: EditorSource = {
     kind: "none",
     jobId: null,
@@ -2882,6 +2888,16 @@ export function App() {
 
   function onExitProcessTool(tool: ProcessTool | null) {
     if (tool === "crop") onExitCropTool();
+    if (tool === "filter") {
+      // Leaving the filter tool discards any in-progress
+      // focus-depth session (depth map, source snapshot,
+      // focal point and its control popup).
+      dofDepthRef.current = null;
+      dofSourceRef.current = null;
+      dofFocalRef.current = null;
+      setDofOpen(false);
+      setDofFocal(null);
+    }
   }
 
   function onEnterProcessTool(tool: ProcessTool | null) {
@@ -3137,6 +3153,19 @@ export function App() {
   } | null>(null);
   const drawDrawingRef = useRef(false);
   const drawLastPointRef = useRef<{ x: number; y: number } | null>(null);
+  // Focus depth （焦点深度） session state: while dofOpen, the
+  // depth map and the flattened source snapshot are held in
+  // refs, the focal point (natural coords + its sampled depth
+  // value) in state + ref, and the blur strength is a 10-step
+  // value (1..10). Declared here because the overlay-redraw
+  // effect below reads dofOpen / dofFocal in its deps.
+  const [dofOpen, setDofOpen] = useState(false);
+  const [dofStrength, setDofStrength] = useState(5);
+  const [dofFocal, setDofFocal] = useState<{ x: number; y: number; depth: number } | null>(null);
+  const dofFocalRef = useRef<{ x: number; y: number; depth: number } | null>(null);
+  const dofDepthRef = useRef<HTMLCanvasElement | null>(null);
+  const dofSourceRef = useRef<HTMLCanvasElement | null>(null);
+  const dofOverlayRef = useRef<HTMLCanvasElement | null>(null);
   const [drawNatural, setDrawNatural] = useState<{ w: number; h: number } | null>(null);
   const [processBox, setProcessBox] = useState<{ w: number; h: number } | null>(null);
   const processBoxRef = useRef<HTMLDivElement | null>(null);
@@ -3155,6 +3184,13 @@ export function App() {
   useEffect(() => {
     if (cropOpen) renderCropOverlay();
   }, [processZoom.transform, cropOpen, processBox]);
+  // The focus-depth focal circle is screen-sized like the
+  // crop overlay: redraw it on every view change and whenever
+  // the focal point moves.
+  useEffect(() => {
+    if (dofOpen) renderDofOverlay();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [processZoom.transform, processBox, dofOpen, dofFocal]);
   // The active layer's bbox overlay is screen-sized like the
   // crop overlay: redraw on view changes and on the layer UI
   // syncs that follow every bbox recalculation (stroke
@@ -5953,6 +5989,10 @@ export function App() {
   function onProcessAreaPointerDown(e: ReactPointerEvent<HTMLDivElement>) {
     processZoom.handlers.onPointerDown(e);
     if (e.target !== e.currentTarget) return;
+    if (dofOpen) {
+      onDofPointerDown(e);
+      return;
+    }
     if (cropOpen) onCropPointerDown(e);
     else onDrawPointerDown(e);
   }
@@ -5960,6 +6000,7 @@ export function App() {
   function onProcessAreaPointerMove(e: ReactPointerEvent<HTMLDivElement>) {
     processZoom.handlers.onPointerMove(e);
     if (e.target !== e.currentTarget) return;
+    if (dofOpen) return;
     if (cropOpen) onCropPointerMove(e);
     else onDrawPointerMove(e);
   }
@@ -5967,6 +6008,7 @@ export function App() {
   function onProcessAreaPointerUp(e: ReactPointerEvent<HTMLDivElement>) {
     processZoom.handlers.onPointerUp(e);
     if (e.target !== e.currentTarget) return;
+    if (dofOpen) return;
     if (cropOpen) onCropPointerUp(e);
     else onDrawPointerUp(e);
   }
@@ -5974,6 +6016,7 @@ export function App() {
   function onProcessAreaPointerCancel(e: ReactPointerEvent<HTMLDivElement>) {
     processZoom.handlers.onPointerCancel(e);
     if (e.target !== e.currentTarget) return;
+    if (dofOpen) return;
     if (cropOpen) onCropPointerCancel(e);
     else onDrawPointerCancel(e);
   }
@@ -6302,6 +6345,259 @@ export function App() {
       imageBase64: url.slice(url.indexOf(",") + 1),
       model,
     });
+  }
+
+  // --- Focus depth （焦点深度， 2026-12-02) ---
+  // The filter panel's 焦点深度 button flattens the visible
+  // layer stack, sends it to the backend's estimateDepth
+  // action (Depth Anything V2 Small) and keeps the returned
+  // grayscale depth map. A double (white/black) circle on the
+  // image marks the focal point: tapping moves it and samples
+  // the depth there as the focal depth. The control popup
+  // above the filter panel holds a 10-step blur-strength
+  // slider (the maximum blur diameter is 10% of (W + H) / 2,
+  // reached at strength 10 for a pixel at the farthest depth
+  // from the focal value) and a 確定 button. Confirming
+  // composites the blur on the FRONT end (a 4-level blur
+  // pyramid blended per pixel by |depth − focal depth|) and
+  // registers the result as a NEW layer at the top of the
+  // stack, then closes the popup. No live preview: strength
+  // changes apply at 確定.
+  function sampleDofDepth(x: number, y: number): number {
+    const depth = dofDepthRef.current;
+    if (!depth) return 0;
+    const ctx = depth.getContext("2d");
+    if (!ctx) return 0;
+    const sx = Math.max(0, Math.min(depth.width - 1, Math.round(x)));
+    const sy = Math.max(0, Math.min(depth.height - 1, Math.round(y)));
+    return ctx.getImageData(sx, sy, 1, 1).data[0] ?? 0;
+  }
+
+  function setDofFocalBoth(f: { x: number; y: number; depth: number } | null) {
+    dofFocalRef.current = f;
+    setDofFocal(f);
+  }
+
+  function renderDofOverlay() {
+    const overlay = dofOverlayRef.current;
+    const area = processBoxRef.current;
+    const disp = drawCurrentRef.current;
+    if (!overlay || !area || !disp) return;
+    const ctx = overlay.getContext("2d");
+    if (!ctx) return;
+    const aw = area.clientWidth;
+    const ah = area.clientHeight;
+    if (aw <= 0 || ah <= 0) return;
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const pw = Math.round(aw * dpr);
+    const ph = Math.round(ah * dpr);
+    if (overlay.width !== pw || overlay.height !== ph) {
+      overlay.width = pw;
+      overlay.height = ph;
+    }
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, aw, ah);
+    const focal = dofFocalRef.current;
+    if (!focal || disp.width <= 0) return;
+    const aRect = area.getBoundingClientRect();
+    const cRect = disp.getBoundingClientRect();
+    if (cRect.width <= 0) return;
+    const cx = cRect.left - aRect.left + (focal.x / disp.width) * cRect.width;
+    const cy = cRect.top - aRect.top + (focal.y / disp.height) * cRect.height;
+    // The focal marker: a double circle, each ring a white
+    // line flanked by black (drawn as a thick black stroke
+    // with a thinner white stroke centered on it), so it
+    // stays visible on any image content.
+    for (const r of [18, 11]) {
+      ctx.beginPath();
+      ctx.arc(cx, cy, r, 0, Math.PI * 2);
+      ctx.lineWidth = 3.5;
+      ctx.strokeStyle = "#000000";
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(cx, cy, r, 0, Math.PI * 2);
+      ctx.lineWidth = 1.5;
+      ctx.strokeStyle = "#ffffff";
+      ctx.stroke();
+    }
+    ctx.beginPath();
+    ctx.arc(cx, cy, 1.8, 0, Math.PI * 2);
+    ctx.fillStyle = "#ffffff";
+    ctx.fill();
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = "#000000";
+    ctx.stroke();
+  }
+
+  function onDofPointerDown(e: ReactPointerEvent<HTMLElement>) {
+    if (!dofOpen || !e.isPrimary) return;
+    const point = drawPointFromEvent(e);
+    const disp = drawCurrentRef.current;
+    if (!point || !disp) return;
+    if (point.x < 0 || point.y < 0 || point.x >= disp.width || point.y >= disp.height) return;
+    setDofFocalBoth({
+      x: point.x,
+      y: point.y,
+      depth: sampleDofDepth(point.x, point.y),
+    });
+    renderDofOverlay();
+  }
+
+  const estimateDepth = useMutation({
+    mutationFn: (args: { imageBase64: string }) => api.estimateDepth(args),
+    onSuccess: (res) => {
+      if (!res.ok || !res.imageBase64) {
+        if (res.error === "depth_unavailable") {
+          showCropNotice("深度推定が利用できません");
+        } else {
+          showCropNotice("深度推定に失敗しました");
+        }
+        return;
+      }
+      const img = new Image();
+      img.onload = () => {
+        const src = dofSourceRef.current;
+        if (!src) return;
+        const depth = document.createElement("canvas");
+        depth.width = src.width;
+        depth.height = src.height;
+        const dctx = depth.getContext("2d");
+        if (!dctx) return;
+        dctx.drawImage(img, 0, 0, depth.width, depth.height);
+        dofDepthRef.current = depth;
+        const cx = depth.width / 2;
+        const cy = depth.height / 2;
+        setDofFocalBoth({ x: cx, y: cy, depth: sampleDofDepth(cx, cy) });
+        setDofOpen(true);
+      };
+      img.onerror = () => showCropNotice("深度推定に失敗しました");
+      img.src = `data:image/png;base64,${res.imageBase64}`;
+    },
+    onError: () => showCropNotice("深度推定に失敗しました"),
+  });
+
+  function startDof() {
+    const cur = drawCurrentRef.current;
+    if (!cur || estimateDepth.isPending) return;
+    if (drawLayerOrderRef.current.length >= DRAW_LAYER_MAX) return;
+    // The depth is estimated on — and the blur applied to —
+    // the flattened visible stack (what the user sees).
+    const flat = document.createElement("canvas");
+    flat.width = cur.width;
+    flat.height = cur.height;
+    const fctx = flat.getContext("2d");
+    if (!fctx) return;
+    compositeDrawLayers(fctx, flat.width, flat.height);
+    dofSourceRef.current = flat;
+    const url = flat.toDataURL("image/png");
+    estimateDepth.mutate({
+      imageBase64: url.slice(url.indexOf(",") + 1),
+    });
+  }
+
+  function closeDof() {
+    dofDepthRef.current = null;
+    dofSourceRef.current = null;
+    setDofFocalBoth(null);
+    setDofOpen(false);
+  }
+
+  function confirmDof() {
+    const src = dofSourceRef.current;
+    const depthCanvas = dofDepthRef.current;
+    const focal = dofFocalRef.current;
+    if (!src || !depthCanvas || !focal || dofOpen === false) return;
+    const order = drawLayerOrderRef.current;
+    if (order.length >= DRAW_LAYER_MAX) {
+      showCropNotice("レイヤーが上限に達しています");
+      return;
+    }
+    const w = src.width;
+    const h = src.height;
+    // Maximum blur diameter: 10% of (W + H) / 2 at strength
+    // 10; the strength slider scales it linearly (10 steps).
+    const maxDiameter = ((w + h) / 2) * 0.1;
+    const diameter = maxDiameter * (dofStrength / 10);
+    // Blur pyramid: 4 levels whose blur diameters are
+    // 0 / D/4 / D/2 / D (canvas blur's radius is a standard
+    // deviation, so sigma = diameter / 2). Per pixel, the
+    // wanted diameter is D × |depth − focal| / 255 and the
+    // two neighbouring levels are mixed by that fraction.
+    const sigmas = [0, diameter / 8, diameter / 4, diameter / 2];
+    const levels: ImageData[] = [];
+    for (const sigma of sigmas) {
+      const c = document.createElement("canvas");
+      c.width = w;
+      c.height = h;
+      const cctx = c.getContext("2d");
+      if (!cctx) return;
+      if (sigma > 0) cctx.filter = `blur(${sigma}px)`;
+      cctx.drawImage(src, 0, 0);
+      cctx.filter = "none";
+      levels.push(cctx.getImageData(0, 0, w, h));
+    }
+    const dctx = depthCanvas.getContext("2d");
+    if (!dctx) return;
+    const depthData = dctx.getImageData(0, 0, w, h).data;
+    const out = document.createElement("canvas");
+    out.width = w;
+    out.height = h;
+    const octx = out.getContext("2d");
+    if (!octx) return;
+    const outData = octx.createImageData(w, h);
+    const od = outData.data;
+    const l0 = levels[0]?.data;
+    const l1 = levels[1]?.data;
+    const l2 = levels[2]?.data;
+    const l3 = levels[3]?.data;
+    if (!l0 || !l1 || !l2 || !l3) return;
+    const levelData = [l0, l1, l2, l3];
+    for (let i = 0; i < od.length; i += 4) {
+      const t = Math.abs((depthData[i] ?? 0) - focal.depth) / 255;
+      const pos = t * 3;
+      const li = Math.min(2, Math.floor(pos));
+      const frac = pos - li;
+      const a = levelData[li];
+      const b = levelData[li + 1];
+      if (!a || !b) continue;
+      od[i] = (a[i] ?? 0) * (1 - frac) + (b[i] ?? 0) * frac;
+      od[i + 1] = (a[i + 1] ?? 0) * (1 - frac) + (b[i + 1] ?? 0) * frac;
+      od[i + 2] = (a[i + 2] ?? 0) * (1 - frac) + (b[i + 2] ?? 0) * frac;
+      od[i + 3] = (a[i + 3] ?? 0) * (1 - frac) + (b[i + 3] ?? 0) * frac;
+    }
+    octx.putImageData(outData, 0, 0);
+    const stored = storedFromAlphaCanvas(out);
+    if (!stored) {
+      showCropNotice("焦点深度の結果が空でした");
+      return;
+    }
+    // Register the result as a new layer at the very top and
+    // make it active (same shape as a crop paste).
+    if (drawDrawingRef.current) cancelDrawStrokeForPinch();
+    stashActiveDrawLayer();
+    const id = drawLayerSeqRef.current++;
+    drawLayerDataRef.current.set(id, {
+      stored,
+      cutout: null,
+      bbox: {
+        minX: stored.x,
+        minY: stored.y,
+        maxX: stored.x + stored.w,
+        maxY: stored.y + stored.h,
+      },
+      painted: true,
+      visible: true,
+      blend: "source-over",
+      alpha: 100,
+    });
+    order.push(id);
+    drawActiveLayerRef.current = id;
+    loadDrawLayerToCanvas(id);
+    drawThumbsRef.current.set(id, makeDrawThumb());
+    setDrawPainted(anyDrawLayerPainted());
+    syncDrawLayerUI();
+    rebuildDrawComposites();
+    closeDof();
   }
 
   // The popup's モード button: toggle the crop tool between
@@ -6742,6 +7038,7 @@ export function App() {
     setCropOpen(false);
     setColorPickerOpen(false);
     setDrawTypeOpen(false);
+    closeDof();
     resetDrawLayer();
   }
 
@@ -9200,6 +9497,9 @@ export function App() {
     </div>
   );
 
+  const editorImgLoading =
+    !!editorSource.displayUrl && editorImgLoadedUrl !== editorSource.displayUrl;
+
   const sharedImageDisplay = (
     <div
       ref={editorBoxRef}
@@ -9220,6 +9520,8 @@ export function App() {
               src={editorSource.displayUrl}
               alt="現在の画像"
               className="h-full w-full object-contain"
+              onLoad={() => setEditorImgLoadedUrl(editorSource.displayUrl)}
+              onError={() => setEditorImgLoadedUrl(editorSource.displayUrl)}
             />
           </div>
           <button
@@ -9229,6 +9531,30 @@ export function App() {
             className="absolute inset-0 cursor-pointer bg-transparent"
             style={{ minHeight: 0 }}
           />
+          {editorImgLoading && (
+            <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center">
+              <span
+                role="status"
+                aria-label="画像を読み込み中"
+                className="flex items-center justify-center rounded-full bg-[var(--surface)] text-[var(--text)] shadow-md"
+                style={{ width: "3rem", height: "3rem" }}
+              >
+                <svg
+                  className="animate-spin"
+                  width="24"
+                  height="24"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2.5"
+                  strokeLinecap="round"
+                  aria-hidden="true"
+                >
+                  <path d="M21 12a9 9 0 1 1-6.22-8.56" />
+                </svg>
+              </span>
+            </div>
+          )}
           {editorMaskRect &&
             maskNatural &&
             editorSourceIdentity === sourceIdentity && (
@@ -10419,7 +10745,7 @@ export function App() {
                         aria-label="描画エリア"
                         width={drawNatural.w}
                         height={drawNatural.h}
-                        onPointerDown={cropOpen ? onCropPointerDown : onDrawPointerDown}
+                        onPointerDown={dofOpen ? onDofPointerDown : cropOpen ? onCropPointerDown : onDrawPointerDown}
                         onPointerMove={cropOpen ? onCropPointerMove : onDrawPointerMove}
                         onPointerUp={cropOpen ? onCropPointerUp : onDrawPointerUp}
                         onPointerCancel={cropOpen ? onCropPointerCancel : onDrawPointerCancel}
@@ -10473,6 +10799,15 @@ export function App() {
                       className="pointer-events-none absolute inset-0"
                       style={{ width: "100%", height: "100%" }}
                     />
+                    {dofOpen && (
+                      <canvas
+                        ref={dofOverlayRef}
+                        data-dof-overlay="true"
+                        aria-hidden="true"
+                        className="pointer-events-none absolute inset-0"
+                        style={{ width: "100%", height: "100%" }}
+                      />
+                    )}
                     {drawBrushChanging && (
                       <div
                         aria-hidden="true"
@@ -10958,6 +11293,38 @@ export function App() {
                       ))}
                     </div>
                   )}
+                  {dofOpen && (
+                    <div
+                      className="absolute inset-x-0 z-20 grid border-t border-[var(--border)] bg-[var(--surface)]"
+                      role="group"
+                      aria-label="焦点深度の調整"
+                      style={{ bottom: "7.75rem", gridTemplateColumns: "4fr 1fr" }}
+                    >
+                      <label className="flex flex-col items-center justify-center gap-0.5 px-2 py-0" style={{ minHeight: "3.25rem" }}>
+                        <span className="text-xs font-semibold leading-none">ぼかし強度 {dofStrength}</span>
+                        <input
+                          type="range"
+                          min={1}
+                          max={10}
+                          step={1}
+                          value={dofStrength}
+                          aria-label="ぼかし強度"
+                          onChange={(e) => setDofStrength(Number(e.target.value))}
+                          className="w-full"
+                          style={{ height: "1.25rem", minHeight: "1.25rem", padding: 0, margin: 0 }}
+                        />
+                      </label>
+                      <button
+                        type="button"
+                        aria-label="焦点深度を確定"
+                        onClick={() => confirmDof()}
+                        className="flex items-center justify-center px-1 py-0 font-semibold"
+                        style={{ minHeight: "3.25rem" }}
+                      >
+                        確定
+                      </button>
+                    </div>
+                  )}
                   {filterOpen && (
                     <div
                       className="absolute inset-x-0 z-10 grid border-t border-[var(--border)] bg-[var(--surface)]"
@@ -10984,8 +11351,9 @@ export function App() {
                       <button
                         type="button"
                         aria-label="焦点深度"
-                        disabled
-                        className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 text-[var(--dim)] disabled:opacity-50"
+                        disabled={estimateDepth.isPending || drawLayers.length >= DRAW_LAYER_MAX}
+                        onClick={() => startDof()}
+                        className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 disabled:opacity-50"
                         style={{ minHeight: "3.25rem" }}
                       >
                         <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -11041,6 +11409,18 @@ export function App() {
                       style={{ background: "rgba(0, 0, 0, 0.25)" }}
                       role="status"
                       aria-label="自動選択の処理中"
+                    >
+                      <p className="border border-[var(--border)] bg-[var(--surface)] px-4 py-2 text-sm font-semibold">
+                        処理中...
+                      </p>
+                    </div>
+                  )}
+                  {estimateDepth.isPending && (
+                    <div
+                      className="absolute inset-0 z-30 flex items-center justify-center"
+                      style={{ background: "rgba(0, 0, 0, 0.25)" }}
+                      role="status"
+                      aria-label="焦点深度の処理中"
                     >
                       <p className="border border-[var(--border)] bg-[var(--surface)] px-4 py-2 text-sm font-semibold">
                         処理中...
