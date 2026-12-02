@@ -10489,8 +10489,11 @@ export function App() {
                         }}
                       />
                     )}
-                    {/* Layer thumbnail rail: always shown at
-                        the area's bottom-right, lifted one
+                    {/* Layer thumbnail rail: shown at the
+                        area's bottom-right while one of the
+                        draw / adjust / crop / filter tool panels
+                        is open (hidden with no tool open and
+                        while the layer panel is open), lifted one
                         popup row height (53px) above the area's
                         bottom edge so an open tool popup never
                         covers it. Each entry is its own floating
@@ -10506,6 +10509,7 @@ export function App() {
                         a thumbnail activates that layer; the
                         active layer is told apart by its frame
                         thickness alone (3px black vs 1px). */}
+                    {(drawOpen || adjustOpen || cropOpen || filterOpen) && (
                     <div
                       role="group"
                       aria-label="レイヤーサムネイル"
@@ -10607,6 +10611,7 @@ export function App() {
                           );
                         })}
                     </div>
+                    )}
                   </div>
                   {imageNamePlate("left-0", true)}
                   <svg aria-hidden="true" style={{ position: "absolute", width: 0, height: 0 }}>
@@ -10819,7 +10824,7 @@ export function App() {
                     <div
                       className="absolute inset-x-0 z-20 border-t border-[var(--border)] bg-[var(--surface)]"
                       role="group"
-                      aria-label="演算方法の選択"
+                      aria-label="合成の選択"
                       style={{ bottom: "7.75rem" }}
                     >
                       <div className="grid grid-cols-4">
@@ -10858,52 +10863,46 @@ export function App() {
                         gridTemplateColumns: "1fr 1fr 3fr",
                       }}
                     >
-                      <div className="flex flex-col items-center justify-center gap-0.5 px-1" style={{ minHeight: "3.25rem" }}>
+                      <button
+                        type="button"
+                        aria-label="レイヤーの可視切替"
+                        aria-pressed={activeVisible}
+                        onClick={() => toggleDrawLayerVisible(activeDrawLayerId)}
+                        className="flex flex-col items-center justify-center gap-0.5 px-1 py-0"
+                        style={{ minHeight: "3.25rem" }}
+                      >
                         <span className="text-xs font-semibold leading-none">
-                          可視選択
-                        </span>
-                        <button
-                          type="button"
-                          aria-label="レイヤーの可視切替"
-                          aria-pressed={activeVisible}
-                          onClick={() => toggleDrawLayerVisible(activeDrawLayerId)}
-                          className="flex w-full items-center justify-center gap-1 border border-[var(--border)] bg-[var(--surface)] px-1 text-xs font-semibold"
-                          style={{ height: "1.25rem", minHeight: "1.25rem" }}
-                        >
-                          {activeVisible ? (
-                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                              <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z" />
-                              <circle cx="12" cy="12" r="3" />
-                            </svg>
-                          ) : (
-                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                              <path d="M9.88 9.88a3 3 0 1 0 4.24 4.24" />
-                              <path d="M10.73 5.08A10.4 10.4 0 0 1 12 5c6.5 0 10 7 10 7a17.2 17.2 0 0 1-2.16 3.19" />
-                              <path d="M6.61 6.61A13.5 13.5 0 0 0 2 12s3.5 7 10 7a9.7 9.7 0 0 0 5.39-1.61" />
-                              <path d="m2 2 20 20" />
-                            </svg>
-                          )}
                           {activeVisible ? "表示" : "非表示"}
-                        </button>
-                      </div>
-                      <div className="flex flex-col items-center justify-center gap-0.5 px-1" style={{ minHeight: "3.25rem" }}>
-                        <span className="text-xs font-semibold leading-none">
-                          演算方法
                         </span>
-                        <button
-                          type="button"
-                          aria-label="レイヤーの演算方法"
-                          aria-expanded={blendPopupOpen}
-                          onClick={() => setBlendPopupOpen((v) => !v)}
-                          className="flex w-full items-center justify-center gap-1 border border-[var(--border)] bg-[var(--surface)] px-1 text-xs font-semibold"
-                          style={{ height: "1.25rem", minHeight: "1.25rem" }}
-                        >
-                          {DRAW_BLEND_MODES.find((m) => m.value === activeBlend)?.label ?? "通常"}
-                          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                            <path d="m6 9 6 6 6-6" />
+                        {activeVisible ? (
+                          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                            <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z" />
+                            <circle cx="12" cy="12" r="3" />
                           </svg>
-                        </button>
-                      </div>
+                        ) : (
+                          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                            <path d="M9.88 9.88a3 3 0 1 0 4.24 4.24" />
+                            <path d="M10.73 5.08A10.4 10.4 0 0 1 12 5c6.5 0 10 7 10 7a17.2 17.2 0 0 1-2.16 3.19" />
+                            <path d="M6.61 6.61A13.5 13.5 0 0 0 2 12s3.5 7 10 7a9.7 9.7 0 0 0 5.39-1.61" />
+                            <path d="m2 2 20 20" />
+                          </svg>
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        aria-label="レイヤーの合成"
+                        aria-expanded={blendPopupOpen}
+                        onClick={() => setBlendPopupOpen((v) => !v)}
+                        className="flex flex-col items-center justify-center gap-0.5 px-1 py-0"
+                        style={{ minHeight: "3.25rem" }}
+                      >
+                        <span className="text-xs font-semibold leading-none">
+                          合成
+                        </span>
+                        <span className="text-xs font-semibold leading-tight">
+                          {DRAW_BLEND_MODES.find((m) => m.value === activeBlend)?.label ?? "通常"}
+                        </span>
+                      </button>
                       <div className="flex flex-col items-center justify-center gap-0.5 px-1" style={{ minHeight: "3.25rem" }}>
                         <span className="text-xs font-semibold leading-none">
                           アルファ {activeAlpha}%
