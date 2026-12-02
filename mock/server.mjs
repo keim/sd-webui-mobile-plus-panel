@@ -47,10 +47,10 @@ const state = {
   prompt: "",
   saveSettingsCalls: 0,
   savePromptCalls: 0,
-  // sd-webui-rembg presence for the removeBackground action;
-  // tests flip it through the mock-only mockSetRembgInstalled
-  // action to exercise the install-notice path.
-  rembgInstalled: true,
+  // rembg availability for the removeBackground action;
+  // tests flip it through the mock-only mockSetRembgAvailable
+  // action to exercise the unavailable-notice path.
+  rembgAvailable: true,
 };
 
 // Canned rembg MASK for the mock: a 256x256 grayscale PNG,
@@ -504,8 +504,8 @@ const ACTIONS = {
     return { usedParams: job ? job.usedParams : null };
   },
   removeBackground: async (args) => {
-    if (!state.rembgInstalled) {
-      return { ok: false, error: "rembg_not_installed" };
+    if (!state.rembgAvailable) {
+      return { ok: false, error: "rembg_unavailable" };
     }
     if (!args.imageBase64) return { ok: false, error: "image required" };
     const MODELS = ["u2net", "u2net_human_seg", "silueta", "isnet-general-use", "isnet-anime", "birefnet-general", "birefnet-general-lite"];
@@ -518,9 +518,9 @@ const ACTIONS = {
     return { ok: true, imageBase64: MOCK_MASK_PNG_B64 };
   },
   // Mock-only test hook (not a real backend action): flip the
-  // simulated sd-webui-rembg presence.
-  mockSetRembgInstalled: async (args) => {
-    state.rembgInstalled = !!args.installed;
+  // simulated rembg availability.
+  mockSetRembgAvailable: async (args) => {
+    state.rembgAvailable = !!args.available;
     return { ok: true };
   },
   uploadEditorImage: async (args) => {

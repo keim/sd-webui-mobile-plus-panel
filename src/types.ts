@@ -263,11 +263,12 @@ export interface Actions {
     response: { usedParams: string | null };
   };
   // Process pane auto-select: the current layer's PNG goes to
-  // the backend, which relays it to the sd-webui-rembg
-  // extension's /rembg endpoint with return_mask on and the
-  // chosen model, and returns the grayscale MASK PNG — the
-  // pane turns it into the crop selection. error
-  // "rembg_not_installed" when the extension is absent.
+  // the backend, which runs the chosen model locally through
+  // the rembg library and returns the grayscale MASK PNG —
+  // the pane turns it into the crop selection. error
+  // "rembg_unavailable" when rembg is not installed in the
+  // WebUI venv (the extension's install.py adds it at WebUI
+  // startup).
   removeBackground: {
     request: { imageBase64: string; model: string };
     response: { ok: boolean; error?: string; imageBase64?: string };

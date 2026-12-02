@@ -6163,13 +6163,13 @@ export function App() {
   // --- Auto-select （自動選択， 2026-12-02) ---
   // The crop row's leftmost button opens a model popup; the
   // chosen model runs on the CURRENT layer's rendered image
-  // through the backend's removeBackground action
-  // (sd-webui-rembg, return_mask), and the returned mask
+  // through the backend's removeBackground action (the rembg
+  // library, run in the backend), and the returned mask
   // becomes the crop SELECTION (cropMaskRef) — cut / copy /
   // move then work on it like a polygon selection. While the
-  // request runs, a 処理中 overlay blocks the pane. When the
-  // extension is not installed the backend says so and the
-  // pane shows the install notice instead.
+  // request runs, a 処理中 overlay blocks the pane. When rembg
+  // is unavailable in the WebUI venv the backend says so and
+  // the pane shows the unavailable notice instead.
   const AUTO_SELECT_MODELS: { id: string; label: string }[] = [
     { id: "birefnet-general", label: "最高品質" },
     { id: "birefnet-general-lite", label: "高品質高速" },
@@ -6233,8 +6233,8 @@ export function App() {
       api.removeBackground(args),
     onSuccess: (res) => {
       if (!res.ok || !res.imageBase64) {
-        if (res.error === "rembg_not_installed") {
-          showCropNotice("sd-webui-rembg をインストールしてください");
+        if (res.error === "rembg_unavailable") {
+          showCropNotice("rembg が利用できません（WebUI を再起動すると自動インストールされます）");
         } else {
           showCropNotice("自動選択に失敗しました");
         }
