@@ -2820,6 +2820,7 @@ export function App() {
   // percent (-100..100, 0 = untouched). Reset on every entry
   // from the Preview pane.
   const [toneOpen, setToneOpen] = useState(false);
+  const [filterOpen, setFilterOpen] = useState(false);
   const [adjustOpen, setAdjustOpen] = useState(false);
   // The blend-mode list popup inside the adjust popup.
   const [blendPopupOpen, setBlendPopupOpen] = useState(false);
@@ -2854,7 +2855,7 @@ export function App() {
   // changes. The menu buttons just call selectProcessTool.
   // （漫画 is an unimplemented, always-disabled menu slot and
   // has no tool state or lifecycle.)
-  type ProcessTool = "draw" | "adjust" | "tone" | "layer" | "crop";
+  type ProcessTool = "draw" | "adjust" | "tone" | "filter" | "layer" | "crop";
 
   function onEnterDrawTool() {
     // The draw tool always starts with the pen (the eraser
@@ -2889,9 +2890,12 @@ export function App() {
   }
 
   // The process pane's floating tool menu is exclusive: zero or
-  // one tool (draw / adjust / tone / layer / crop) is active at
-  // a time. 調整 edits the active layer (blend mode / opacity);
-  // 色調 is the image tone panel. Toggling a tool off falls
+  // one tool (draw / adjust / tone / filter / layer / crop) is
+  // active at a time. 調整 edits the active layer (blend mode /
+  // opacity); 色調 is the image tone panel (suspended — its
+  // menu slot now hosts フィルタ）; フィルタ is the filter
+  // panel (色補正 / 焦点深度 / ブラー / 輪郭抽出, all
+  // unimplemented for now). Toggling a tool off falls
   // back to the draw tool — except toggling draw itself off,
   // which leaves nothing selected.
   function selectProcessTool(tool: ProcessTool) {
@@ -2899,6 +2903,7 @@ export function App() {
       draw: drawOpen,
       adjust: adjustOpen,
       tone: toneOpen,
+      filter: filterOpen,
       layer: layerOpen,
       crop: cropOpen,
     }[tool];
@@ -2913,11 +2918,13 @@ export function App() {
         ? "adjust"
         : toneOpen
           ? "tone"
-          : layerOpen
-            ? "layer"
-            : cropOpen
-              ? "crop"
-              : null;
+          : filterOpen
+            ? "filter"
+            : layerOpen
+              ? "layer"
+              : cropOpen
+                ? "crop"
+                : null;
     if (current !== next) {
       onExitProcessTool(current);
       onEnterProcessTool(next);
@@ -2925,6 +2932,7 @@ export function App() {
     setDrawOpen(next === "draw");
     setAdjustOpen(next === "adjust");
     setToneOpen(next === "tone");
+    setFilterOpen(next === "filter");
     setLayerOpen(next === "layer");
     setCropOpen(next === "crop");
     setColorPickerOpen(false);
@@ -10951,6 +10959,75 @@ export function App() {
                       ))}
                     </div>
                   )}
+                  {filterOpen && (
+                    <div
+                      className="absolute inset-x-0 z-10 grid border-t border-[var(--border)] bg-[var(--surface)]"
+                      role="group"
+                      aria-label="フィルタ機能"
+                      style={{ bottom: "4.25rem", gridTemplateColumns: "repeat(4, minmax(0, 1fr))" }}
+                    >
+                      <button
+                        type="button"
+                        aria-label="色補正"
+                        disabled
+                        className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 text-[var(--dim)] disabled:opacity-50"
+                        style={{ minHeight: "3.25rem" }}
+                      >
+                        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                          <path d="M12 22C6.49 22 2 17.51 2 12S6.49 2 12 2s10 4.04 10 9c0 3.31-2.69 6-6 6h-1.77c-.28 0-.5.22-.5.5 0 .12.05.23.13.33.41.47.64 1.06.64 1.67A2.5 2.5 0 0 1 12 22z" />
+                          <circle cx="13.5" cy="6.5" r="1" fill="currentColor" stroke="none" />
+                          <circle cx="17.5" cy="10.5" r="1" fill="currentColor" stroke="none" />
+                          <circle cx="8.5" cy="7.5" r="1" fill="currentColor" stroke="none" />
+                          <circle cx="6.5" cy="12.5" r="1" fill="currentColor" stroke="none" />
+                        </svg>
+                        <span className="text-xs font-semibold leading-none">色補正</span>
+                      </button>
+                      <button
+                        type="button"
+                        aria-label="焦点深度"
+                        disabled
+                        className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 text-[var(--dim)] disabled:opacity-50"
+                        style={{ minHeight: "3.25rem" }}
+                      >
+                        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                          <path d="M3 7V5a2 2 0 0 1 2-2h2" />
+                          <path d="M17 3h2a2 2 0 0 1 2 2v2" />
+                          <path d="M21 17v2a2 2 0 0 1-2 2h-2" />
+                          <path d="M7 21H5a2 2 0 0 1-2-2v-2" />
+                          <circle cx="12" cy="12" r="3" />
+                        </svg>
+                        <span className="text-xs font-semibold leading-none">焦点深度</span>
+                      </button>
+                      <button
+                        type="button"
+                        aria-label="ブラー"
+                        disabled
+                        className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 text-[var(--dim)] disabled:opacity-50"
+                        style={{ minHeight: "3.25rem" }}
+                      >
+                        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                          <path d="M12 22a7 7 0 0 0 7-7c0-2-1-3.9-3-5.5s-3.5-4-4-6.5c-.5 2.5-2 4.9-4 6.5C6 11.1 5 13 5 15a7 7 0 0 0 7 7z" />
+                        </svg>
+                        <span className="text-xs font-semibold leading-none">ブラー</span>
+                      </button>
+                      <button
+                        type="button"
+                        aria-label="輪郭抽出"
+                        disabled
+                        className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 text-[var(--dim)] disabled:opacity-50"
+                        style={{ minHeight: "3.25rem" }}
+                      >
+                        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                          <rect x="5" y="5" width="14" height="14" rx="1" />
+                          <circle cx="5" cy="5" r="1.7" fill="currentColor" stroke="none" />
+                          <circle cx="19" cy="5" r="1.7" fill="currentColor" stroke="none" />
+                          <circle cx="5" cy="19" r="1.7" fill="currentColor" stroke="none" />
+                          <circle cx="19" cy="19" r="1.7" fill="currentColor" stroke="none" />
+                        </svg>
+                        <span className="text-xs font-semibold leading-none">輪郭抽出</span>
+                      </button>
+                    </div>
+                  )}
                   {cropNotice && (
                     <p
                       role="status"
@@ -11454,17 +11531,27 @@ export function App() {
                     </button>
                     <button
                       type="button"
-                      aria-label="色調"
-                      disabled
-                      className="flex items-center justify-center rounded-full text-[var(--dim)] disabled:opacity-50"
-                      style={{ width: "3rem", height: "3rem" }}
+                      aria-label="フィルタ"
+                      aria-pressed={filterOpen}
+                      onClick={() => selectProcessTool("filter")}
+                      className="flex items-center justify-center rounded-full disabled:opacity-50"
+                      style={{
+                        width: "3rem",
+                        height: "3rem",
+                        ...(filterOpen
+                          ? { backgroundColor: "var(--accent)", color: "var(--accent-text)" }
+                          : {}),
+                      }}
                     >
                       <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                        <path d="M12 22C6.49 22 2 17.51 2 12S6.49 2 12 2s10 4.04 10 9c0 3.31-2.69 6-6 6h-1.77c-.28 0-.5.22-.5.5 0 .12.05.23.13.33.41.47.64 1.06.64 1.67A2.5 2.5 0 0 1 12 22z" />
-                        <circle cx="13.5" cy="6.5" r="1" fill="currentColor" stroke="none" />
-                        <circle cx="17.5" cy="10.5" r="1" fill="currentColor" stroke="none" />
-                        <circle cx="8.5" cy="7.5" r="1" fill="currentColor" stroke="none" />
-                        <circle cx="6.5" cy="12.5" r="1" fill="currentColor" stroke="none" />
+                        <path d="m21.64 3.64-1.28-1.28a1.21 1.21 0 0 0-1.72 0L2.36 18.64a1.21 1.21 0 0 0 0 1.72l1.28 1.28c.47.47 1.24.47 1.72 0L21.64 5.36a1.21 1.21 0 0 0 0-1.72Z" />
+                        <path d="m14 7 3 3" />
+                        <path d="M5 6v4" />
+                        <path d="M19 14v4" />
+                        <path d="M10 2v2" />
+                        <path d="M7 8H3" />
+                        <path d="M21 16h-4" />
+                        <path d="M11 3H9" />
                       </svg>
                     </button>
                     <button
