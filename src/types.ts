@@ -305,6 +305,13 @@ export interface Actions {
       }[];
     };
   };
+  // Fired (fire-and-forget) when the process pane is left: the
+  // backend shuts the auxiliary inference worker down so the
+  // VRAM its models hold is released before generation runs.
+  releaseAuxWorker: {
+    request: Record<string, never>;
+    response: { ok: boolean; error?: string };
+  };
   uploadEditorImage: {
     request: {
       // base64 of at most 25 MB of image bytes is ~35M characters.

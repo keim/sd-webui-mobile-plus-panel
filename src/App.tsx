@@ -7292,7 +7292,12 @@ export function App() {
   function onExitProcessPane() {
     // Leaving the process pane closes its panels and resets
     // the drawing layers, so no visit state leaks into the
-    // next one (the entry hook rebuilds them anyway).
+    // next one (the entry hook rebuilds them anyway). It
+    // also releases the backend's auxiliary inference worker
+    // (auto-select / depth / face models): the worker lives
+    // for the pane visit and its VRAM is freed here, before
+    // any generation runs.
+    void api.releaseAuxWorker({}).catch(() => {});
     setToneOpen(false);
     setAdjustOpen(false);
     setDrawOpen(false);

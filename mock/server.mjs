@@ -561,6 +561,10 @@ const ACTIONS = {
     state.facesEmpty = !!args.empty;
     return { ok: true };
   },
+  // The real backend runs the AI helpers in a worker process
+  // and shuts it down on this action; the mock has no worker,
+  // so it just acknowledges the client's pane exit.
+  releaseAuxWorker: async () => ({ ok: true }),
   uploadEditorImage: async (args) => {
     const bytes = Buffer.from(args.dataBase64, "base64");
     const isPng = bytes.subarray(0, 4).equals(
