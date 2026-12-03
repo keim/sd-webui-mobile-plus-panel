@@ -6080,13 +6080,57 @@ export function App() {
   // Pinches and drags never qualify, and any open tool
   // disables the gesture entirely (the tools own the image
   // then).
+  //
+  // The navigation itself waits for the CLICK that follows
+  // the pointer-up, never the pointer-up: navigating on the
+  // up lets that click land on whatever the Editor renders
+  // under the finger — its image-area button — which
+  // navigates straight back into this pane (keim's report:
+  // on the image the tap "returned for an instant" and
+  // bounced back; the margin and long-presses escaped
+  // because their clicks missed the button / never fired).
+  // A click dispatched to this pane's own DOM cannot
+  // retarget, so consuming the tap here is final.
   const processTapRef = useRef<{
     pointerId: number;
     x: number;
     y: number;
   } | null>(null);
+  // A tap that completed (pointer-up) and is waiting for
+  // its click to carry out the navigation.
+  const processTapDoneRef = useRef<{
+    x: number;
+    y: number;
+    at: number;
+  } | null>(null);
+  const processTapTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null,
+  );
   const anyProcessToolOpen = () =>
     drawOpen || adjustOpen || toneOpen || filterOpen || layerOpen || cropOpen;
+
+  const clearProcessTapWait = () => {
+    if (processTapTimerRef.current != null) {
+      clearTimeout(processTapTimerRef.current);
+      processTapTimerRef.current = null;
+    }
+    processTapDoneRef.current = null;
+  };
+  const finishProcessTap = () => {
+    clearProcessTapWait();
+    if (!anyProcessToolOpen()) switchTab("editor");
+  };
+
+  function onProcessAreaClick(e: React.MouseEvent<HTMLDivElement>) {
+    const done = processTapDoneRef.current;
+    if (!done) return;
+    if (Date.now() - done.at > 1000) {
+      clearProcessTapWait();
+      return;
+    }
+    if (Math.hypot(e.clientX - done.x, e.clientY - done.y) > 24) return;
+    finishProcessTap();
+  }
 
   // Pointer input for the process pane is captured on the
   // whole zoom area, not just the image canvas: pen strokes
@@ -6101,6 +6145,9 @@ export function App() {
   // (pinch bookkeeping / stroke cancellation).
   function onProcessAreaPointerDown(e: ReactPointerEvent<HTMLDivElement>) {
     processZoom.handlers.onPointerDown(e);
+    // A new press supersedes any tap still waiting for its
+    // click.
+    clearProcessTapWait();
     if (!anyProcessToolOpen() && e.isPrimary && e.button === 0 && processTapRef.current == null) {
       processTapRef.current = {
         pointerId: e.pointerId,
@@ -6146,8 +6193,20 @@ export function App() {
     if (tap && e.pointerId === tap.pointerId) {
       processTapRef.current = null;
       if (!anyProcessToolOpen()) {
-        switchTab("editor");
-        return;
+        // The tap completed; its click (handled by
+        // onProcessAreaClick) carries out the navigation.
+        // The timer is a fallback for environments where
+        // the click never arrives (a canceled pointer-down
+        // can suppress the compatibility mouse events).
+        processTapDoneRef.current = {
+          x: e.clientX,
+          y: e.clientY,
+          at: Date.now(),
+        };
+        if (processTapTimerRef.current != null) {
+          clearTimeout(processTapTimerRef.current);
+        }
+        processTapTimerRef.current = setTimeout(finishProcessTap, 350);
       }
     }
     if (e.target !== e.currentTarget) return;
@@ -10381,6 +10440,13 @@ export function App() {
                   className="absolute z-20 flex flex-col border border-[var(--border)] bg-[var(--surface)] py-1 shadow-lg"
                   style={{
                     width: "13rem",
+                    // The menu opens under the still-pressed
+                    // finger; without this the long-press goes
+                    // on to select the menu's text (keim
+                    // 2026-12-04).
+                    userSelect: "none",
+                    WebkitUserSelect: "none",
+                    WebkitTouchCallout: "none",
                     left: `max(0.25rem, min(${editorImageMenu.x}px, calc(100% - 13.25rem)))`,
                     top: `max(0.25rem, min(${editorImageMenu.y}px, calc(100% - ${itemCount * 44 + 16}px)))`,
                   }}
@@ -11566,6 +11632,7 @@ export function App() {
                     onPointerMove={onProcessAreaPointerMove}
                     onPointerUp={onProcessAreaPointerUp}
                     onPointerCancel={onProcessAreaPointerCancel}
+                    onClick={onProcessAreaClick}
                     className="absolute inset-0 flex items-center justify-center overflow-hidden bg-[var(--surface-alt)]"
                     style={{
                       touchAction: "none",
