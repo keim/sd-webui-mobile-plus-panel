@@ -4703,6 +4703,16 @@ export function App() {
     rebuildDrawComposites();
   }
 
+  // Set a layer's visibility outright (the filter confirm
+  // path rewrites the source layer's state).
+  function setDrawLayerVisible(id: number, visible: boolean) {
+    const data = drawLayerDataRef.current.get(id);
+    if (!data || data.visible === visible) return;
+    data.visible = visible;
+    syncDrawLayerUI();
+    rebuildDrawComposites();
+  }
+
   // The active layer's blend mode / opacity, edited from the
   // 調整 panel. The record is written directly and the UI mirror
   // re-renders; the active canvas follows through its style.
@@ -7202,10 +7212,18 @@ export function App() {
             BLUR_PX_LIST[blurHIdx] ?? 0,
             BLUR_PX_LIST[blurVIdx] ?? 0,
           );
+    // The layer the filter was applied to (still the active
+    // one until the result is inserted above it).
+    const sourceId = drawActiveLayerRef.current;
     if (!out || !insertResultLayerAboveActive(out)) {
       showCropNotice("フィルターの結果が空でした");
       return;
     }
+    // The confirm also rewrites the source layer's own
+    // visibility state (keim 2026-12-03): 色補正 always
+    // hides it; ブラー matches the 元画像表示 toggle state
+    // used while adjusting.
+    setDrawLayerVisible(sourceId, fn === "blur" ? blurShowSource : false);
     closeFilterSession();
   }
 
@@ -12268,7 +12286,7 @@ export function App() {
                         type="button"
                         aria-label="色補正"
                         aria-pressed={filterFunc === "tone"}
-                        disabled={!activePainted}
+                        disabled={!activePainted || !activeVisible}
                         onClick={() => selectFilterFunc("tone")}
                         className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 disabled:opacity-50"
                         style={{
@@ -12292,7 +12310,7 @@ export function App() {
                         type="button"
                         aria-label="焦点深度"
                         aria-pressed={filterFunc === "dof"}
-                        disabled={estimateDepth.isPending || drawLayers.length >= DRAW_LAYER_MAX || !activePainted}
+                        disabled={estimateDepth.isPending || drawLayers.length >= DRAW_LAYER_MAX || !activePainted || !activeVisible}
                         onClick={() => {
                           if (dofOpen) closeFilterSession();
                           else startDof();
@@ -12319,7 +12337,7 @@ export function App() {
                         type="button"
                         aria-label="ブラー"
                         aria-pressed={filterFunc === "blur"}
-                        disabled={!activePainted}
+                        disabled={!activePainted || !activeVisible}
                         onClick={() => selectFilterFunc("blur")}
                         className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 disabled:opacity-50"
                         style={{
