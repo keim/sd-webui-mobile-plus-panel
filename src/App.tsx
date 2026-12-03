@@ -9816,11 +9816,96 @@ export function App() {
       h,
     };
   }
+  // Image-area context menu (keim 2026-12-04): the five
+  // function buttons that used to sit on the Editor image
+  // area （読み込み / 採用 / ダウンロード / 保存 / 削除）
+  // moved into a menu opened by long-pressing the image
+  // area (or right-clicking it). The menu position is the
+  // press point, in image-area coordinates.
+  const [editorImageMenu, setEditorImageMenu] = useState<{
+    x: number;
+    y: number;
+  } | null>(null);
+  const editorPressRef = useRef<{
+    timer: ReturnType<typeof setTimeout> | null;
+    pointerId: number;
+    x: number;
+    y: number;
+  }>({ timer: null, pointerId: -1, x: 0, y: 0 });
+  // The click that follows a long-press (the pointer release
+  // still produces one) is swallowed once, so it neither
+  // navigates nor dismisses the just-opened menu.
+  const editorSuppressTapRef = useRef(false);
+  // Closing the menu also clears the swallow flag: choosing
+  // a menu item must not leave the flag behind to eat the
+  // next genuine area tap.
+  const closeEditorImageMenu = () => {
+    editorSuppressTapRef.current = false;
+    setEditorImageMenu(null);
+  };
+  const cancelEditorPress = () => {
+    if (editorPressRef.current.timer != null) {
+      clearTimeout(editorPressRef.current.timer);
+      editorPressRef.current.timer = null;
+    }
+  };
+  const onEditorAreaPointerDown = (
+    e: React.PointerEvent<HTMLButtonElement>,
+  ) => {
+    if (!e.isPrimary) {
+      cancelEditorPress();
+      return;
+    }
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const x = e.clientX - rect.left;
+    const y = e.clientY - rect.top;
+    cancelEditorPress();
+    editorPressRef.current.pointerId = e.pointerId;
+    editorPressRef.current.x = x;
+    editorPressRef.current.y = y;
+    editorPressRef.current.timer = setTimeout(() => {
+      editorPressRef.current.timer = null;
+      editorSuppressTapRef.current = true;
+      setEditorImageMenu({ x, y });
+    }, 500);
+  };
+  const onEditorAreaPointerMove = (
+    e: React.PointerEvent<HTMLButtonElement>,
+  ) => {
+    const p = editorPressRef.current;
+    if (p.timer == null || e.pointerId !== p.pointerId) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const dx = e.clientX - rect.left - p.x;
+    const dy = e.clientY - rect.top - p.y;
+    if (Math.hypot(dx, dy) > 10) cancelEditorPress();
+  };
+  const onEditorAreaContextMenu = (e: React.MouseEvent) => {
+    e.preventDefault();
+    cancelEditorPress();
+    const rect = e.currentTarget.getBoundingClientRect();
+    setEditorImageMenu({
+      x: e.clientX - rect.left,
+      y: e.clientY - rect.top,
+    });
+  };
+  useEffect(() => {
+    if (tab !== "editor") closeEditorImageMenu();
+  }, [tab]);
   // The area tap target: a transparent full-area button under the
   // overlay buttons. A tap while a parameter popup is open only
   // dismisses it (the general outside-tap rule), never navigates /
-  // opens the picker underneath it.
+  // opens the picker underneath it. The same dismissal applies
+  // to the image menu.
   const onEditorAreaTap = () => {
+    if (editorSuppressTapRef.current) {
+      editorSuppressTapRef.current = false;
+      return;
+    }
+    if (editorImageMenu) {
+      closeEditorImageMenu();
+      return;
+    }
     if (editorPopup != null) {
       setEditorPopup(null);
       return;
@@ -9829,8 +9914,8 @@ export function App() {
       switchTab("process");
     }
   };
-  // ポジティブプロンプトの読み込み (2026-12-01): the image
-  // area button left of 元画像に採用. Loads the selected image's
+  // ポジティブプロンプトの読み込み (2026-12-01; the image
+  // context menu since 2026-12-04). Loads the selected image's
   // positive prompt into the prompt area as-is — the recorded
   // prompt includes template-derived words, and that is fine.
   // A prompt area that already holds text asks first.
@@ -9844,70 +9929,6 @@ export function App() {
     }
     setPrompt(p);
   };
-  const promptLoadButton = (
-    <button
-      type="button"
-      aria-label="ポジティブプロンプトを読み込む"
-      disabled={!editorSource.prompt}
-      onClick={(e) => {
-        e.stopPropagation();
-        loadSelectedPrompt();
-      }}
-      className="flex items-center justify-center border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] rounded-[var(--radius)] disabled:opacity-50"
-      style={{ width: "2.25rem", height: "2.25rem", minHeight: "2.25rem" }}
-    >
-      <svg
-        width="18"
-        height="18"
-        viewBox="0 0 24 24"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="2"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-        aria-hidden="true"
-      >
-        <path d="M4 6h16" />
-        <path d="M4 12h16" />
-        <path d="M4 18h10" />
-      </svg>
-    </button>
-  );
-
-  // 元画像に採用 (adopt as the img2img source): copies the image
-  // area's current image into the source slot and switches the
-  // mode to img2img (the adopt mutation does both). Shown only
-  // in the Editor image area, left of the download button.
-  const adoptSourceButton = (
-    <button
-      type="button"
-      aria-label="元画像に採用"
-      disabled={!editorSel}
-      onClick={(e) => {
-        e.stopPropagation();
-        adoptSource();
-      }}
-      className="flex items-center justify-center border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] rounded-[var(--radius)] disabled:opacity-50"
-      style={{ width: "2.25rem", height: "2.25rem", minHeight: "2.25rem" }}
-    >
-      <svg
-        width="18"
-        height="18"
-        viewBox="0 0 24 24"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="2"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-        aria-hidden="true"
-      >
-        <rect width="18" height="18" x="3" y="3" rx="2" ry="2" />
-        <circle cx="9" cy="9" r="2" />
-        <path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21" />
-      </svg>
-    </button>
-  );
-
   // The Preview pane's leading button: the image area adopt
   // button's icon and dress, but its click adopts AND moves to
   // the Inpaint pane (see adoptForInpaint).
@@ -9940,6 +9961,23 @@ export function App() {
       </svg>
     </button>
   );
+
+  // Save / delete for the image the Editor area shows, shared
+  // by the Preview pane's overlay buttons and the Editor's
+  // image context menu.
+  const saveEditorImage = () => {
+    setSaveNotice(null);
+    setSaveError(null);
+    if (editorSource.kind === "job" && editorSource.jobId != null) {
+      saveImage.mutate(editorSource.jobId);
+    } else if (editorSource.kind === "upload" && editorSource.uploadId != null) {
+      saveUpload.mutate(editorSource.uploadId);
+    }
+  };
+  const askDeleteEditorImage = () => {
+    setUploadError(null);
+    setShowEditorDeleteConfirm(true);
+  };
 
   // The image area's bottom-right button trio (download / save /
   // delete), shared by the Editor image area and the Preview
@@ -9994,16 +10032,7 @@ export function App() {
             disabled={saveImage.isPending || saveUpload.isPending}
             onClick={(e) => {
               e.stopPropagation();
-              setSaveNotice(null);
-              setSaveError(null);
-              if (editorSource.kind === "job" && editorSource.jobId != null) {
-                saveImage.mutate(editorSource.jobId);
-              } else if (
-                editorSource.kind === "upload" &&
-                editorSource.uploadId != null
-              ) {
-                saveUpload.mutate(editorSource.uploadId);
-              }
+              saveEditorImage();
             }}
             className="flex items-center justify-center border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] rounded-[var(--radius)] disabled:opacity-50"
             style={{ width: "2.25rem", height: "2.25rem", minHeight: "2.25rem" }}
@@ -10029,8 +10058,7 @@ export function App() {
             aria-label="この画像を削除"
             onClick={(e) => {
               e.stopPropagation();
-              setUploadError(null);
-              setShowEditorDeleteConfirm(true);
+              askDeleteEditorImage();
             }}
             className="flex items-center justify-center border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] rounded-[var(--radius)]"
             style={{ width: "2.25rem", height: "2.25rem", minHeight: "2.25rem" }}
@@ -10232,8 +10260,13 @@ export function App() {
             type="button"
             aria-label="画像加工を開く"
             onClick={onEditorAreaTap}
+            onPointerDown={onEditorAreaPointerDown}
+            onPointerMove={onEditorAreaPointerMove}
+            onPointerUp={cancelEditorPress}
+            onPointerCancel={cancelEditorPress}
+            onContextMenu={onEditorAreaContextMenu}
             className="absolute inset-0 cursor-pointer bg-transparent"
-            style={{ minHeight: 0 }}
+            style={{ minHeight: 0, WebkitTouchCallout: "none" }}
           />
           {editorImgLoading && (
             <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center">
@@ -10279,12 +10312,139 @@ export function App() {
             />
           )}
           {imageNamePlate("left-0")}
-          {renderEditorImageButtons(
-            <>
-              {promptLoadButton}
-              {adoptSourceButton}
-            </>,
-          )}
+          {editorImageMenu &&
+            ((editorSource.kind === "job" && editorSource.jobId != null) ||
+              editorSource.kind === "upload") &&
+            (() => {
+              const canSaveDelete =
+                (editorSource.kind === "job" && editorSource.jobId != null) ||
+                (editorSource.kind === "upload" &&
+                  editorSource.uploadId != null);
+              const itemCount =
+                2 + (editorSource.imageUrl ? 1 : 0) + (canSaveDelete ? 2 : 0);
+              const menuRowClass =
+                "flex w-full items-center gap-3 px-3 py-0 text-left text-sm disabled:opacity-50";
+              const menuRowStyle = { minHeight: "2.75rem" } as const;
+              return (
+                <div
+                  data-editor-image-menu="true"
+                  role="menu"
+                  aria-label="画像メニュー"
+                  className="absolute z-20 flex flex-col border border-[var(--border)] bg-[var(--surface)] py-1 shadow-lg"
+                  style={{
+                    width: "13rem",
+                    left: `max(0.25rem, min(${editorImageMenu.x}px, calc(100% - 13.25rem)))`,
+                    top: `max(0.25rem, min(${editorImageMenu.y}px, calc(100% - ${itemCount * 44 + 16}px)))`,
+                  }}
+                >
+                  <button
+                    type="button"
+                    role="menuitem"
+                    aria-label="ポジティブプロンプトを読み込む"
+                    disabled={!editorSource.prompt}
+                    onClick={() => {
+                      closeEditorImageMenu();
+                      loadSelectedPrompt();
+                    }}
+                    className={menuRowClass}
+                    style={menuRowStyle}
+                  >
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="shrink-0">
+                      <path d="M4 6h16" />
+                      <path d="M4 12h16" />
+                      <path d="M4 18h10" />
+                    </svg>
+                    <span>プロンプトを読み込む</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    aria-label="元画像に採用"
+                    disabled={!editorSel}
+                    onClick={() => {
+                      closeEditorImageMenu();
+                      adoptSource();
+                    }}
+                    className={menuRowClass}
+                    style={menuRowStyle}
+                  >
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="shrink-0">
+                      <rect width="18" height="18" x="3" y="3" rx="2" ry="2" />
+                      <circle cx="9" cy="9" r="2" />
+                      <path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21" />
+                    </svg>
+                    <span>元画像に採用</span>
+                  </button>
+                  {editorSource.imageUrl && (
+                    <DownloadButton
+                      url={editorSource.imageUrl}
+                      fileName={
+                        editorSource.kind === "job"
+                          ? `${editorSource.jobId}-${editorSource.resultSeed ?? "x"}.png`
+                          : editorImageName
+                      }
+                      ariaLabel="画像をダウンロード"
+                      onSettled={() => {
+                        reconcileAfterDownload();
+                        closeEditorImageMenu();
+                      }}
+                      className={menuRowClass}
+                      style={{ minHeight: "2.75rem", width: "100%" }}
+                    >
+                      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="shrink-0">
+                        <path d="M12 4v11" />
+                        <path d="M7 11l5 5 5-5" />
+                        <path d="M4 20h16" />
+                      </svg>
+                      <span>ダウンロード</span>
+                    </DownloadButton>
+                  )}
+                  {canSaveDelete && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      aria-label="画像を保存"
+                      disabled={saveImage.isPending || saveUpload.isPending}
+                      onClick={() => {
+                        closeEditorImageMenu();
+                        saveEditorImage();
+                      }}
+                      className={menuRowClass}
+                      style={menuRowStyle}
+                    >
+                      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="shrink-0">
+                        <path d="M15.2 3a2 2 0 0 1 1.4.6l3.8 3.8a2 2 0 0 1 .6 1.4V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z" />
+                        <path d="M17 21v-7a1 1 0 0 0-1-1H8a1 1 0 0 0-1 1v7" />
+                        <path d="M7 3v4a1 1 0 0 0 1 1h7" />
+                      </svg>
+                      <span>保存</span>
+                    </button>
+                  )}
+                  {canSaveDelete && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      aria-label="この画像を削除"
+                      onClick={() => {
+                        closeEditorImageMenu();
+                        askDeleteEditorImage();
+                      }}
+                      className={menuRowClass}
+                      style={menuRowStyle}
+                    >
+                      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="shrink-0">
+                        <path d="M4 7h16" />
+                        <path d="M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2" />
+                        <path d="M6.5 7l.8 12.2A1 1 0 0 0 8.3 20h7.4a1 1 0 0 0 1-0.8L17.5 7" />
+                        <path d="M10 11v5" />
+                        <path d="M14 11v5" />
+                      </svg>
+                      <span>削除</span>
+                    </button>
+                  )}
+                </div>
+              );
+            })()}
         </>
       ) : (
         <div className="absolute inset-0 flex items-center justify-center bg-[var(--surface-alt)]">
