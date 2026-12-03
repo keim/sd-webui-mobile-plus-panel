@@ -3212,9 +3212,12 @@ export function App() {
   // Blur link: while on, the vertical length follows the
   // horizontal one (the vertical slider is disabled).
   const [blurLinked, setBlurLinked] = useState(false);
-  // Blur "show source" toggle （元画像表示）: while on, the
-  // blur preview is hidden so the un-blurred source layer
-  // shows instead (a before/after comparison).
+  // Blur "show source" toggle （元画像表示）: the blur
+  // preview stays displayed either way; the toggle only
+  // switches whether the source layer underneath it is
+  // shown (keim 2026-12-03 — same model as 色補正， where
+  // the source layer is hidden during the session; here
+  // it defaults to hidden and the toggle reveals it).
   const [blurShowSource, setBlurShowSource] = useState(false);
   // 色補正 values: the suspended 色調 panel's four sliders,
   // but a SEPARATE state from `tone` — `tone` still feeds
@@ -11415,12 +11418,17 @@ export function App() {
                           height: drawRect.h,
                           pointerEvents: "none",
                           transform: processZoom.transform,
-                          // During a 色補正 session the source
+                          // During a filter session the source
                           // layer itself is hidden (keim
-                          // 2026-12-03): the preview replaces
-                          // it, so semi-transparent pixels do
-                          // not blend with the original.
-                          visibility: activeLayerVisible && filterFunc !== "tone"
+                          // 2026-12-03): for 色補正 always, for
+                          // ブラー unless its 元画像表示 toggle
+                          // is on. The preview stays displayed
+                          // either way; hiding the source keeps
+                          // semi-transparent pixels from
+                          // blending with the original.
+                          visibility: activeLayerVisible &&
+                              filterFunc !== "tone" &&
+                              !(filterFunc === "blur" && !blurShowSource)
                             ? undefined
                             : "hidden",
                           ...activeBlendStyle,
@@ -11506,11 +11514,6 @@ export function App() {
                           height: drawRect.h,
                           pointerEvents: "none",
                           transform: processZoom.transform,
-                          // Blur 元画像表示： while on, hide
-                          // the preview so the source shows.
-                          visibility: filterFunc === "blur" && blurShowSource
-                            ? "hidden"
-                            : undefined,
                         }}
                       />
                     )}
