@@ -768,6 +768,13 @@ const PIXEL_SIZES: number[] = [1024, 1280, 1440];
 // The Inpaint mask brush uses the same list; its blur gets a
 // smaller stepped list of its own (the value is a mask-blur px).
 const DRAW_BRUSH_SIZES: number[] = [1, 2, 4, 7, 10, 15, 20, 40, 70, 100, 250];
+
+// The directional blur's length choices (px at natural
+// size), shared by the filter panel's horizontal / vertical
+// blur controls (keim 2026-12-03).
+const BLUR_PX_LIST: number[] = [
+  0, 1, 2, 3, 4, 5, 6, 8, 10, 12, 15, 20, 25, 30, 40, 60, 90, 120, 150, 200,
+];
 // Draw tool types. Each mode has its own list, and the
 // selected type is remembered per mode. Every pen is a stamp
 // pen described by a parameter set (the pen spec):
@@ -1135,10 +1142,11 @@ function useImageZoom(
     gestureRef.current = null;
   }, [resetKey]);
 
-  // Pinch zoom range: -50% .. +300% (0.5x .. 4x). The view is
-  // re-centered only by the double-tap reset, never mid-gesture.
+  // Pinch zoom range: -50% .. +800% (0.5x .. 8x, keim
+  // 2026-12-03). The view is re-centered only by the
+  // double-tap reset, never mid-gesture.
   const clampView = (v: { scale: number; tx: number; ty: number }) => {
-    const scale = Math.min(4, Math.max(0.5, v.scale));
+    const scale = Math.min(8, Math.max(0.5, v.scale));
     const w = areaRef.current?.clientWidth ?? 0;
     const h = areaRef.current?.clientHeight ?? 0;
     const maxTx = (w * scale) / 2;
@@ -1207,7 +1215,7 @@ function useImageZoom(
           x: (p0.x + p1.x) / 2,
           y: (p0.y + p1.y) / 2,
         };
-        const scale = Math.min(4, Math.max(0.5, g.startScale * (dist / g.startDist)));
+        const scale = Math.min(8, Math.max(0.5, g.startScale * (dist / g.startDist)));
         // The content point that sat under the start focal, and
         // where that focal has travelled to (two-finger pan).
         const px = (g.focal.x - g.startTx) / g.startScale;
@@ -2890,16 +2898,9 @@ export function App() {
     if (tool === "crop") onExitCropTool();
     if (tool === "filter") {
       // Leaving the filter tool discards any in-progress
-      // focus-depth session (depth map, source snapshot,
-      // focal point and its control popup).
-      dofDepthRef.current = null;
-      dofSourceRef.current = null;
-      dofFocalRef.current = null;
-      dofPreviewResultRef.current = null;
-      dofDragRef.current = null;
-      setDofPreviewDims(null);
-      setDofOpen(false);
-      setDofFocal(null);
+      // filter session (focus depth's depth map / source /
+      // focal point, and the tone/blur snapshot + preview).
+      closeFilterSession();
     }
   }
 
@@ -2910,11 +2911,12 @@ export function App() {
 
   // The process pane's floating tool menu is exclusive: zero or
   // one tool (draw / adjust / tone / filter / layer / crop) is
-  // active at a time. 調整 edits the active layer (blend mode /
-  // opacity); 色調 is the image tone panel (suspended — its
-  // menu slot now hosts フィルタ）; フィルタ is the filter
-  // panel (色補正 / 焦点深度 / ブラー / 輪郭抽出, all
-  // unimplemented for now). Toggling a tool off falls
+  // active at a time. プロパティ (adjust) edits the active
+  // layer (visibility / blend mode / opacity); 色調 is the
+  // suspended tone tool (no menu slot; its sliders live on
+  // as the filter's 色補正 with separate state); フィルタ is
+  // the filter panel （色補正 / 焦点深度 / ブラー implemented,
+  // 輪郭抽出 still a placeholder). Toggling a tool off falls
   // back to the draw tool — except toggling draw itself off,
   // which leaves nothing selected.
   function selectProcessTool(tool: ProcessTool) {
@@ -3157,11 +3159,12 @@ export function App() {
   const drawDrawingRef = useRef(false);
   const drawLastPointRef = useRef<{ x: number; y: number } | null>(null);
   // Focus depth （焦点深度） session state: while dofOpen, the
-  // depth map and the flattened source snapshot are held in
-  // refs, the focal point (natural coords + its sampled depth
-  // value) in state + ref, and the blur strength is a 10-step
-  // value (1..10). Declared here because the overlay-redraw
-  // effect below reads dofOpen / dofFocal in its deps.
+  // depth map and the active layer's source snapshot are held
+  // in refs, the focal point (natural coords + its sampled
+  // depth value) in state + ref, and the blur strength is an
+  // F-curve slider value (0..10 in 0.5 steps). Declared here
+  // because the overlay-redraw effect below reads dofOpen /
+  // dofFocal in its deps.
   const [dofOpen, setDofOpen] = useState(false);
   const [dofStrength, setDofStrength] = useState(9);
   const [dofFocal, setDofFocal] = useState<{ x: number; y: number; depth: number } | null>(null);
@@ -3181,6 +3184,42 @@ export function App() {
   const dofPreviewResultRef = useRef<HTMLCanvasElement | null>(null);
   const dofPreviewCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const dofDragRef = useRef<{ pointerId: number } | null>(null);
+  // Filter functions (keim rework 2026-12-03): the filter
+  // panel's functions — 色補正 / 焦点深度 / ブラー — all
+  // operate on the ACTIVE layer only, and while one is
+  // selected the layer thumbnail rail is hidden so the
+  // target layer cannot change mid-operation. Confirming a
+  // function writes its result to a NEW layer directly above
+  // the active one (normal blend, not composited into it).
+  // The tone/blur sessions share one preview canvas and one
+  // source snapshot (the active layer rendered at natural
+  // size when the function was selected); focus depth keeps
+  // its own session state above.
+  type FilterFunc = "tone" | "dof" | "blur";
+  const [filterFunc, setFilterFunc] = useState<FilterFunc | null>(null);
+  const filterSourceRef = useRef<HTMLCanvasElement | null>(null);
+  const [filterPreviewDims, setFilterPreviewDims] = useState<{ w: number; h: number } | null>(null);
+  const [filterPreviewVersion, setFilterPreviewVersion] = useState(0);
+  const filterPreviewResultRef = useRef<HTMLCanvasElement | null>(null);
+  const filterPreviewCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  // Blur parameters: the base-axis angle (0..180 in 5-degree
+  // steps; 0 = horizontal, rotating counterclockwise so 90
+  // is vertical) and the blur lengths along the base /
+  // perpendicular axes, picked from BLUR_PX_LIST by index.
+  const [blurAngle, setBlurAngle] = useState(0);
+  const [blurHIdx, setBlurHIdx] = useState(0);
+  const [blurVIdx, setBlurVIdx] = useState(0);
+  // 色補正 values: the suspended 色調 panel's four sliders,
+  // but a SEPARATE state from `tone` — `tone` still feeds
+  // the save payload (always zeros while its panel is
+  // suspended), and the filter's values must never leak
+  // into a save.
+  const [filterTone, setFilterTone] = useState({
+    brightness: 0,
+    saturation: 0,
+    contrast: 0,
+    temperature: 0,
+  });
   const [drawNatural, setDrawNatural] = useState<{ w: number; h: number } | null>(null);
   const [processBox, setProcessBox] = useState<{ w: number; h: number } | null>(null);
   const processBoxRef = useRef<HTMLDivElement | null>(null);
@@ -3217,6 +3256,16 @@ export function App() {
     ctx.clearRect(0, 0, c.width, c.height);
     ctx.drawImage(r, 0, 0, c.width, c.height);
   }, [dofPreviewVersion, dofPreviewDims, dofOpen]);
+  // Same for the shared tone/blur filter preview canvas.
+  useEffect(() => {
+    const c = filterPreviewCanvasRef.current;
+    const r = filterPreviewResultRef.current;
+    if (!c || !r) return;
+    const ctx = c.getContext("2d");
+    if (!ctx) return;
+    ctx.clearRect(0, 0, c.width, c.height);
+    ctx.drawImage(r, 0, 0, c.width, c.height);
+  }, [filterPreviewVersion, filterPreviewDims, filterFunc]);
   // The active layer's bbox overlay is screen-sized like the
   // crop overlay: redraw on view changes and on the layer UI
   // syncs that follow every bbox recalculation (stroke
@@ -6752,6 +6801,7 @@ export function App() {
         const cy = depth.height / 2;
         setDofFocalBoth({ x: cx, y: cy, depth: sampleDofDepth(cx, cy) });
         setDofOpen(true);
+        setFilterFunc("dof");
         updateDofPreview();
       };
       img.onerror = () => showCropNotice("深度推定に失敗しました");
@@ -6765,18 +6815,369 @@ export function App() {
       ),
   });
 
+  // Render ONLY the active layer at natural size — what a
+  // filter function operates on (keim rework 2026-12-03:
+  // filters target the current layer, not the flattened
+  // stack). An in-progress stroke is settled first and the
+  // layer's canvas content is stashed, so the render
+  // includes the latest edits.
+  function renderActiveLayerCanvas(): HTMLCanvasElement | null {
+    const cur = drawCurrentRef.current;
+    if (!cur) return null;
+    if (drawDrawingRef.current) cancelDrawStrokeForPinch();
+    stashActiveDrawLayer();
+    const data = drawLayerDataRef.current.get(drawActiveLayerRef.current);
+    if (!data) return null;
+    const out = document.createElement("canvas");
+    out.width = cur.width;
+    out.height = cur.height;
+    const ctx = out.getContext("2d");
+    if (!ctx) return null;
+    drawInactiveLayerData(ctx, data);
+    return out;
+  }
+
+  // Register a filter result as a NEW layer directly above
+  // the active one (normal blend, fully opaque) and make it
+  // active. Returns false when the result is empty.
+  function insertResultLayerAboveActive(
+    result: HTMLCanvasElement,
+  ): boolean {
+    const stored = storedFromAlphaCanvas(result);
+    if (!stored) return false;
+    if (drawDrawingRef.current) cancelDrawStrokeForPinch();
+    stashActiveDrawLayer();
+    const order = drawLayerOrderRef.current;
+    const activeIdx = order.indexOf(drawActiveLayerRef.current);
+    const id = drawLayerSeqRef.current++;
+    drawLayerDataRef.current.set(id, {
+      stored,
+      cutout: null,
+      bbox: {
+        minX: stored.x,
+        minY: stored.y,
+        maxX: stored.x + stored.w,
+        maxY: stored.y + stored.h,
+      },
+      painted: true,
+      visible: true,
+      blend: "source-over",
+      alpha: 100,
+    });
+    order.splice(activeIdx + 1, 0, id);
+    drawActiveLayerRef.current = id;
+    loadDrawLayerToCanvas(id);
+    drawThumbsRef.current.set(id, makeDrawThumb());
+    setDrawPainted(anyDrawLayerPainted());
+    syncDrawLayerUI();
+    rebuildDrawComposites();
+    return true;
+  }
+
+  // End whichever filter session is live (focus depth's own
+  // state included) and deselect the function.
+  function closeFilterSession() {
+    closeDof();
+    filterSourceRef.current = null;
+    filterPreviewResultRef.current = null;
+    setFilterPreviewDims(null);
+    setFilterFunc(null);
+  }
+
+  // 色補正： the suspended 色調 panel's four sliders
+  // (brightness / saturation / contrast / temperature, each
+  // -100..+100 percent) applied to a canvas per pixel —
+  // brightness, then contrast, then the W3C saturate matrix,
+  // then the shared temperature channel gains. Alpha is left
+  // untouched.
+  function buildToneResultCanvas(
+    src: HTMLCanvasElement,
+    scale: number,
+    tv: {
+      brightness: number;
+      saturation: number;
+      contrast: number;
+      temperature: number;
+    },
+  ): HTMLCanvasElement | null {
+    const w = Math.max(1, Math.round(src.width * scale));
+    const h = Math.max(1, Math.round(src.height * scale));
+    const out = document.createElement("canvas");
+    out.width = w;
+    out.height = h;
+    const ctx = out.getContext("2d");
+    if (!ctx) return null;
+    ctx.drawImage(src, 0, 0, w, h);
+    if (
+      tv.brightness === 0 &&
+      tv.saturation === 0 &&
+      tv.contrast === 0 &&
+      tv.temperature === 0
+    ) {
+      return out;
+    }
+    const img = ctx.getImageData(0, 0, w, h);
+    const d = img.data;
+    const fb = 1 + tv.brightness / 100;
+    const fc = 1 + tv.contrast / 100;
+    const s = 1 + tv.saturation / 100;
+    const gains = temperatureGains(tv.temperature);
+    const m00 = 0.213 + 0.787 * s;
+    const m01 = 0.715 - 0.715 * s;
+    const m02 = 0.072 - 0.072 * s;
+    const m10 = 0.213 - 0.213 * s;
+    const m11 = 0.715 + 0.285 * s;
+    const m12 = 0.072 - 0.072 * s;
+    const m20 = 0.213 - 0.213 * s;
+    const m21 = 0.715 - 0.715 * s;
+    const m22 = 0.072 + 0.928 * s;
+    for (let i = 0; i < d.length; i += 4) {
+      let r = (d[i] ?? 0) * fb;
+      let g = (d[i + 1] ?? 0) * fb;
+      let b = (d[i + 2] ?? 0) * fb;
+      r = (r - 127.5) * fc + 127.5;
+      g = (g - 127.5) * fc + 127.5;
+      b = (b - 127.5) * fc + 127.5;
+      const nr = r * m00 + g * m01 + b * m02;
+      const ng = r * m10 + g * m11 + b * m12;
+      const nb = r * m20 + g * m21 + b * m22;
+      d[i] = nr * gains.r;
+      d[i + 1] = ng * gains.g;
+      d[i + 2] = nb * gains.b;
+    }
+    ctx.putImageData(img, 0, 0);
+    return out;
+  }
+
+  // One separable box-blur pass along one axis, computed on
+  // premultiplied values so transparent pixels do not bleed
+  // their (invisible) colors into the result. The kernel is
+  // the full blur length in px (sliding window, O(1) per
+  // pixel regardless of length); <= 1 is a no-op.
+  function boxBlurAxis(
+    ctx: CanvasRenderingContext2D,
+    w: number,
+    h: number,
+    kernel: number,
+    horizontal: boolean,
+  ) {
+    const k = Math.round(kernel);
+    if (k <= 1) return;
+    const img = ctx.getImageData(0, 0, w, h);
+    const srcData = img.data;
+    const out = new Uint8ClampedArray(srcData.length);
+    const half = Math.floor(k / 2);
+    const lines = horizontal ? h : w;
+    const len = horizontal ? w : h;
+    const idx = (line: number, pos: number) =>
+      (horizontal ? line * w + pos : pos * w + line) * 4;
+    for (let line = 0; line < lines; line++) {
+      let sr = 0;
+      let sg = 0;
+      let sb = 0;
+      let sa = 0;
+      for (let j = -half; j < k - half; j++) {
+        const p = Math.min(len - 1, Math.max(0, j));
+        const i = idx(line, p);
+        const a = srcData[i + 3] ?? 0;
+        sr += (srcData[i] ?? 0) * a;
+        sg += (srcData[i + 1] ?? 0) * a;
+        sb += (srcData[i + 2] ?? 0) * a;
+        sa += a;
+      }
+      for (let pos = 0; pos < len; pos++) {
+        const i = idx(line, pos);
+        if (sa > 0) {
+          out[i] = sr / sa;
+          out[i + 1] = sg / sa;
+          out[i + 2] = sb / sa;
+        }
+        out[i + 3] = sa / k;
+        const dropI = idx(line, Math.min(len - 1, Math.max(0, pos - half)));
+        const addI = idx(
+          line,
+          Math.min(len - 1, Math.max(0, pos - half + k)),
+        );
+        const da = srcData[dropI + 3] ?? 0;
+        sr -= (srcData[dropI] ?? 0) * da;
+        sg -= (srcData[dropI + 1] ?? 0) * da;
+        sb -= (srcData[dropI + 2] ?? 0) * da;
+        sa -= da;
+        const aa = srcData[addI + 3] ?? 0;
+        sr += (srcData[addI] ?? 0) * aa;
+        sg += (srcData[addI + 1] ?? 0) * aa;
+        sb += (srcData[addI + 2] ?? 0) * aa;
+        sa += aa;
+      }
+    }
+    img.data.set(out);
+    ctx.putImageData(img, 0, 0);
+  }
+
+  // ブラー: a directional box blur. The source is padded by
+  // edge extension (so a full-bleed layer keeps its alpha at
+  // the borders), rotated so the base axis — horizontal
+  // turned counterclockwise by the angle — aligns with the
+  // canvas x axis, box-blurred along x by the horizontal
+  // length and along y by the vertical length, then rotated
+  // back and cropped to the source size.
+  function buildBlurResultCanvas(
+    src: HTMLCanvasElement,
+    scale: number,
+    angleDeg: number,
+    lenH: number,
+    lenV: number,
+  ): HTMLCanvasElement | null {
+    const sw = Math.max(1, Math.round(src.width * scale));
+    const sh = Math.max(1, Math.round(src.height * scale));
+    const kh = lenH * scale;
+    const kv = lenV * scale;
+    const base = document.createElement("canvas");
+    base.width = sw;
+    base.height = sh;
+    const bctx = base.getContext("2d");
+    if (!bctx) return null;
+    bctx.drawImage(src, 0, 0, sw, sh);
+    if (Math.round(kh) <= 1 && Math.round(kv) <= 1) return base;
+    const pad = Math.ceil(Math.max(kh, kv) / 2) + 2;
+    const pw = sw + pad * 2;
+    const ph = sh + pad * 2;
+    const padded = document.createElement("canvas");
+    padded.width = pw;
+    padded.height = ph;
+    const pctx = padded.getContext("2d");
+    if (!pctx) return null;
+    pctx.drawImage(base, pad, pad);
+    // Edge strips and corners, stretched into the pad.
+    pctx.drawImage(base, 0, 0, sw, 1, pad, 0, sw, pad);
+    pctx.drawImage(base, 0, sh - 1, sw, 1, pad, pad + sh, sw, pad);
+    pctx.drawImage(base, 0, 0, 1, sh, 0, pad, pad, sh);
+    pctx.drawImage(base, sw - 1, 0, 1, sh, pad + sw, pad, pad, sh);
+    pctx.drawImage(base, 0, 0, 1, 1, 0, 0, pad, pad);
+    pctx.drawImage(base, sw - 1, 0, 1, 1, pad + sw, 0, pad, pad);
+    pctx.drawImage(base, 0, sh - 1, 1, 1, 0, pad + sh, pad, pad);
+    pctx.drawImage(base, sw - 1, sh - 1, 1, 1, pad + sw, pad + sh, pad, pad);
+    const theta = (angleDeg * Math.PI) / 180;
+    const cos = Math.abs(Math.cos(theta));
+    const sin = Math.abs(Math.sin(theta));
+    const rw = Math.max(1, Math.ceil(pw * cos + ph * sin));
+    const rh = Math.max(1, Math.ceil(pw * sin + ph * cos));
+    const rot = document.createElement("canvas");
+    rot.width = rw;
+    rot.height = rh;
+    const rctx = rot.getContext("2d");
+    if (!rctx) return null;
+    rctx.translate(rw / 2, rh / 2);
+    rctx.rotate(theta);
+    rctx.drawImage(padded, -pw / 2, -ph / 2);
+    boxBlurAxis(rctx, rw, rh, kh, true);
+    boxBlurAxis(rctx, rw, rh, kv, false);
+    const unrot = document.createElement("canvas");
+    unrot.width = pw;
+    unrot.height = ph;
+    const uctx = unrot.getContext("2d");
+    if (!uctx) return null;
+    uctx.translate(pw / 2, ph / 2);
+    uctx.rotate(-theta);
+    uctx.drawImage(rot, -rw / 2, -rh / 2);
+    const out = document.createElement("canvas");
+    out.width = sw;
+    out.height = sh;
+    const octx = out.getContext("2d");
+    if (!octx) return null;
+    octx.drawImage(unrot, pad, pad, sw, sh, 0, 0, sw, sh);
+    return out;
+  }
+
+  // Recompute the tone/blur preview from the session's
+  // source snapshot and publish it. Tone rebuilds on every
+  // slider change (its preview caps at a 1024 px long edge
+  // so drags stay responsive); blur rebuilds only on the
+  // controls' pointer-up, like focus depth.
+  function updateFilterPreview(
+    fn: "tone" | "blur",
+    tv?: {
+      brightness: number;
+      saturation: number;
+      contrast: number;
+      temperature: number;
+    },
+  ) {
+    const src = filterSourceRef.current;
+    if (!src) return;
+    let result: HTMLCanvasElement | null;
+    if (fn === "tone") {
+      const scale = Math.min(1, 1024 / Math.max(src.width, src.height));
+      result = buildToneResultCanvas(src, scale, tv ?? filterTone);
+    } else {
+      const scale = Math.min(1, 2048 / Math.max(src.width, src.height));
+      result = buildBlurResultCanvas(
+        src,
+        scale,
+        blurAngle,
+        BLUR_PX_LIST[blurHIdx] ?? 0,
+        BLUR_PX_LIST[blurVIdx] ?? 0,
+      );
+    }
+    if (!result) return;
+    filterPreviewResultRef.current = result;
+    setFilterPreviewDims({ w: result.width, h: result.height });
+    setFilterPreviewVersion((v) => v + 1);
+  }
+
+  // Select (or toggle off) a filter function. Selecting
+  // snapshots the active layer as the session source;
+  // switching functions discards the previous session.
+  function selectFilterFunc(fn: "tone" | "blur") {
+    if (filterFunc === fn) {
+      closeFilterSession();
+      return;
+    }
+    closeFilterSession();
+    const src = renderActiveLayerCanvas();
+    if (!src) return;
+    filterSourceRef.current = src;
+    setFilterFunc(fn);
+    updateFilterPreview(fn);
+  }
+
+  function confirmFilter(fn: "tone" | "blur") {
+    const src = filterSourceRef.current;
+    if (!src) return;
+    if (drawLayerOrderRef.current.length >= DRAW_LAYER_MAX) {
+      showCropNotice("レイヤーが上限に達しています");
+      return;
+    }
+    const out =
+      fn === "tone"
+        ? buildToneResultCanvas(src, 1, filterTone)
+        : buildBlurResultCanvas(
+            src,
+            1,
+            blurAngle,
+            BLUR_PX_LIST[blurHIdx] ?? 0,
+            BLUR_PX_LIST[blurVIdx] ?? 0,
+          );
+    if (!out || !insertResultLayerAboveActive(out)) {
+      showCropNotice("フィルターの結果が空でした");
+      return;
+    }
+    closeFilterSession();
+  }
+
   function startDof() {
     const cur = drawCurrentRef.current;
     if (!cur || estimateDepth.isPending) return;
     if (drawLayerOrderRef.current.length >= DRAW_LAYER_MAX) return;
+    // Selecting focus depth discards any tone/blur session.
+    filterSourceRef.current = null;
+    filterPreviewResultRef.current = null;
+    setFilterPreviewDims(null);
+    setFilterFunc(null);
     // The depth is estimated on — and the blur applied to —
-    // the flattened visible stack (what the user sees).
-    const flat = document.createElement("canvas");
-    flat.width = cur.width;
-    flat.height = cur.height;
-    const fctx = flat.getContext("2d");
-    if (!fctx) return;
-    compositeDrawLayers(fctx, flat.width, flat.height);
+    // the ACTIVE layer only.
+    const flat = renderActiveLayerCanvas();
+    if (!flat) return;
     dofSourceRef.current = flat;
     // What is SENT is a downscaled JPEG copy, not the PNG:
     // a full-size photo PNG is several MB of base64 and the
@@ -6825,41 +7226,15 @@ export function App() {
       return;
     }
     // Full-resolution composite (the preview uses the same
-    // builder at a reduced scale).
+    // builder at a reduced scale). The result becomes a new
+    // layer directly above the active one.
     const out = buildDofResultCanvas(1);
     if (!out) return;
-    const stored = storedFromAlphaCanvas(out);
-    if (!stored) {
+    if (!insertResultLayerAboveActive(out)) {
       showCropNotice("焦点深度の結果が空でした");
       return;
     }
-    // Register the result as a new layer at the very top and
-    // make it active (same shape as a crop paste).
-    if (drawDrawingRef.current) cancelDrawStrokeForPinch();
-    stashActiveDrawLayer();
-    const id = drawLayerSeqRef.current++;
-    drawLayerDataRef.current.set(id, {
-      stored,
-      cutout: null,
-      bbox: {
-        minX: stored.x,
-        minY: stored.y,
-        maxX: stored.x + stored.w,
-        maxY: stored.y + stored.h,
-      },
-      painted: true,
-      visible: true,
-      blend: "source-over",
-      alpha: 100,
-    });
-    order.push(id);
-    drawActiveLayerRef.current = id;
-    loadDrawLayerToCanvas(id);
-    drawThumbsRef.current.set(id, makeDrawThumb());
-    setDrawPainted(anyDrawLayerPainted());
-    syncDrawLayerUI();
-    rebuildDrawComposites();
-    closeDof();
+    closeFilterSession();
   }
 
   // The popup's モード button: toggle the crop tool between
@@ -7305,7 +7680,7 @@ export function App() {
     setCropOpen(false);
     setColorPickerOpen(false);
     setDrawTypeOpen(false);
-    closeDof();
+    closeFilterSession();
     resetDrawLayer();
   }
 
@@ -9982,6 +10357,7 @@ export function App() {
   const activeBlend = activeLayerEntry?.blend ?? "source-over";
   const activeAlpha = activeLayerEntry?.alpha ?? 100;
   const activeVisible = activeLayerEntry?.visible ?? true;
+  const activePainted = activeLayerEntry?.painted ?? false;
   const activeBlendStyle = {
     opacity: activeAlpha / 100,
     mixBlendMode: (activeBlend === "source-over"
@@ -11068,6 +11444,25 @@ export function App() {
                         }}
                       />
                     )}
+                    {(filterFunc === "tone" || filterFunc === "blur") &&
+                      filterPreviewDims && drawRect && drawNatural && (
+                      <canvas
+                        ref={filterPreviewCanvasRef}
+                        data-filter-preview="true"
+                        aria-hidden="true"
+                        width={filterPreviewDims.w}
+                        height={filterPreviewDims.h}
+                        className="absolute"
+                        style={{
+                          left: drawRect.left,
+                          top: drawRect.top,
+                          width: drawRect.w,
+                          height: drawRect.h,
+                          pointerEvents: "none",
+                          transform: processZoom.transform,
+                        }}
+                      />
+                    )}
                     {cropOpen && (
                       <canvas
                         ref={cropOverlayRef}
@@ -11112,8 +11507,11 @@ export function App() {
                     {/* Layer thumbnail rail: shown at the
                         area's bottom-right while one of the
                         draw / adjust / crop / filter tool panels
-                        is open (hidden with no tool open and
-                        while the layer panel is open), lifted one
+                        is open (hidden with no tool open, while
+                        the layer panel is open, and while a
+                        filter function is selected — the filter
+                        target layer must not change
+                        mid-operation), lifted one
                         popup row height (53px) above the area's
                         bottom edge so an open tool popup never
                         covers it. Each entry is its own floating
@@ -11129,7 +11527,8 @@ export function App() {
                         a thumbnail activates that layer; the
                         active layer is told apart by its frame
                         thickness alone (3px black vs 1px). */}
-                    {(drawOpen || adjustOpen || cropOpen || filterOpen) && (
+                    {(drawOpen || adjustOpen || cropOpen ||
+                      (filterOpen && !filterFunc)) && (
                     <div
                       role="group"
                       aria-label="レイヤーサムネイル"
@@ -11344,7 +11743,7 @@ export function App() {
                     <div
                       className="absolute inset-x-0 z-10 grid border-t border-[var(--border)] bg-[var(--surface)]"
                       role="group"
-                      aria-label="描画操作"
+                      aria-label="描画パネル"
                       style={{
                         bottom: "4.25rem",
                         gridTemplateColumns: "repeat(4, minmax(0, 1fr))",
@@ -11477,7 +11876,7 @@ export function App() {
                     <div
                       className="absolute inset-x-0 z-10 grid border-t border-[var(--border)] bg-[var(--surface)]"
                       role="group"
-                      aria-label="レイヤー調整"
+                      aria-label="プロパティパネル"
                       style={{
                         bottom: "4.25rem",
                         gridTemplateColumns: "1fr 1fr 3fr",
@@ -11519,7 +11918,14 @@ export function App() {
                         <span className="text-xs font-semibold leading-none">
                           合成
                         </span>
-                        <span className="text-xs font-semibold leading-tight">
+                        {/* Smaller than the other cells (keim
+                            2026-12-03): six-character blend names
+                            (オーバーレイ etc.) wrapped at text-xs
+                            in this narrow column. */}
+                        <span
+                          className="whitespace-nowrap font-semibold leading-tight"
+                          style={{ fontSize: "0.65rem" }}
+                        >
                           {DRAW_BLEND_MODES.find((m) => m.value === activeBlend)?.label ?? "通常"}
                         </span>
                       </button>
@@ -11543,39 +11949,137 @@ export function App() {
                       </div>
                     </div>
                   )}
-                  {toneOpen && (
+                  {filterOpen && filterFunc === "tone" && (
                     <div
-                      className="absolute inset-x-0 z-10 grid border-t border-[var(--border)] bg-[var(--surface)]"
-                      aria-label="色調調整"
-                      style={{ bottom: "4.25rem", gridTemplateColumns: "repeat(4, minmax(0, 1fr))" }}
+                      className="absolute inset-x-0 z-20 border-t border-[var(--border)] bg-[var(--surface)]"
+                      role="group"
+                      aria-label="色補正の調整"
+                      style={{ bottom: "7.75rem" }}
                     >
-                      {(
-                        [
-                          ["brightness", "明度"],
-                          ["saturation", "彩度"],
-                          ["contrast", "コントラスト"],
-                          ["temperature", "色温度"],
-                        ] as const
-                      ).map(([key, label]) => (
-                        <div key={key} className="flex flex-col items-center justify-center gap-0.5 px-1" style={{ minHeight: "3.25rem" }}>
+                      <div
+                        className="grid"
+                        style={{ gridTemplateColumns: "repeat(4, minmax(0, 1fr))" }}
+                      >
+                        {(
+                          [
+                            ["brightness", "明度"],
+                            ["saturation", "彩度"],
+                            ["contrast", "コントラスト"],
+                            ["temperature", "色温度"],
+                          ] as const
+                        ).map(([key, label]) => (
+                          <div key={key} className="flex flex-col items-center justify-center gap-0.5 px-1" style={{ minHeight: "3.25rem" }}>
+                            <span className="text-xs font-semibold leading-none">
+                              {label} {filterTone[key] > 0 ? `+${filterTone[key]}%` : `${filterTone[key]}%`}
+                            </span>
+                            <input
+                              type="range"
+                              min={-100}
+                              max={100}
+                              step={5}
+                              value={filterTone[key]}
+                              aria-label={`${label}の調整`}
+                              onChange={(e) => {
+                                const next = {
+                                  ...filterTone,
+                                  [key]: Number(e.target.value),
+                                };
+                                setFilterTone(next);
+                                updateFilterPreview("tone", next);
+                              }}
+                              className="w-full"
+                              style={{ height: "1.25rem", minHeight: "1.25rem", padding: 0, margin: 0 }}
+                            />
+                          </div>
+                        ))}
+                      </div>
+                      <div className="flex justify-end px-2 pb-1">
+                        <button
+                          type="button"
+                          aria-label="色補正を確定"
+                          onClick={() => confirmFilter("tone")}
+                          className="flex items-center justify-center px-4 py-0 font-semibold"
+                          style={{ minHeight: "2.25rem" }}
+                        >
+                          確定
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                  {filterOpen && filterFunc === "blur" && (
+                    <div
+                      className="absolute inset-x-0 z-20 border-t border-[var(--border)] bg-[var(--surface)]"
+                      role="group"
+                      aria-label="ブラーの調整"
+                      style={{ bottom: "7.75rem" }}
+                    >
+                      <div
+                        className="grid"
+                        style={{ gridTemplateColumns: "repeat(3, minmax(0, 1fr))" }}
+                      >
+                        <div className="flex flex-col items-center justify-center gap-0.5 px-1" style={{ minHeight: "3.25rem" }}>
                           <span className="text-xs font-semibold leading-none">
-                            {label} {tone[key] > 0 ? `+${tone[key]}%` : `${tone[key]}%`}
+                            角度 {blurAngle}°
                           </span>
                           <input
                             type="range"
-                            min={-100}
-                            max={100}
+                            min={0}
+                            max={180}
                             step={5}
-                            value={tone[key]}
-                            aria-label={`${label}の調整`}
-                            onChange={(e) =>
-                              setTone((t) => ({ ...t, [key]: Number(e.target.value) }))
-                            }
+                            value={blurAngle}
+                            aria-label="ブラー角度"
+                            onChange={(e) => setBlurAngle(Number(e.target.value))}
+                            onPointerUp={() => updateFilterPreview("blur")}
                             className="w-full"
                             style={{ height: "1.25rem", minHeight: "1.25rem", padding: 0, margin: 0 }}
                           />
                         </div>
-                      ))}
+                        <div className="flex flex-col items-center justify-center gap-0.5 px-1" style={{ minHeight: "3.25rem" }}>
+                          <span className="text-xs font-semibold leading-none">
+                            水平 {BLUR_PX_LIST[blurHIdx]}px
+                          </span>
+                          <input
+                            type="range"
+                            min={0}
+                            max={BLUR_PX_LIST.length - 1}
+                            step={1}
+                            value={blurHIdx}
+                            aria-label="水平ブラー"
+                            onChange={(e) => setBlurHIdx(Number(e.target.value))}
+                            onPointerUp={() => updateFilterPreview("blur")}
+                            className="w-full"
+                            style={{ height: "1.25rem", minHeight: "1.25rem", padding: 0, margin: 0 }}
+                          />
+                        </div>
+                        <div className="flex flex-col items-center justify-center gap-0.5 px-1" style={{ minHeight: "3.25rem" }}>
+                          <span className="text-xs font-semibold leading-none">
+                            垂直 {BLUR_PX_LIST[blurVIdx]}px
+                          </span>
+                          <input
+                            type="range"
+                            min={0}
+                            max={BLUR_PX_LIST.length - 1}
+                            step={1}
+                            value={blurVIdx}
+                            aria-label="垂直ブラー"
+                            onChange={(e) => setBlurVIdx(Number(e.target.value))}
+                            onPointerUp={() => updateFilterPreview("blur")}
+                            className="w-full"
+                            style={{ height: "1.25rem", minHeight: "1.25rem", padding: 0, margin: 0 }}
+                          />
+                        </div>
+                      </div>
+                      <div className="flex justify-end px-2 pb-1">
+                        <button
+                          type="button"
+                          aria-label="ブラーを確定"
+                          onClick={() => confirmFilter("blur")}
+                          className="flex items-center justify-center px-4 py-0 font-semibold"
+                          style={{ minHeight: "2.25rem" }}
+                        >
+                          確定
+                        </button>
+                      </div>
                     </div>
                   )}
                   {dofOpen && (
@@ -11615,15 +12119,23 @@ export function App() {
                     <div
                       className="absolute inset-x-0 z-10 grid border-t border-[var(--border)] bg-[var(--surface)]"
                       role="group"
-                      aria-label="フィルタ機能"
+                      aria-label="フィルタパネル"
                       style={{ bottom: "4.25rem", gridTemplateColumns: "repeat(4, minmax(0, 1fr))" }}
                     >
                       <button
                         type="button"
                         aria-label="色補正"
-                        disabled
-                        className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 text-[var(--dim)] disabled:opacity-50"
-                        style={{ minHeight: "3.25rem" }}
+                        aria-pressed={filterFunc === "tone"}
+                        disabled={!activePainted}
+                        onClick={() => selectFilterFunc("tone")}
+                        className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 disabled:opacity-50"
+                        style={{
+                          minHeight: "3.25rem",
+                          backgroundColor:
+                            filterFunc === "tone"
+                              ? "var(--surface-alt)"
+                              : undefined,
+                        }}
                       >
                         <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                           <path d="M12 22C6.49 22 2 17.51 2 12S6.49 2 12 2s10 4.04 10 9c0 3.31-2.69 6-6 6h-1.77c-.28 0-.5.22-.5.5 0 .12.05.23.13.33.41.47.64 1.06.64 1.67A2.5 2.5 0 0 1 12 22z" />
@@ -11637,10 +12149,20 @@ export function App() {
                       <button
                         type="button"
                         aria-label="焦点深度"
-                        disabled={estimateDepth.isPending || drawLayers.length >= DRAW_LAYER_MAX}
-                        onClick={() => startDof()}
+                        aria-pressed={filterFunc === "dof"}
+                        disabled={estimateDepth.isPending || drawLayers.length >= DRAW_LAYER_MAX || !activePainted}
+                        onClick={() => {
+                          if (dofOpen) closeFilterSession();
+                          else startDof();
+                        }}
                         className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 disabled:opacity-50"
-                        style={{ minHeight: "3.25rem" }}
+                        style={{
+                          minHeight: "3.25rem",
+                          backgroundColor:
+                            filterFunc === "dof"
+                              ? "var(--surface-alt)"
+                              : undefined,
+                        }}
                       >
                         <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                           <path d="M3 7V5a2 2 0 0 1 2-2h2" />
@@ -11654,9 +12176,17 @@ export function App() {
                       <button
                         type="button"
                         aria-label="ブラー"
-                        disabled
-                        className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 text-[var(--dim)] disabled:opacity-50"
-                        style={{ minHeight: "3.25rem" }}
+                        aria-pressed={filterFunc === "blur"}
+                        disabled={!activePainted}
+                        onClick={() => selectFilterFunc("blur")}
+                        className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 disabled:opacity-50"
+                        style={{
+                          minHeight: "3.25rem",
+                          backgroundColor:
+                            filterFunc === "blur"
+                              ? "var(--surface-alt)"
+                              : undefined,
+                        }}
                       >
                         <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                           <path d="M12 22a7 7 0 0 0 7-7c0-2-1-3.9-3-5.5s-3.5-4-4-6.5c-.5 2.5-2 4.9-4 6.5C6 11.1 5 13 5 15a7 7 0 0 0 7 7z" />
@@ -11754,7 +12284,7 @@ export function App() {
                     <div
                       className="absolute inset-x-0 z-10 border-t border-[var(--border)] bg-[var(--surface)]"
                       role="group"
-                      aria-label="切り取り操作"
+                      aria-label="切り抜きパネル"
                       style={{ bottom: "4.25rem" }}
                     >
                       <div className="grid grid-cols-6">
@@ -11874,8 +12404,21 @@ export function App() {
                     </div>
                   )}
                   {layerOpen && (
+                    <>
+                    {/* The layer panel is modal (keim
+                        2026-12-03): a transparent backdrop
+                        covers the pane below the panel (z-20),
+                        and a tap outside the panel closes it —
+                        the same pattern as the color picker.
+                        Toggling the layer tool off falls back
+                        to the draw tool. */}
                     <div
-                      className="absolute inset-x-0 z-10 border-t border-[var(--border)] bg-[var(--surface)]"
+                      data-layer-panel-backdrop
+                      className="absolute inset-0 z-10"
+                      onPointerDown={() => selectProcessTool("layer")}
+                    />
+                    <div
+                      className="absolute inset-x-0 z-20 border-t border-[var(--border)] bg-[var(--surface)]"
                       role="group"
                       aria-label="レイヤーパネル"
                       style={{ bottom: "4.25rem" }}
@@ -12143,6 +12686,7 @@ export function App() {
                         </button>
                       </div>
                     </div>
+                    </>
                   )}
                   <div
                     role="group"
@@ -12174,7 +12718,7 @@ export function App() {
                     </button>
                     <button
                       type="button"
-                      aria-label="調整"
+                      aria-label="プロパティ"
                       aria-pressed={adjustOpen}
                       onClick={() => selectProcessTool("adjust")}
                       className="flex items-center justify-center rounded-full disabled:opacity-50"
