@@ -9950,6 +9950,16 @@ export function App() {
     editorSuppressTapRef.current = false;
     setEditorImageMenu(null);
   };
+  // True when a click is the release of the long-press that
+  // opened the menu. That click must do nothing at all: the
+  // menu opened under the still-pressed finger, and after
+  // position clamping the finger can be over a menu item —
+  // letting the release reach it would fire the item.
+  const isMenuOpeningRelease = () => {
+    if (!editorSuppressTapRef.current) return false;
+    editorSuppressTapRef.current = false;
+    return true;
+  };
   const cancelEditorPress = () => {
     if (editorPressRef.current.timer != null) {
       clearTimeout(editorPressRef.current.timer);
@@ -10342,6 +10352,17 @@ export function App() {
   const sharedImageDisplay = (
     <div
       ref={editorBoxRef}
+      onClick={() => {
+        // The click that follows a long-press is addressed
+        // to the common ancestor of its pointer-down target
+        // (the area button) and its pointer-up target (the
+        // just-opened menu) — this container. Consume the
+        // menu's swallow flag here, in the bubble phase:
+        // item clicks pass through earlier (they are deeper)
+        // and are never eaten, while the release click
+        // itself ends here.
+        isMenuOpeningRelease();
+      }}
       className="relative min-h-0 min-w-0 flex-1"
       style={{
         border:
@@ -10433,11 +10454,44 @@ export function App() {
                 "flex w-full items-center gap-3 px-3 py-0 text-left text-sm disabled:opacity-50";
               const menuRowStyle = { minHeight: "2.75rem" } as const;
               return (
+                <>
+                {/* The menu is modal (keim 2026-12-04): a
+                    full-screen backdrop takes every tap while
+                    it is open, and a tap anywhere closes it
+                    (and does nothing else). Closing runs on
+                    the click, not the pointer-down, so the
+                    click cannot retarget to whatever renders
+                    underneath once the menu unmounts. */}
+                <div
+                  data-editor-image-menu-backdrop="true"
+                  aria-hidden="true"
+                  className="fixed inset-0 z-20"
+                  onClick={() => {
+                    if (isMenuOpeningRelease()) return;
+                    closeEditorImageMenu();
+                  }}
+                  onContextMenu={(e) => e.preventDefault()}
+                />
                 <div
                   data-editor-image-menu="true"
                   role="menu"
                   aria-label="画像メニュー"
-                  className="absolute z-20 flex flex-col border border-[var(--border)] bg-[var(--surface)] py-1 shadow-lg"
+                  onClickCapture={(e) => {
+                    // The long-press release click stops
+                    // here, before it can reach a menu item.
+                    if (isMenuOpeningRelease()) {
+                      e.stopPropagation();
+                      e.preventDefault();
+                    }
+                  }}
+                  onClick={(e) => {
+                    // A tap on the card itself (padding /
+                    // gaps between items) also just closes.
+                    if (e.target === e.currentTarget) {
+                      closeEditorImageMenu();
+                    }
+                  }}
+                  className="absolute z-30 flex flex-col border border-[var(--border)] bg-[var(--surface)] py-1 shadow-lg"
                   style={{
                     width: "13rem",
                     // The menu opens under the still-pressed
@@ -10557,6 +10611,7 @@ export function App() {
                     </button>
                   )}
                 </div>
+                </>
               );
             })()}
         </>
