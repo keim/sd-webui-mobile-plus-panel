@@ -10352,7 +10352,28 @@ export function App() {
         </>
       ) : (
         <>
-          <div className="absolute inset-0 flex items-center justify-center">
+          <div className="absolute inset-0 flex flex-col items-center justify-center gap-1">
+            {/* While the area accepts an upload (its empty
+                state — the Editor's only upload entry point)
+                the upload icon shows big, so the affordance
+                reads at a glance (keim 2026-12-04). */}
+            <svg
+              data-source-upload-icon="true"
+              width="48"
+              height="48"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.5"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+              className="text-[var(--dim)]"
+            >
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+              <path d="m17 8-5-5-5 5" />
+              <path d="M12 3v12" />
+            </svg>
             <span className="px-2 text-center text-xs text-[var(--dim)]">
               {uploadImage.isPending
                 ? "アップロード中…"
@@ -10644,6 +10665,109 @@ export function App() {
                     </button>
                   )}
                 </div>
+                </>
+              );
+            })()}
+          {/* Float buttons, restored by keim (2026-12-04):
+              adopt at the bottom-left, save / delete at the
+              bottom-right (the context menu keeps all five
+              functions as well). While the displayed image
+              is the img2img source — the same condition as
+              the image area's frame — the adopt button is
+              inverted, and tapping it then detaches the
+              source instead of adopting. */}
+          {((editorSource.kind === "job" && editorSource.jobId != null) ||
+            editorSource.kind === "upload") &&
+            (() => {
+              const adopted =
+                img2imgChecked &&
+                editorSourceIdentity === sourceIdentity;
+              const canSaveDelete =
+                (editorSource.kind === "job" && editorSource.jobId != null) ||
+                (editorSource.kind === "upload" &&
+                  editorSource.uploadId != null);
+              const floatBtnClass =
+                "flex items-center justify-center border rounded-[var(--radius)] disabled:opacity-50";
+              const floatBtnStyle = {
+                width: "2.25rem",
+                height: "2.25rem",
+                minHeight: "2.25rem",
+              } as const;
+              return (
+                <>
+                  <button
+                    type="button"
+                    aria-label={adopted ? "元画像の採用を解除" : "元画像に採用"}
+                    aria-pressed={adopted}
+                    data-editor-adopt-button="true"
+                    data-adopted={adopted ? "true" : "false"}
+                    disabled={!adopted && !editorSel}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (adopted) clearSourceImage();
+                      else adoptSource();
+                    }}
+                    className={`absolute bottom-2 left-2 z-10 ${floatBtnClass}`}
+                    style={{
+                      ...floatBtnStyle,
+                      ...(adopted
+                        ? {
+                            backgroundColor: "var(--text)",
+                            color: "var(--surface)",
+                            borderColor: "var(--text)",
+                          }
+                        : {
+                            backgroundColor: "var(--surface)",
+                            color: "var(--text)",
+                            borderColor: "var(--border)",
+                          }),
+                    }}
+                  >
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      <rect width="18" height="18" x="3" y="3" rx="2" ry="2" />
+                      <circle cx="9" cy="9" r="2" />
+                      <path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21" />
+                    </svg>
+                  </button>
+                  {canSaveDelete && (
+                    <div className="absolute bottom-2 right-2 z-10 flex gap-2">
+                      <button
+                        type="button"
+                        aria-label="画像を保存"
+                        disabled={saveImage.isPending || saveUpload.isPending}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          saveEditorImage();
+                        }}
+                        className={`${floatBtnClass} border-[var(--border)] bg-[var(--surface)] text-[var(--text)]`}
+                        style={floatBtnStyle}
+                      >
+                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                          <path d="M15.2 3a2 2 0 0 1 1.4.6l3.8 3.8a2 2 0 0 1 .6 1.4V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z" />
+                          <path d="M17 21v-7a1 1 0 0 0-1-1H8a1 1 0 0 0-1 1v7" />
+                          <path d="M7 3v4a1 1 0 0 0 1 1h7" />
+                        </svg>
+                      </button>
+                      <button
+                        type="button"
+                        aria-label="この画像を削除"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          askDeleteEditorImage();
+                        }}
+                        className={`${floatBtnClass} border-[var(--border)] bg-[var(--surface)] text-[var(--text)]`}
+                        style={floatBtnStyle}
+                      >
+                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                          <path d="M4 7h16" />
+                          <path d="M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2" />
+                          <path d="M6.5 7l.8 12.2A1 1 0 0 0 8.3 20h7.4a1 1 0 0 0 1-0.8L17.5 7" />
+                          <path d="M10 11v5" />
+                          <path d="M14 11v5" />
+                        </svg>
+                      </button>
+                    </div>
+                  )}
                 </>
               );
             })()}
