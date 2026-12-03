@@ -3209,6 +3209,9 @@ export function App() {
   const [blurAngle, setBlurAngle] = useState(0);
   const [blurHIdx, setBlurHIdx] = useState(0);
   const [blurVIdx, setBlurVIdx] = useState(0);
+  // Blur link: while on, the vertical length follows the
+  // horizontal one (the vertical slider is disabled).
+  const [blurLinked, setBlurLinked] = useState(false);
   // 色補正 values: the suspended 色調 panel's four sliders,
   // but a SEPARATE state from `tone` — `tone` still feeds
   // the save payload (always zeros while its panel is
@@ -7110,19 +7113,52 @@ export function App() {
       const scale = Math.min(1, 1024 / Math.max(src.width, src.height));
       result = buildToneResultCanvas(src, scale, tv ?? filterTone);
     } else {
-      const scale = Math.min(1, 2048 / Math.max(src.width, src.height));
-      result = buildBlurResultCanvas(
-        src,
-        scale,
-        blurAngle,
-        BLUR_PX_LIST[blurHIdx] ?? 0,
-        BLUR_PX_LIST[blurVIdx] ?? 0,
-      );
+      publishBlurPreview(blurHIdx, blurVIdx, blurAngle);
+      return;
     }
     if (!result) return;
     filterPreviewResultRef.current = result;
     setFilterPreviewDims({ w: result.width, h: result.height });
     setFilterPreviewVersion((v) => v + 1);
+  }
+
+  // Publish a blur preview for explicit parameter values
+  // (the pointer-up handlers read the state through
+  // updateFilterPreview; the link toggle passes the values
+  // it just set, before the state flush lands).
+  function publishBlurPreview(hIdx: number, vIdx: number, angle: number) {
+    const src = filterSourceRef.current;
+    if (!src) return;
+    const scale = Math.min(1, 2048 / Math.max(src.width, src.height));
+    const result = buildBlurResultCanvas(
+      src,
+      scale,
+      angle,
+      BLUR_PX_LIST[hIdx] ?? 0,
+      BLUR_PX_LIST[vIdx] ?? 0,
+    );
+    if (!result) return;
+    filterPreviewResultRef.current = result;
+    setFilterPreviewDims({ w: result.width, h: result.height });
+    setFilterPreviewVersion((v) => v + 1);
+  }
+
+  // 色補正 reset: all four sliders back to 0.
+  function resetFilterTone() {
+    const zero = { brightness: 0, saturation: 0, contrast: 0, temperature: 0 };
+    setFilterTone(zero);
+    updateFilterPreview("tone", zero);
+  }
+
+  // Blur link toggle: turning it on snaps the vertical
+  // length to the horizontal one immediately.
+  function toggleBlurLink() {
+    const next = !blurLinked;
+    setBlurLinked(next);
+    if (next) {
+      setBlurVIdx(blurHIdx);
+      publishBlurPreview(blurHIdx, blurHIdx, blurAngle);
+    }
   }
 
   // Select (or toggle off) a filter function. Selecting
@@ -11956,53 +11992,72 @@ export function App() {
                       aria-label="色補正の調整"
                       style={{ bottom: "7.75rem" }}
                     >
+                      {/* 4 rows x 2 columns (keim 2026-12-03):
+                          sliders stacked in the left column
+                          (80%), reset / blank / blank / 確定
+                          in the right column (20%). Rows are
+                          narrower than the standard popup row:
+                          label and slider sit side by side. */}
                       <div
                         className="grid"
-                        style={{ gridTemplateColumns: "repeat(4, minmax(0, 1fr))" }}
+                        style={{ gridTemplateColumns: "4fr 1fr" }}
                       >
-                        {(
-                          [
-                            ["brightness", "明度"],
-                            ["saturation", "彩度"],
-                            ["contrast", "コントラスト"],
-                            ["temperature", "色温度"],
-                          ] as const
-                        ).map(([key, label]) => (
-                          <div key={key} className="flex flex-col items-center justify-center gap-0.5 px-1" style={{ minHeight: "3.25rem" }}>
-                            <span className="text-xs font-semibold leading-none">
-                              {label} {filterTone[key] > 0 ? `+${filterTone[key]}%` : `${filterTone[key]}%`}
-                            </span>
-                            <input
-                              type="range"
-                              min={-100}
-                              max={100}
-                              step={5}
-                              value={filterTone[key]}
-                              aria-label={`${label}の調整`}
-                              onChange={(e) => {
-                                const next = {
-                                  ...filterTone,
-                                  [key]: Number(e.target.value),
-                                };
-                                setFilterTone(next);
-                                updateFilterPreview("tone", next);
-                              }}
-                              className="w-full"
-                              style={{ height: "1.25rem", minHeight: "1.25rem", padding: 0, margin: 0 }}
-                            />
-                          </div>
-                        ))}
-                      </div>
-                      <div className="flex justify-end px-2 pb-1">
-                        <button
-                          type="button"
-                          aria-label="色補正を確定"
-                          onClick={() => confirmFilter("tone")}
-                          className="flex items-center justify-center px-4 py-0 font-semibold"
-                          style={{ minHeight: "2.25rem" }}
-                        >
-                          確定
-                        </button>
+                        <div className="flex flex-col justify-center">
+                          {(
+                            [
+                              ["brightness", "明度"],
+                              ["saturation", "彩度"],
+                              ["contrast", "コントラスト"],
+                              ["temperature", "色温度"],
+                            ] as const
+                          ).map(([key, label]) => (
+                            <div key={key} className="flex items-center gap-2 px-2" style={{ minHeight: "2.25rem" }}>
+                              <span className="shrink-0 whitespace-nowrap text-xs font-semibold" style={{ width: "6.25rem" }}>
+                                {label} {filterTone[key] > 0 ? `+${filterTone[key]}%` : `${filterTone[key]}%`}
+                              </span>
+                              <input
+                                type="range"
+                                min={-100}
+                                max={100}
+                                step={5}
+                                value={filterTone[key]}
+                                aria-label={`${label}の調整`}
+                                onChange={(e) => {
+                                  const next = {
+                                    ...filterTone,
+                                    [key]: Number(e.target.value),
+                                  };
+                                  setFilterTone(next);
+                                  updateFilterPreview("tone", next);
+                                }}
+                                className="min-w-0 flex-1"
+                                style={{ height: "1.25rem", minHeight: "1.25rem", padding: 0, margin: 0 }}
+                              />
+                            </div>
+                          ))}
+                        </div>
+                        <div className="flex flex-col">
+                          <button
+                            type="button"
+                            aria-label="色補正をリセット"
+                            onClick={() => resetFilterTone()}
+                            className="flex flex-1 items-center justify-center px-1 py-0 font-semibold"
+                            style={{ minHeight: "2.25rem" }}
+                          >
+                            リセット
+                          </button>
+                          <div className="flex-1" />
+                          <div className="flex-1" />
+                          <button
+                            type="button"
+                            aria-label="色補正を確定"
+                            onClick={() => confirmFilter("tone")}
+                            className="flex flex-1 items-center justify-center px-1 py-0 font-semibold"
+                            style={{ minHeight: "2.25rem" }}
+                          >
+                            確定
+                          </button>
+                        </div>
                       </div>
                     </div>
                   )}
@@ -12013,72 +12068,113 @@ export function App() {
                       aria-label="ブラーの調整"
                       style={{ bottom: "7.75rem" }}
                     >
+                      {/* 3 rows x 2 columns (keim 2026-12-03):
+                          sliders stacked in the left column
+                          (80%) — 水平 / 垂直 / 角度 — and the
+                          link toggle / blank / 確定 in the
+                          right column (20%). While linked, the
+                          vertical length follows the horizontal
+                          one and its slider is disabled. */}
                       <div
                         className="grid"
-                        style={{ gridTemplateColumns: "repeat(3, minmax(0, 1fr))" }}
+                        style={{ gridTemplateColumns: "4fr 1fr" }}
                       >
-                        <div className="flex flex-col items-center justify-center gap-0.5 px-1" style={{ minHeight: "3.25rem" }}>
-                          <span className="text-xs font-semibold leading-none">
-                            角度 {blurAngle}°
-                          </span>
-                          <input
-                            type="range"
-                            min={0}
-                            max={180}
-                            step={5}
-                            value={blurAngle}
-                            aria-label="ブラー角度"
-                            onChange={(e) => setBlurAngle(Number(e.target.value))}
-                            onPointerUp={() => updateFilterPreview("blur")}
-                            className="w-full"
-                            style={{ height: "1.25rem", minHeight: "1.25rem", padding: 0, margin: 0 }}
-                          />
+                        <div className="flex flex-col justify-center">
+                          <div className="flex items-center gap-2 px-2" style={{ minHeight: "2.25rem" }}>
+                            <span className="shrink-0 whitespace-nowrap text-xs font-semibold" style={{ width: "6.25rem" }}>
+                              水平 {BLUR_PX_LIST[blurHIdx]}px
+                            </span>
+                            <input
+                              type="range"
+                              min={0}
+                              max={BLUR_PX_LIST.length - 1}
+                              step={1}
+                              value={blurHIdx}
+                              aria-label="水平ブラー"
+                              onChange={(e) => {
+                                const v = Number(e.target.value);
+                                setBlurHIdx(v);
+                                if (blurLinked) setBlurVIdx(v);
+                              }}
+                              onPointerUp={() => updateFilterPreview("blur")}
+                              className="min-w-0 flex-1"
+                              style={{ height: "1.25rem", minHeight: "1.25rem", padding: 0, margin: 0 }}
+                            />
+                          </div>
+                          <div className="flex items-center gap-2 px-2" style={{ minHeight: "2.25rem" }}>
+                            <span className="shrink-0 whitespace-nowrap text-xs font-semibold" style={{ width: "6.25rem" }}>
+                              垂直 {BLUR_PX_LIST[blurVIdx]}px
+                            </span>
+                            <input
+                              type="range"
+                              min={0}
+                              max={BLUR_PX_LIST.length - 1}
+                              step={1}
+                              value={blurVIdx}
+                              aria-label="垂直ブラー"
+                              disabled={blurLinked}
+                              onChange={(e) => setBlurVIdx(Number(e.target.value))}
+                              onPointerUp={() => updateFilterPreview("blur")}
+                              className="min-w-0 flex-1 disabled:opacity-50"
+                              style={{ height: "1.25rem", minHeight: "1.25rem", padding: 0, margin: 0 }}
+                            />
+                          </div>
+                          <div className="flex items-center gap-2 px-2" style={{ minHeight: "2.25rem" }}>
+                            <span className="shrink-0 whitespace-nowrap text-xs font-semibold" style={{ width: "6.25rem" }}>
+                              角度 {blurAngle}°
+                            </span>
+                            <input
+                              type="range"
+                              min={0}
+                              max={180}
+                              step={5}
+                              value={blurAngle}
+                              aria-label="ブラー角度"
+                              onChange={(e) => setBlurAngle(Number(e.target.value))}
+                              onPointerUp={() => updateFilterPreview("blur")}
+                              className="min-w-0 flex-1"
+                              style={{ height: "1.25rem", minHeight: "1.25rem", padding: 0, margin: 0 }}
+                            />
+                          </div>
                         </div>
-                        <div className="flex flex-col items-center justify-center gap-0.5 px-1" style={{ minHeight: "3.25rem" }}>
-                          <span className="text-xs font-semibold leading-none">
-                            水平 {BLUR_PX_LIST[blurHIdx]}px
-                          </span>
-                          <input
-                            type="range"
-                            min={0}
-                            max={BLUR_PX_LIST.length - 1}
-                            step={1}
-                            value={blurHIdx}
-                            aria-label="水平ブラー"
-                            onChange={(e) => setBlurHIdx(Number(e.target.value))}
-                            onPointerUp={() => updateFilterPreview("blur")}
-                            className="w-full"
-                            style={{ height: "1.25rem", minHeight: "1.25rem", padding: 0, margin: 0 }}
-                          />
+                        <div className="flex flex-col">
+                          <button
+                            type="button"
+                            aria-label="水平と垂直をリンク"
+                            aria-pressed={blurLinked}
+                            onClick={() => toggleBlurLink()}
+                            className="flex flex-1 items-center justify-center px-1 py-0"
+                            style={{
+                              minHeight: "2.25rem",
+                              backgroundColor: blurLinked
+                                ? "var(--surface-alt)"
+                                : undefined,
+                            }}
+                          >
+                            {blurLinked ? (
+                              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
+                                <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
+                              </svg>
+                            ) : (
+                              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
+                                <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
+                                <path d="m2 2 20 20" />
+                              </svg>
+                            )}
+                          </button>
+                          <div className="flex-1" />
+                          <button
+                            type="button"
+                            aria-label="ブラーを確定"
+                            onClick={() => confirmFilter("blur")}
+                            className="flex flex-1 items-center justify-center px-1 py-0 font-semibold"
+                            style={{ minHeight: "2.25rem" }}
+                          >
+                            確定
+                          </button>
                         </div>
-                        <div className="flex flex-col items-center justify-center gap-0.5 px-1" style={{ minHeight: "3.25rem" }}>
-                          <span className="text-xs font-semibold leading-none">
-                            垂直 {BLUR_PX_LIST[blurVIdx]}px
-                          </span>
-                          <input
-                            type="range"
-                            min={0}
-                            max={BLUR_PX_LIST.length - 1}
-                            step={1}
-                            value={blurVIdx}
-                            aria-label="垂直ブラー"
-                            onChange={(e) => setBlurVIdx(Number(e.target.value))}
-                            onPointerUp={() => updateFilterPreview("blur")}
-                            className="w-full"
-                            style={{ height: "1.25rem", minHeight: "1.25rem", padding: 0, margin: 0 }}
-                          />
-                        </div>
-                      </div>
-                      <div className="flex justify-end px-2 pb-1">
-                        <button
-                          type="button"
-                          aria-label="ブラーを確定"
-                          onClick={() => confirmFilter("blur")}
-                          className="flex items-center justify-center px-4 py-0 font-semibold"
-                          style={{ minHeight: "2.25rem" }}
-                        >
-                          確定
-                        </button>
                       </div>
                     </div>
                   )}
