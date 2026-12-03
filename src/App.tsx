@@ -9943,11 +9943,28 @@ export function App() {
   // still produces one) is swallowed once, so it neither
   // navigates nor dismisses the just-opened menu.
   const editorSuppressTapRef = useRef(false);
+  // The swallow flag is armed for the click that follows
+  // the long-press release — but some browsers never deliver
+  // that click at all (on keim's device the first tap after
+  // opening, on an item or outside, was dead). The flag
+  // therefore expires shortly after the release (see
+  // onEditorAreaPointerEnd); a click that IS delivered
+  // arrives well within the window.
+  const editorReleaseTimerRef = useRef<ReturnType<
+    typeof setTimeout
+  > | null>(null);
+  const clearMenuReleaseTimer = () => {
+    if (editorReleaseTimerRef.current != null) {
+      clearTimeout(editorReleaseTimerRef.current);
+      editorReleaseTimerRef.current = null;
+    }
+  };
   // Closing the menu also clears the swallow flag: choosing
   // a menu item must not leave the flag behind to eat the
   // next genuine area tap.
   const closeEditorImageMenu = () => {
     editorSuppressTapRef.current = false;
+    clearMenuReleaseTimer();
     setEditorImageMenu(null);
   };
   // True when a click is the release of the long-press that
@@ -9958,6 +9975,7 @@ export function App() {
   const isMenuOpeningRelease = () => {
     if (!editorSuppressTapRef.current) return false;
     editorSuppressTapRef.current = false;
+    clearMenuReleaseTimer();
     return true;
   };
   const cancelEditorPress = () => {
@@ -10005,6 +10023,21 @@ export function App() {
       x: e.clientX - rect.left,
       y: e.clientY - rect.top,
     });
+  };
+  const onEditorAreaPointerEnd = () => {
+    cancelEditorPress();
+    if (editorSuppressTapRef.current) {
+      // The long-press that opened the menu just ended.
+      // Arm the swallow flag's expiry: if the release click
+      // is delivered it lands within this window and the
+      // guards eat it; if it never comes, the flag must not
+      // outlive the window and deaden the next real tap.
+      clearMenuReleaseTimer();
+      editorReleaseTimerRef.current = setTimeout(() => {
+        editorReleaseTimerRef.current = null;
+        editorSuppressTapRef.current = false;
+      }, 120);
+    }
   };
   useEffect(() => {
     if (tab !== "editor") closeEditorImageMenu();
@@ -10390,8 +10423,8 @@ export function App() {
             onClick={onEditorAreaTap}
             onPointerDown={onEditorAreaPointerDown}
             onPointerMove={onEditorAreaPointerMove}
-            onPointerUp={cancelEditorPress}
-            onPointerCancel={cancelEditorPress}
+            onPointerUp={onEditorAreaPointerEnd}
+            onPointerCancel={onEditorAreaPointerEnd}
             onContextMenu={onEditorAreaContextMenu}
             className="absolute inset-0 cursor-pointer bg-transparent"
             style={{ minHeight: 0, WebkitTouchCallout: "none" }}
