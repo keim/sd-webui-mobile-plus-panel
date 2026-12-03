@@ -6070,6 +6070,24 @@ export function App() {
     }
   }
 
+  // Tap-to-exit (keim 2026-12-04): with no process tool
+  // selected — the pane's initial state, since the entry
+  // hook closes every tool — a tap on the image area
+  // returns to the Editor. The tap is tracked here, at the
+  // area level, because canvas events bubble through it: a
+  // single primary pointer that comes up near where it went
+  // down, with no second pointer in between, is a tap.
+  // Pinches and drags never qualify, and any open tool
+  // disables the gesture entirely (the tools own the image
+  // then).
+  const processTapRef = useRef<{
+    pointerId: number;
+    x: number;
+    y: number;
+  } | null>(null);
+  const anyProcessToolOpen = () =>
+    drawOpen || adjustOpen || toneOpen || filterOpen || layerOpen || cropOpen;
+
   // Pointer input for the process pane is captured on the
   // whole zoom area, not just the image canvas: pen strokes
   // and crop points may start in the margin around the image
@@ -6083,6 +6101,17 @@ export function App() {
   // (pinch bookkeeping / stroke cancellation).
   function onProcessAreaPointerDown(e: ReactPointerEvent<HTMLDivElement>) {
     processZoom.handlers.onPointerDown(e);
+    if (!anyProcessToolOpen() && e.isPrimary && e.button === 0 && processTapRef.current == null) {
+      processTapRef.current = {
+        pointerId: e.pointerId,
+        x: e.clientX,
+        y: e.clientY,
+      };
+    } else {
+      // A second pointer (pinch) or a press while a tool is
+      // open is never a tap.
+      processTapRef.current = null;
+    }
     if (e.target !== e.currentTarget) return;
     if (dofOpen) {
       onDofPointerDown(e);
@@ -6094,6 +6123,14 @@ export function App() {
 
   function onProcessAreaPointerMove(e: ReactPointerEvent<HTMLDivElement>) {
     processZoom.handlers.onPointerMove(e);
+    const tap = processTapRef.current;
+    if (
+      tap &&
+      e.pointerId === tap.pointerId &&
+      Math.hypot(e.clientX - tap.x, e.clientY - tap.y) > 12
+    ) {
+      processTapRef.current = null;
+    }
     if (e.target !== e.currentTarget) return;
     if (dofOpen) {
       onDofPointerMove(e);
@@ -6105,6 +6142,14 @@ export function App() {
 
   function onProcessAreaPointerUp(e: ReactPointerEvent<HTMLDivElement>) {
     processZoom.handlers.onPointerUp(e);
+    const tap = processTapRef.current;
+    if (tap && e.pointerId === tap.pointerId) {
+      processTapRef.current = null;
+      if (!anyProcessToolOpen()) {
+        switchTab("editor");
+        return;
+      }
+    }
     if (e.target !== e.currentTarget) return;
     if (dofOpen) {
       onDofPointerUp(e);
@@ -6116,6 +6161,9 @@ export function App() {
 
   function onProcessAreaPointerCancel(e: ReactPointerEvent<HTMLDivElement>) {
     processZoom.handlers.onPointerCancel(e);
+    if (processTapRef.current?.pointerId === e.pointerId) {
+      processTapRef.current = null;
+    }
     if (e.target !== e.currentTarget) return;
     if (dofOpen) {
       onDofPointerCancel();
