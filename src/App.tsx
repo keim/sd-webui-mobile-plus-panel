@@ -8387,16 +8387,6 @@ export function App() {
     [genJobs, selectedId],
   );
 
-  // usedParams is not part of the list payload (it duplicates
-  // the job's parameter columns); the history detail fetches it
-  // on demand for the selected job only.
-  const usedParamsQuery = useQuery({
-    queryKey: ["jobUsedParams", selectedId],
-    queryFn: () => api.getJobUsedParams({ jobId: selectedId! }),
-    enabled: selectedId != null,
-  });
-  const selectedUsedParams = usedParamsQuery.data?.usedParams ?? null;
-
   const isDeletable = (j: Job) => j.status === "completed" || j.status === "failed";
   const deletableJobs = useMemo(
     () => history.filter((j) => isDeletable(j) && !isSourceJob(j.id)),
@@ -14350,19 +14340,16 @@ export function App() {
                     )}
                     <div className="flex gap-2"><dt className="text-[var(--dim)] shrink-0">時刻</dt><dd>{fmtTime(selected.createdAt)}</dd></div>
                   </dl>
-                  {selectedUsedParams && (
-                    <details className="mt-2">
-                      <summary className="cursor-pointer text-sm font-medium py-1">使用パラメータ（最終ペイロード）</summary>
-                      <pre className={`mt-2 overflow-x-auto bg-[var(--surface-alt)] p-3 text-xs ${MONO}`}>
-                        {(() => {
-                          try {
-                            return JSON.stringify(JSON.parse(selectedUsedParams), null, 2);
-                          } catch {
-                            return selectedUsedParams;
-                          }
-                        })()}
-                      </pre>
-                    </details>
+                  {selected.prompt != null && (
+                    <div
+                      className="mt-2 border border-[var(--border)] bg-[var(--surface-alt)] p-3"
+                      aria-label="Positive Prompt"
+                    >
+                      <div className="text-sm font-medium">Positive Prompt</div>
+                      <p className={`mt-1 break-all text-xs ${MONO}`}>
+                        {selected.prompt || "（空）"}
+                      </p>
+                    </div>
                   )}
                   {selected.canSendToEditor ? (
                     <button

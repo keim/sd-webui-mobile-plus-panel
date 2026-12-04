@@ -255,13 +255,6 @@ export interface Actions {
     request: Record<string, never>;
     response: { jobs: JobView[] };
   };
-  // usedParams is fetched on demand for one job (the history
-  // detail): it duplicates the job's parameter columns and stays
-  // out of the list payload.
-  getJobUsedParams: {
-    request: { jobId: number };
-    response: { usedParams: string | null };
-  };
   // Process pane auto-select: the current layer's PNG goes to
   // the backend, which runs the chosen model locally through
   // the rembg library and returns the grayscale MASK PNG —

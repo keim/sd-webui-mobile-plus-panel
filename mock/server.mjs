@@ -505,10 +505,6 @@ const ACTIONS = {
       .map(jobView);
     return { jobs };
   },
-  getJobUsedParams: async (args) => {
-    const job = state.jobs.get(args.jobId);
-    return { usedParams: job ? job.usedParams : null };
-  },
   removeBackground: async (args) => {
     if (!state.rembgAvailable) {
       return { ok: false, error: "rembg_unavailable" };
@@ -903,6 +899,8 @@ const server = Bun.serve({
         saveSettingsCalls: state.saveSettingsCalls,
         savePromptCalls: state.savePromptCalls,
         lastEditedDrawing: state.lastEditedDrawing ?? false,
+        jobUsedParams: Object.fromEntries(
+          [...state.jobs.entries()].map(([id, j]) => [id, j.usedParams ?? null])),
         settingsEmpty: state.settings === "",
       });
     }
