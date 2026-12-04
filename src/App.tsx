@@ -5515,7 +5515,7 @@ export function App() {
   // plateau at the image edge: up to the edge the layer
   // follows the pointer exactly; across the edge, the layer
   // parks ON the edge while the pointer's overshoot (up to
-  // the band, 10 DISPLAY px) is absorbed by the grab point
+  // the band, 20 DISPLAY px) is absorbed by the grab point
   // sliding over the layer; past the band the layer follows
   // again, trailing by the absorbed band. When BOTH edges
   // of an axis demand different corrections (layer size
@@ -5560,7 +5560,7 @@ export function App() {
       const rawY = point.y - drag.start.y;
       const canvas = drawCurrentRef.current;
       if (!canvas) return translateQuad(q0, rawX, rawY);
-      const band = 10 * (point.scale ?? 1);
+      const band = 20 * (point.scale ?? 1);
       const tx = detentTranslation(rawX, b.minX, b.maxX, canvas.width, band, drag.appliedTx);
       const ty = detentTranslation(rawY, b.minY, b.maxY, canvas.height, band, drag.appliedTy);
       drag.appliedTx = tx;
