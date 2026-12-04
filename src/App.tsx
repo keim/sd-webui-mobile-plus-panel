@@ -5503,14 +5503,44 @@ export function App() {
   // around the opposite edge for edge drags, a rotation
   // around the quad's center for rotate. All affine — the
   // quad stays a parallelogram.
+  // Edge snap for move drags (keim, 2026-12-04): when the
+  // dragged layer's bbox edge comes within 10 DISPLAY px of
+  // the image's edge, the translation is corrected so the
+  // two coincide — and the alignment then holds while the
+  // pointer stays inside the band. One correction per axis;
+  // the closer edge wins when both are in range. The scale
+  // is natural px per display px (drawPointFromEvent), so
+  // the tolerance in natural units is 10 * scale.
+  function snapQuadToImageEdges(q: LayerQuad, scale: number): LayerQuad {
+    const canvas = drawCurrentRef.current;
+    if (!canvas) return q;
+    const tol = 10 * (scale || 1);
+    const bb = quadBBox(q);
+    let dx = 0;
+    const dLeft = -bb.minX;
+    const dRight = canvas.width - bb.maxX;
+    if (Math.abs(dLeft) <= tol || Math.abs(dRight) <= tol) {
+      dx = Math.abs(dLeft) <= Math.abs(dRight) ? dLeft : dRight;
+    }
+    let dy = 0;
+    const dTop = -bb.minY;
+    const dBottom = canvas.height - bb.maxY;
+    if (Math.abs(dTop) <= tol || Math.abs(dBottom) <= tol) {
+      dy = Math.abs(dTop) <= Math.abs(dBottom) ? dTop : dBottom;
+    }
+    if (dx === 0 && dy === 0) return q;
+    return translateQuad(q, dx, dy);
+  }
+
   function cropDragQuad(
     drag: CropDragState,
-    point: { x: number; y: number },
+    point: { x: number; y: number; scale?: number },
   ): LayerQuad {
     const q0 = drag.quad0;
     const b = drag.bbox0;
     if (drag.kind === "move") {
-      return translateQuad(q0, point.x - drag.start.x, point.y - drag.start.y);
+      const moved = translateQuad(q0, point.x - drag.start.x, point.y - drag.start.y);
+      return snapQuadToImageEdges(moved, point.scale ?? 1);
     }
     if (drag.kind === "rotate") {
       const center = { x: (b.minX + b.maxX) / 2, y: (b.minY + b.maxY) / 2 };
