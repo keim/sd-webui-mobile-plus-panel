@@ -2575,11 +2575,16 @@ export function App() {
   const editorFileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Switch the mode toggle to the img2img(inpaint) side, saving
-  // the settings snapshot immediately (the same discipline as
-  // the manual toggle). Used ONLY by the adopt button — the one
-  // place whose action includes the mode switch. img2img vs
-  // inpaint is not decided here: the
-  // mask's paint splits the two at generation time.
+  // the settings snapshot immediately. Used ONLY by the adopt
+  // buttons (the Editor's adopt and the Preview's
+  // adopt-for-inpaint), whose action includes setting the
+  // source image first. The mode toggle button does NOT come
+  // through here: the txt2img → img2img switches keep their
+  // separate behaviors per place (toggle = mode only, adopt =
+  // source + mode, Preview adopt = source + mode + pane move)
+  // — deliberately not consolidated (keim, 2026-12-04).
+  // img2img vs inpaint is not decided here: the mask's paint
+  // splits the two at generation time.
   function switchToI2iSide() {
     markSettingsImmediate();
     setImg2imgChecked(true);
@@ -2618,14 +2623,18 @@ export function App() {
     setEditorSel({ kind: "upload", id: uploadId });
   }
 
-  // Detach the img2img source image (the source area's ×).
-  // Detaching also returns the mode toggle to the txt2img
-  // side (keim, 2026-12-02): with no source image the i2i
-  // side has nothing to work on, so the toggle follows the
-  // detach — the counterpart of the adopt button's switch
-  // to the i2i side. The settings snapshot is saved
-  // immediately, the same discipline as switchToI2iSide.
-  function clearSourceImage() {
+  // THE img2img → txt2img transition — the single place
+  // every switch to the txt2img side goes through: the
+  // source area's ×, the mode toggle button, and the image
+  // area's inverted adopt button all call this and nothing
+  // else (keim, 2026-12-04). Entering txt2img ALWAYS
+  // unselects the img2img source image, and the selection
+  // is not remembered: switching back to the img2img side
+  // afterwards starts unselected, with no restore of the
+  // previously selected image. The settings snapshot is
+  // saved immediately, the same discipline as
+  // switchToI2iSide.
+  function switchToTxt2imgSide() {
     setSourceSel(null);
     markSettingsImmediate();
     setImg2imgChecked(false);
@@ -10294,7 +10303,7 @@ export function App() {
   // Inpaint pane; with no image set, tapping opens the file
   // picker (this area is the Editor's only upload entry point).
   // The round × at the top-right detaches the source image and
-  // returns the mode to txt2img (clearSourceImage), so this
+  // returns the mode to txt2img (switchToTxt2imgSide), so this
   // area closes with the detach.
   const sourceImageArea = (
     <div
@@ -10330,7 +10339,7 @@ export function App() {
             aria-label="元画像を外す"
             onClick={(e) => {
               e.stopPropagation();
-              clearSourceImage();
+              switchToTxt2imgSide();
             }}
             className="absolute right-1 top-1 z-10 flex items-center justify-center rounded-full border border-[var(--border)] bg-[var(--surface)] text-[var(--text)]"
             style={{ width: "2rem", height: "2rem", minHeight: "2rem" }}
@@ -10704,7 +10713,7 @@ export function App() {
                     disabled={!adopted && !editorSel}
                     onClick={(e) => {
                       e.stopPropagation();
-                      if (adopted) clearSourceImage();
+                      if (adopted) switchToTxt2imgSide();
                       else adoptSource();
                     }}
                     className={`absolute bottom-2 left-2 z-10 ${floatBtnClass}`}
@@ -11720,8 +11729,16 @@ export function App() {
                   aria-label="生成モード切り替え"
                   aria-pressed={img2imgChecked}
                   onClick={() => {
-                    markSettingsImmediate();
-                    setImg2imgChecked(!img2imgChecked);
+                    // To txt2img: the single consolidated
+                    // transition (the source is unselected
+                    // for good). To img2img: this button's
+                    // own behavior — the mode only; the
+                    // source stays unselected, no restore.
+                    if (img2imgChecked) switchToTxt2imgSide();
+                    else {
+                      markSettingsImmediate();
+                      setImg2imgChecked(true);
+                    }
                   }}
                   className={`flex flex-col items-center justify-center px-1 py-0 ${img2imgChecked ? "" : "bg-[var(--surface)]"}`}
                   style={{
