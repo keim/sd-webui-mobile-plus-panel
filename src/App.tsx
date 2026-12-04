@@ -1056,6 +1056,23 @@ function nearestStepIndex(sizes: number[], value: number): number {
 // (positive = warm). The single definition shared by the CSS
 // preview (an SVG feColorMatrix), the eyedropper and — mirrored
 // in Python — the save path in workbench_backend.py.
+// sRGB <-> linear conversion for the focus-depth
+// vignetting (applied in linear space, like real light
+// falloff). The forward table is exact sRGB EOTF; the
+// inverse is the exact sRGB OETF with clamping.
+const SRGB_TO_LINEAR: readonly number[] = (() => {
+  const table: number[] = [];
+  for (let i = 0; i < 256; i++) {
+    const c = i / 255;
+    table.push(c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4));
+  }
+  return table;
+})();
+function linearToSrgbByte(v: number): number {
+  const c = v <= 0.0031308 ? 12.92 * v : 1.055 * Math.pow(v, 1 / 2.4) - 0.055;
+  return Math.max(0, Math.min(255, Math.round(c * 255)));
+}
+
 function temperatureGains(t: number): { r: number; g: number; b: number } {
   const k = Math.max(-100, Math.min(100, t)) / 100;
   return { r: 1 + 0.25 * k, g: 1 + 0.05 * k, b: 1 - 0.25 * k };
@@ -3176,6 +3193,10 @@ export function App() {
   // dofFocal in its deps.
   const [dofOpen, setDofOpen] = useState(false);
   const [dofStrength, setDofStrength] = useState(9);
+  // Vignetting strength for the focus-depth result
+  // (0..100; maps to a 0..2 EV corner falloff in the
+  // natural-vignetting form — see buildDofResultCanvas).
+  const [dofVignette, setDofVignette] = useState(0);
   const [dofFocal, setDofFocal] = useState<{ x: number; y: number; depth: number } | null>(null);
   const dofFocalRef = useRef<{ x: number; y: number; depth: number } | null>(null);
   const dofDepthRef = useRef<HTMLCanvasElement | null>(null);
@@ -6820,7 +6841,7 @@ export function App() {
   // times |depth − focal depth| / 255, composited from a
   // 4-level blur pyramid (diameters 0 / D/4 / D/2 / D; canvas
   // blur's radius is a standard deviation, sigma = D / 2).
-  function buildDofResultCanvas(scale: number): HTMLCanvasElement | null {
+  function buildDofResultCanvas(scale: number, vig: number = dofVignette): HTMLCanvasElement | null {
     const src = dofSourceRef.current;
     const depthCanvas = dofDepthRef.current;
     const focal = dofFocalRef.current;
@@ -6885,14 +6906,45 @@ export function App() {
       od[i + 2] = (a[i + 2] ?? 0) * (1 - frac) + (b[i + 2] ?? 0) * frac;
       od[i + 3] = (a[i + 3] ?? 0) * (1 - frac) + (b[i + 3] ?? 0) * frac;
     }
+    // Vignetting (keim, 2026-12-04): a natural-vignetting
+    // gain over the finished composite, applied in LINEAR
+    // space (it is a light falloff, not a tone tweak). The
+    // slider 0..100 maps to a corner falloff of 0..2 EV;
+    // with u = r / r_corner and k = 2^(EV/2) - 1 the gain
+    // G(u) = (1 + k u^2)^-2 is exactly the cos^4-family
+    // form 1 / (1 + (r/f)^2)^2 for every strength, 1 at
+    // the center and 2^-EV at the corners. Alpha is
+    // untouched.
+    if (vig > 0) {
+      const ev = (vig / 100) * 2;
+      const k = Math.pow(2, ev / 2) - 1;
+      const cx = w / 2;
+      const cy = h / 2;
+      const rc2 = cx * cx + cy * cy;
+      for (let y = 0; y < h; y++) {
+        const dy = y - cy;
+        for (let x = 0; x < w; x++) {
+          const dx = x - cx;
+          const denom = 1 + (k * (dx * dx + dy * dy)) / rc2;
+          const g = 1 / (denom * denom);
+          if (g >= 0.999) continue;
+          const idx = (y * w + x) * 4;
+          od[idx] = linearToSrgbByte((SRGB_TO_LINEAR[od[idx] ?? 0] ?? 0) * g);
+          od[idx + 1] = linearToSrgbByte((SRGB_TO_LINEAR[od[idx + 1] ?? 0] ?? 0) * g);
+          od[idx + 2] = linearToSrgbByte((SRGB_TO_LINEAR[od[idx + 2] ?? 0] ?? 0) * g);
+        }
+      }
+    }
     octx.putImageData(outData, 0, 0);
     return out;
   }
 
   // Recompute the preview and publish it to the preview
-  // canvas. Called when the session opens and on the two
-  // pointer-up timings (focal target, strength slider).
-  function updateDofPreview() {
+  // canvas. Called when the session opens and on the
+  // pointer-up timings (focal target, strength slider,
+  // vignette slider). The vignette reset passes its new
+  // value explicitly, like the tone preview does.
+  function updateDofPreview(vig?: number) {
     const src = dofSourceRef.current;
     if (!src || !dofDepthRef.current || !dofFocalRef.current) return;
 
@@ -6904,7 +6956,7 @@ export function App() {
     // recompute TIMING is the pointer-up one (focal target,
     // strength slider, session start).
     const scale = Math.min(1, 2048 / Math.max(src.width, src.height));
-    const result = buildDofResultCanvas(scale);
+    const result = buildDofResultCanvas(scale, vig);
     if (!result) return;
     dofPreviewResultRef.current = result;
     setDofPreviewDims({ w: result.width, h: result.height });
@@ -12738,35 +12790,80 @@ export function App() {
                   )}
                   {dofOpen && (
                     <div
-                      className="absolute inset-x-0 z-20 grid border-t border-[var(--border)] bg-[var(--surface)]"
+                      className="absolute inset-x-0 z-20 border-t border-[var(--border)] bg-[var(--surface)]"
                       role="group"
                       aria-label="焦点深度の調整"
-                      style={{ bottom: "7.75rem", gridTemplateColumns: "4fr 1fr" }}
+                      style={{ bottom: "7.75rem" }}
                     >
-                      <label className="flex flex-col items-center justify-center gap-0.5 px-2 py-0" style={{ minHeight: "3.25rem" }}>
-                        <span className="text-xs font-semibold leading-none">ぼかし強度 {dofStrength}</span>
-                        <input
-                          type="range"
-                          min={0}
-                          max={10}
-                          step={0.5}
-                          value={dofStrength}
-                          aria-label="ぼかし強度"
-                          onChange={(e) => setDofStrength(Number(e.target.value))}
-                          onPointerUp={() => updateDofPreview()}
-                          className="w-full"
-                          style={{ height: "1.25rem", minHeight: "1.25rem", padding: 0, margin: 0 }}
-                        />
-                      </label>
-                      <button
-                        type="button"
-                        aria-label="焦点深度を確定"
-                        onClick={() => confirmDof()}
-                        className="flex items-center justify-center px-1 py-0 font-semibold"
-                        style={{ minHeight: "3.25rem" }}
-                      >
-                        確定
-                      </button>
+                      {/* 2 rows x 3 columns — the blur / tone
+                          popup format (keim 2026-12-04): label
+                          20% / slider 60% / button 20%. The
+                          vignetting slider sits ABOVE the blur
+                          strength; its row carries the reset,
+                          the strength row the 確定. */}
+                      <div className="flex flex-col">
+                        <div
+                          className="grid"
+                          style={{ gridTemplateColumns: "1fr 3fr 1fr", minHeight: "2.25rem" }}
+                        >
+                          <span className="self-center whitespace-nowrap px-2 font-semibold" style={{ fontSize: "0.7rem" }}>
+                            周辺減光 {dofVignette}
+                          </span>
+                          <input
+                            type="range"
+                            min={0}
+                            max={100}
+                            step={1}
+                            value={dofVignette}
+                            aria-label="周辺減光"
+                            onChange={(e) => setDofVignette(Number(e.target.value))}
+                            onPointerUp={() => updateDofPreview()}
+                            className="min-w-0 w-full self-center"
+                            style={{ height: "1.25rem", minHeight: "1.25rem", padding: 0, margin: 0 }}
+                          />
+                          <button
+                            type="button"
+                            aria-label="周辺減光をリセット"
+                            onClick={() => {
+                              setDofVignette(0);
+                              updateDofPreview(0);
+                            }}
+                            className="flex items-center justify-center px-1 py-0 font-semibold"
+                            style={{ minHeight: "2.25rem" }}
+                          >
+                            リセット
+                          </button>
+                        </div>
+                        <div
+                          className="grid"
+                          style={{ gridTemplateColumns: "1fr 3fr 1fr", minHeight: "2.25rem" }}
+                        >
+                          <span className="self-center whitespace-nowrap px-2 font-semibold" style={{ fontSize: "0.7rem" }}>
+                            ぼかし強度 {dofStrength}
+                          </span>
+                          <input
+                            type="range"
+                            min={0}
+                            max={10}
+                            step={0.5}
+                            value={dofStrength}
+                            aria-label="ぼかし強度"
+                            onChange={(e) => setDofStrength(Number(e.target.value))}
+                            onPointerUp={() => updateDofPreview()}
+                            className="min-w-0 w-full self-center"
+                            style={{ height: "1.25rem", minHeight: "1.25rem", padding: 0, margin: 0 }}
+                          />
+                          <button
+                            type="button"
+                            aria-label="焦点深度を確定"
+                            onClick={() => confirmDof()}
+                            className="flex items-center justify-center px-1 py-0 font-semibold"
+                            style={{ minHeight: "2.25rem" }}
+                          >
+                            確定
+                          </button>
+                        </div>
+                      </div>
                     </div>
                   )}
                   {filterOpen && (
