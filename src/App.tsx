@@ -155,6 +155,12 @@ type CropDragState = {
   // commit writes the live affine back to the layer record.
   affine0: AffineMatrix | null;
   affine: AffineMatrix | null;
+  // Move drags only: the last translation the edge detent
+  // actually applied. When both bbox edges of an axis catch
+  // their image edges at once the axis sticks — it holds
+  // this value until the raw drag leaves the conflict.
+  appliedTx: number;
+  appliedTy: number;
 };
 
 // --- Layer quad transforms (move-mode internal math) ---------
@@ -5503,33 +5509,44 @@ export function App() {
   // around the opposite edge for edge drags, a rotation
   // around the quad's center for rotate. All affine — the
   // quad stays a parallelogram.
-  // Edge snap for move drags (keim, 2026-12-04): when the
-  // dragged layer's bbox edge comes within 10 DISPLAY px of
-  // the image's edge, the translation is corrected so the
-  // two coincide — and the alignment then holds while the
-  // pointer stays inside the band. One correction per axis;
-  // the closer edge wins when both are in range. The scale
-  // is natural px per display px (drawPointFromEvent), so
-  // the tolerance in natural units is 10 * scale.
-  function snapQuadToImageEdges(q: LayerQuad, scale: number): LayerQuad {
-    const canvas = drawCurrentRef.current;
-    if (!canvas) return q;
-    const tol = 10 * (scale || 1);
-    const bb = quadBBox(q);
-    let dx = 0;
-    const dLeft = -bb.minX;
-    const dRight = canvas.width - bb.maxX;
-    if (Math.abs(dLeft) <= tol || Math.abs(dRight) <= tol) {
-      dx = Math.abs(dLeft) <= Math.abs(dRight) ? dLeft : dRight;
-    }
-    let dy = 0;
-    const dTop = -bb.minY;
-    const dBottom = canvas.height - bb.maxY;
-    if (Math.abs(dTop) <= tol || Math.abs(dBottom) <= tol) {
-      dy = Math.abs(dTop) <= Math.abs(dBottom) ? dTop : dBottom;
-    }
-    if (dx === 0 && dy === 0) return q;
-    return translateQuad(q, dx, dy);
+  // Edge detent for move drags (keim, 2026-12-04 — a catch,
+  // not a snap: nothing is pulled in and nothing jumps). Per
+  // axis, each bbox edge maps its raw position through a
+  // plateau at the image edge: up to the edge the layer
+  // follows the pointer exactly; across the edge, the layer
+  // parks ON the edge while the pointer's overshoot (up to
+  // the band, 10 DISPLAY px) is absorbed by the grab point
+  // sliding over the layer; past the band the layer follows
+  // again, trailing by the absorbed band. When BOTH edges
+  // of an axis demand different corrections (layer size
+  // within the band of the image size), the axis sticks at
+  // the last applied translation — keim: stuck is fine.
+  function detentTranslation(
+    raw: number,
+    lo0: number,
+    hi0: number,
+    size: number,
+    band: number,
+    last: number,
+  ): number {
+    const rMin = lo0 + raw;
+    const mMin = rMin < -band ? rMin + band : rMin <= 0 ? 0 : rMin;
+    const tMin = mMin - lo0;
+    const rMax = hi0 + raw;
+    const mMax = rMax > size + band ? rMax - band : rMax >= size ? size : rMax;
+    const tMax = mMax - hi0;
+    // Which edges have reached their line is decided by
+    // range membership, never by comparing the corrected
+    // translations against raw for equality: the round trip
+    // (lo0 + raw) - lo0 is not always exactly raw in
+    // floating point, and an equality test here once froze
+    // single-edge parks solid.
+    const minActive = rMin <= 0;
+    const maxActive = rMax >= size;
+    if (!minActive && !maxActive) return raw;
+    if (minActive && !maxActive) return tMin;
+    if (!minActive && maxActive) return tMax;
+    return Math.abs(tMin - tMax) < 1e-6 ? tMin : last;
   }
 
   function cropDragQuad(
@@ -5539,8 +5556,16 @@ export function App() {
     const q0 = drag.quad0;
     const b = drag.bbox0;
     if (drag.kind === "move") {
-      const moved = translateQuad(q0, point.x - drag.start.x, point.y - drag.start.y);
-      return snapQuadToImageEdges(moved, point.scale ?? 1);
+      const rawX = point.x - drag.start.x;
+      const rawY = point.y - drag.start.y;
+      const canvas = drawCurrentRef.current;
+      if (!canvas) return translateQuad(q0, rawX, rawY);
+      const band = 10 * (point.scale ?? 1);
+      const tx = detentTranslation(rawX, b.minX, b.maxX, canvas.width, band, drag.appliedTx);
+      const ty = detentTranslation(rawY, b.minY, b.maxY, canvas.height, band, drag.appliedTy);
+      drag.appliedTx = tx;
+      drag.appliedTy = ty;
+      return translateQuad(q0, tx, ty);
     }
     if (drag.kind === "rotate") {
       const center = { x: (b.minX + b.maxX) / 2, y: (b.minY + b.maxY) / 2 };
@@ -5814,6 +5839,8 @@ export function App() {
           quad: quad0,
           affine0,
           affine: affine0,
+          appliedTx: 0,
+          appliedTy: 0,
         };
         if (armCropDrag(drag)) {
           cropDragRef.current = drag;
@@ -5880,6 +5907,8 @@ export function App() {
             quad: quad0,
             affine0,
             affine: affine0,
+            appliedTx: 0,
+            appliedTy: 0,
           };
         }
       }
