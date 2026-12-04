@@ -155,12 +155,6 @@ type CropDragState = {
   // commit writes the live affine back to the layer record.
   affine0: AffineMatrix | null;
   affine: AffineMatrix | null;
-  // Move drags only: the last translation the edge detent
-  // actually applied. When both bbox edges of an axis catch
-  // their image edges at once the axis sticks — it holds
-  // this value until the raw drag leaves the conflict.
-  appliedTx: number;
-  appliedTy: number;
 };
 
 // --- Layer quad transforms (move-mode internal math) ---------
@@ -5511,42 +5505,59 @@ export function App() {
   // quad stays a parallelogram.
   // Edge detent for move drags (keim, 2026-12-04 — a catch,
   // not a snap: nothing is pulled in and nothing jumps). Per
-  // axis, each bbox edge maps its raw position through a
-  // plateau at the image edge: up to the edge the layer
+  // axis, each bbox edge maps the translation through a
+  // plateau at its image edge: up to the edge the layer
   // follows the pointer exactly; across the edge, the layer
   // parks ON the edge while the pointer's overshoot (up to
   // the band, 20 DISPLAY px) is absorbed by the grab point
   // sliding over the layer; past the band the layer follows
-  // again, trailing by the absorbed band. When BOTH edges
-  // of an axis demand different corrections (layer size
-  // within the band of the image size), the axis sticks at
-  // the last applied translation — keim: stuck is fine.
+  // again, trailing by the absorbed band.
+  //
+  // Two edges of one axis are resolved by sequential
+  // composition (keim's A, 2026-12-04): the max edge's
+  // mapping is applied first and the min edge's second, so
+  // the min edge (top / left) wins any conflict — the
+  // composition of the two continuous mappings is itself
+  // continuous, so nothing freezes and nothing jumps; the
+  // losing edge simply sits off its line by the size
+  // difference. A layer whose size is within the fit
+  // tolerance (4 DISPLAY px) of the image size is treated
+  // as an exact fit (keim's E): the max edge is modeled at
+  // lo0 + size, so both mappings agree and the edges park
+  // together, the real one off by less than the tolerance.
+  //
+  // An edge that STARTS beyond its line is not armed for
+  // this drag (its mapping is the identity): the catch
+  // engages on crossing, and a memoryless mapping cannot
+  // know whether an already-outside edge crossed during
+  // this drag. Without this guard, applying the plateau
+  // mapping to an outside edge would shift the layer on
+  // the very first move.
   function detentTranslation(
     raw: number,
     lo0: number,
     hi0: number,
     size: number,
     band: number,
-    last: number,
+    fitTol: number,
   ): number {
-    const rMin = lo0 + raw;
-    const mMin = rMin < -band ? rMin + band : rMin <= 0 ? 0 : rMin;
-    const tMin = mMin - lo0;
-    const rMax = hi0 + raw;
-    const mMax = rMax > size + band ? rMax - band : rMax >= size ? size : rMax;
-    const tMax = mMax - hi0;
-    // Which edges have reached their line is decided by
-    // range membership, never by comparing the corrected
-    // translations against raw for equality: the round trip
-    // (lo0 + raw) - lo0 is not always exactly raw in
-    // floating point, and an equality test here once froze
-    // single-edge parks solid.
-    const minActive = rMin <= 0;
-    const maxActive = rMax >= size;
-    if (!minActive && !maxActive) return raw;
-    if (minActive && !maxActive) return tMin;
-    if (!minActive && maxActive) return tMax;
-    return Math.abs(tMin - tMax) < 1e-6 ? tMin : last;
+    const effHi0 =
+      Math.abs(hi0 - lo0 - size) < fitTol ? lo0 + size : hi0;
+    // Max edge first (the loser of any conflict).
+    let t = raw;
+    if (effHi0 <= size) {
+      const rMax = effHi0 + raw;
+      const mMax =
+        rMax > size + band ? rMax - band : rMax >= size ? size : rMax;
+      t = mMax - effHi0;
+    }
+    // Min edge second (the winner).
+    if (lo0 >= 0) {
+      const rMin = lo0 + t;
+      const mMin = rMin < -band ? rMin + band : rMin <= 0 ? 0 : rMin;
+      t = mMin - lo0;
+    }
+    return t;
   }
 
   function cropDragQuad(
@@ -5561,10 +5572,9 @@ export function App() {
       const canvas = drawCurrentRef.current;
       if (!canvas) return translateQuad(q0, rawX, rawY);
       const band = 20 * (point.scale ?? 1);
-      const tx = detentTranslation(rawX, b.minX, b.maxX, canvas.width, band, drag.appliedTx);
-      const ty = detentTranslation(rawY, b.minY, b.maxY, canvas.height, band, drag.appliedTy);
-      drag.appliedTx = tx;
-      drag.appliedTy = ty;
+      const fitTol = 4 * (point.scale ?? 1);
+      const tx = detentTranslation(rawX, b.minX, b.maxX, canvas.width, band, fitTol);
+      const ty = detentTranslation(rawY, b.minY, b.maxY, canvas.height, band, fitTol);
       return translateQuad(q0, tx, ty);
     }
     if (drag.kind === "rotate") {
@@ -5839,8 +5849,6 @@ export function App() {
           quad: quad0,
           affine0,
           affine: affine0,
-          appliedTx: 0,
-          appliedTy: 0,
         };
         if (armCropDrag(drag)) {
           cropDragRef.current = drag;
@@ -5907,8 +5915,6 @@ export function App() {
             quad: quad0,
             affine0,
             affine: affine0,
-            appliedTx: 0,
-            appliedTy: 0,
           };
         }
       }
