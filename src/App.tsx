@@ -133,6 +133,18 @@ const DRAW_LAYER_MAX = 10;
 // arms only past the tap threshold; the corner kinds scale
 // with the aspect kept (anchored at the opposite corner); the
 // edge kinds scale along one axis.
+// One (my edge, partner layer's line) catch candidate for
+// the layer-to-layer detent, snapshotted at move-drag start.
+type LayerCatchPair = {
+  // The partner edge's position on this axis (natural px).
+  line: number;
+  // True when MY min edge pairs with the line, false for my
+  // max edge.
+  edgeMin: boolean;
+  // The partner layer's id (for the guide display).
+  layerId: number;
+};
+
 type CropDragState = {
   pointerId: number;
   // "rotate" comes from the rotation handle above the bbox's
@@ -155,6 +167,14 @@ type CropDragState = {
   // commit writes the live affine back to the layer record.
   affine0: AffineMatrix | null;
   affine: AffineMatrix | null;
+  // Move drags only: the layer-to-layer catch pairs per
+  // axis, snapshotted at drag start (other layers do not
+  // move during a drag). Other drag kinds keep these empty.
+  catchX: LayerCatchPair[];
+  catchY: LayerCatchPair[];
+  // Partner layers whose catch is holding this drag right
+  // now; the bbox overlay outlines them while it lasts.
+  caughtPartners: number[];
 };
 
 // --- Layer quad transforms (move-mode internal math) ---------
@@ -5256,6 +5276,27 @@ export function App() {
     const y0 = oy + bbox.minY * ky;
     const x1 = ox + bbox.maxX * kx;
     const y1 = oy + bbox.maxY * ky;
+    // Layer-to-layer detent guides (keim, 2026-12-04):
+    // while a move drag is held by another layer's catch,
+    // that layer's bbox is outlined in blue under my own,
+    // so it is visible WHICH layer is holding the drag.
+    const dragNow = cropDragRef.current;
+    if (dragNow && dragNow.kind === "move") {
+      for (const pid of dragNow.caughtPartners) {
+        const pdata = drawLayerDataRef.current.get(pid);
+        if (!pdata?.bbox) continue;
+        const pb = pdata.bbox;
+        const gx0 = ox + pb.minX * kx;
+        const gy0 = oy + pb.minY * ky;
+        const gx1 = ox + pb.maxX * kx;
+        const gy1 = oy + pb.maxY * ky;
+        ctx.fillStyle = "rgba(47, 123, 255, 0.07)";
+        ctx.fillRect(gx0, gy0, gx1 - gx0, gy1 - gy0);
+        ctx.strokeStyle = "#2f7bff";
+        ctx.lineWidth = 2;
+        ctx.strokeRect(gx0, gy0, gx1 - gx0, gy1 - gy0);
+      }
+    }
     // 1px black/white dashed outline: two passes, the white
     // one offset by half a period (as on the crop overlay).
     ctx.lineWidth = 1;
@@ -5497,6 +5538,128 @@ export function App() {
     drawBitmapAffine(ctx, region.image, region.x, region.y, m);
   }
 
+  // One layer-to-layer catch pair as a mapping on my
+  // edge's position. The catch engages on CROSSING the
+  // partner's line (keim's model, both directions — 内外):
+  // with the edge starting at s and its raw position at r,
+  // no crossing yet means identity; a crossing parks the
+  // edge ON the line while the overshoot stays within the
+  // band; past the band the edge follows again, trailing
+  // by the band. An edge that starts essentially ON the
+  // line (|s - line| <= eps, filtered at snapshot time) is
+  // already engaged: the plateau is then symmetric around
+  // the line. A memoryless map anchored at the start
+  // offset reproduces the crossing semantics exactly,
+  // except for cross-and-return within one drag, which
+  // settles back to identity — the same result as the
+  // stateful model.
+  function layerCatchMap(
+    r: number,
+    s: number,
+    line: number,
+    band: number,
+  ): number {
+    const d = r - line;
+    const d0 = s - line;
+    if (Math.abs(d0) <= band / 2) {
+      // Started engaged (on the line, per the snapshot
+      // filter — it admits only |d0| <= eps or >= band,
+      // and band / 2 separates the two): symmetric plateau.
+      return Math.abs(d) <= band ? line : r - Math.sign(d) * band;
+    }
+    if (Math.sign(d) === Math.sign(d0) || d === 0) {
+      // Not crossed (d === 0 is the crossing instant:
+      // the edge is on the line either way).
+      return d === 0 ? line : r;
+    }
+    // Crossed: park while the overshoot is within band.
+    return Math.abs(d) <= band ? line : r - Math.sign(d) * band;
+  }
+
+  // Apply one axis' layer catch pairs to a translation:
+  // sequential composition like the image edges (keim's
+  // A), ordered by standalone correction, largest first —
+  // so among overlapping catch zones the NEAREST line is
+  // applied last and wins.
+  function detentLayerAxis(
+    raw: number,
+    lo0: number,
+    hi0: number,
+    pairs: LayerCatchPair[],
+    band: number,
+  ): number {
+    if (pairs.length === 0) return raw;
+    const scored = pairs.map((p) => {
+      const s = p.edgeMin ? lo0 : hi0;
+      const r = s + raw;
+      return { p, c: Math.abs(layerCatchMap(r, s, p.line, band) - r) };
+    });
+    scored.sort((a, b) => b.c - a.c);
+    let t = raw;
+    for (const { p } of scored) {
+      const s = p.edgeMin ? lo0 : hi0;
+      const r = s + t;
+      t += layerCatchMap(r, s, p.line, band) - r;
+    }
+    return t;
+  }
+
+  // Snapshot the layer-to-layer catch pairs for a move
+  // drag starting on the given bbox (keim, 2026-12-04):
+  // every OTHER visible layer's edges are candidate lines,
+  // filtered to layers whose span on the OTHER axis
+  // overlaps mine (touching counts), so distant layers
+  // never catch. A pair is armed when my edge starts
+  // essentially ON the line (within eps = 2 DISPLAY px —
+  // an aligned layer holds its alignment) or outside the
+  // band (it arms by entering); a near miss inside the
+  // band is NOT armed for this drag, so nothing is pulled
+  // in — the same no-pull-in rule as the image edges.
+  // Lines that coincide with the image boundary are left
+  // to the image detent (its plateau is one-sided there).
+  function buildLayerCatchPairs(
+    bbox0: DrawBBox,
+    scale: number,
+  ): { x: LayerCatchPair[]; y: LayerCatchPair[] } {
+    const x: LayerCatchPair[] = [];
+    const y: LayerCatchPair[] = [];
+    const canvas = drawCurrentRef.current;
+    if (!canvas) return { x, y };
+    const band = 20 * scale;
+    const eps = 2 * scale;
+    const armed = (off: number) =>
+      Math.abs(off) <= eps || Math.abs(off) >= band;
+    for (const id of drawLayerOrderRef.current) {
+      if (id === drawActiveLayerRef.current) continue;
+      const data = drawLayerDataRef.current.get(id);
+      if (!data || !data.visible || !data.bbox) continue;
+      const pb = data.bbox;
+      if (pb.minY <= bbox0.maxY && pb.maxY >= bbox0.minY) {
+        for (const line of [pb.minX, pb.maxX]) {
+          if (line <= 1 || line >= canvas.width - 1) continue;
+          if (armed(bbox0.minX - line)) {
+            x.push({ line, edgeMin: true, layerId: id });
+          }
+          if (armed(bbox0.maxX - line)) {
+            x.push({ line, edgeMin: false, layerId: id });
+          }
+        }
+      }
+      if (pb.minX <= bbox0.maxX && pb.maxX >= bbox0.minX) {
+        for (const line of [pb.minY, pb.maxY]) {
+          if (line <= 1 || line >= canvas.height - 1) continue;
+          if (armed(bbox0.minY - line)) {
+            y.push({ line, edgeMin: true, layerId: id });
+          }
+          if (armed(bbox0.maxY - line)) {
+            y.push({ line, edgeMin: false, layerId: id });
+          }
+        }
+      }
+    }
+    return { x, y };
+  }
+
   // Compute the drag's current quad from the pointer point:
   // a plain translation for move, a uniform scale around the
   // opposite corner for corner drags, a single-axis scale
@@ -5573,8 +5736,36 @@ export function App() {
       if (!canvas) return translateQuad(q0, rawX, rawY);
       const band = 20 * (point.scale ?? 1);
       const fitTol = 4 * (point.scale ?? 1);
-      const tx = detentTranslation(rawX, b.minX, b.maxX, canvas.width, band, fitTol);
-      const ty = detentTranslation(rawY, b.minY, b.maxY, canvas.height, band, fitTol);
+      // Layer-to-layer catches compose first; the image
+      // detent is applied last and stays the strongest.
+      let tx = detentLayerAxis(rawX, b.minX, b.maxX, drag.catchX, band);
+      let ty = detentLayerAxis(rawY, b.minY, b.maxY, drag.catchY, band);
+      tx = detentTranslation(tx, b.minX, b.maxX, canvas.width, band, fitTol);
+      ty = detentTranslation(ty, b.minY, b.maxY, canvas.height, band, fitTol);
+      // Guide display: a partner counts as caught when the
+      // final position puts my edge exactly on its line
+      // while the raw edge is inside that pair's band.
+      const caught = new Set<number>();
+      const collect = (
+        pairs: LayerCatchPair[],
+        lo0: number,
+        hi0: number,
+        raw: number,
+        t: number,
+      ) => {
+        for (const p of pairs) {
+          const e0 = p.edgeMin ? lo0 : hi0;
+          if (
+            Math.abs(e0 + t - p.line) <= 0.01 &&
+            Math.abs(e0 + raw - p.line) <= band
+          ) {
+            caught.add(p.layerId);
+          }
+        }
+      };
+      collect(drag.catchX, b.minX, b.maxX, rawX, tx);
+      collect(drag.catchY, b.minY, b.maxY, rawY, ty);
+      drag.caughtPartners = [...caught];
       return translateQuad(q0, tx, ty);
     }
     if (drag.kind === "rotate") {
@@ -5849,6 +6040,9 @@ export function App() {
           quad: quad0,
           affine0,
           affine: affine0,
+          catchX: [],
+          catchY: [],
+          caughtPartners: [],
         };
         if (armCropDrag(drag)) {
           cropDragRef.current = drag;
@@ -5915,6 +6109,14 @@ export function App() {
             quad: quad0,
             affine0,
             affine: affine0,
+            ...(() => {
+              const pairs = buildLayerCatchPairs(bbox, point.scale ?? 1);
+              return {
+                catchX: pairs.x,
+                catchY: pairs.y,
+                caughtPartners: [] as number[],
+              };
+            })(),
           };
         }
       }
