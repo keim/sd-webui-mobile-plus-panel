@@ -3194,9 +3194,14 @@ export function App() {
   const [dofOpen, setDofOpen] = useState(false);
   const [dofStrength, setDofStrength] = useState(9);
   // Vignetting strength for the focus-depth result
-  // (0..100; maps to a 0..2 EV corner falloff in the
-  // natural-vignetting form — see buildDofResultCanvas).
+  // (0..10 in 1 steps; maps to a 0..2 EV corner falloff
+  // in the natural-vignetting form — see
+  // buildDofResultCanvas).
   const [dofVignette, setDofVignette] = useState(0);
+  // Momentary filter bypass: while the filter-off
+  // button is held, the preview canvas hides and the
+  // unfiltered source shows through (hold-to-compare).
+  const [dofBypass, setDofBypass] = useState(false);
   const [dofFocal, setDofFocal] = useState<{ x: number; y: number; depth: number } | null>(null);
   const dofFocalRef = useRef<{ x: number; y: number; depth: number } | null>(null);
   const dofDepthRef = useRef<HTMLCanvasElement | null>(null);
@@ -6841,7 +6846,7 @@ export function App() {
   // times |depth − focal depth| / 255, composited from a
   // 4-level blur pyramid (diameters 0 / D/4 / D/2 / D; canvas
   // blur's radius is a standard deviation, sigma = D / 2).
-  function buildDofResultCanvas(scale: number, vig: number = dofVignette): HTMLCanvasElement | null {
+  function buildDofResultCanvas(scale: number): HTMLCanvasElement | null {
     const src = dofSourceRef.current;
     const depthCanvas = dofDepthRef.current;
     const focal = dofFocalRef.current;
@@ -6909,14 +6914,15 @@ export function App() {
     // Vignetting (keim, 2026-12-04): a natural-vignetting
     // gain over the finished composite, applied in LINEAR
     // space (it is a light falloff, not a tone tweak). The
-    // slider 0..100 maps to a corner falloff of 0..2 EV;
-    // with u = r / r_corner and k = 2^(EV/2) - 1 the gain
+    // slider runs 0..10 in 1 steps and maps to a corner
+    // falloff of 0..2 EV (0.2 EV per step); with
+    // u = r / r_corner and k = 2^(EV/2) - 1 the gain
     // G(u) = (1 + k u^2)^-2 is exactly the cos^4-family
     // form 1 / (1 + (r/f)^2)^2 for every strength, 1 at
     // the center and 2^-EV at the corners. Alpha is
     // untouched.
-    if (vig > 0) {
-      const ev = (vig / 100) * 2;
+    if (dofVignette > 0) {
+      const ev = dofVignette * 0.2;
       const k = Math.pow(2, ev / 2) - 1;
       const cx = w / 2;
       const cy = h / 2;
@@ -6942,9 +6948,8 @@ export function App() {
   // Recompute the preview and publish it to the preview
   // canvas. Called when the session opens and on the
   // pointer-up timings (focal target, strength slider,
-  // vignette slider). The vignette reset passes its new
-  // value explicitly, like the tone preview does.
-  function updateDofPreview(vig?: number) {
+  // vignette slider).
+  function updateDofPreview() {
     const src = dofSourceRef.current;
     if (!src || !dofDepthRef.current || !dofFocalRef.current) return;
 
@@ -6956,7 +6961,7 @@ export function App() {
     // recompute TIMING is the pointer-up one (focal target,
     // strength slider, session start).
     const scale = Math.min(1, 2048 / Math.max(src.width, src.height));
-    const result = buildDofResultCanvas(scale, vig);
+    const result = buildDofResultCanvas(scale);
     if (!result) return;
     dofPreviewResultRef.current = result;
     setDofPreviewDims({ w: result.width, h: result.height });
@@ -7442,6 +7447,7 @@ export function App() {
     dofDragRef.current = null;
     setDofPreviewDims(null);
     setDofFocalBoth(null);
+    setDofBypass(false);
     setDofOpen(false);
   }
 
@@ -12059,6 +12065,7 @@ export function App() {
                           height: drawRect.h,
                           pointerEvents: "none",
                           transform: processZoom.transform,
+                          visibility: dofBypass ? "hidden" : undefined,
                         }}
                       />
                     )}
@@ -12799,8 +12806,10 @@ export function App() {
                           popup format (keim 2026-12-04): label
                           20% / slider 60% / button 20%. The
                           vignetting slider sits ABOVE the blur
-                          strength; its row carries the reset,
-                          the strength row the 確定. */}
+                          strength; its row carries the
+                          filter-off button (hold to compare
+                          against the unfiltered source), the
+                          strength row the 確定. */}
                       <div className="flex flex-col">
                         <div
                           className="grid"
@@ -12812,7 +12821,7 @@ export function App() {
                           <input
                             type="range"
                             min={0}
-                            max={100}
+                            max={10}
                             step={1}
                             value={dofVignette}
                             aria-label="周辺減光"
@@ -12823,15 +12832,32 @@ export function App() {
                           />
                           <button
                             type="button"
-                            aria-label="周辺減光をリセット"
-                            onClick={() => {
-                              setDofVignette(0);
-                              updateDofPreview(0);
+                            aria-label="フィルタオフ"
+                            aria-pressed={dofBypass}
+                            onPointerDown={(e) => {
+                              e.preventDefault();
+                              setDofBypass(true);
                             }}
-                            className="flex items-center justify-center px-1 py-0 font-semibold"
-                            style={{ minHeight: "2.25rem" }}
+                            onPointerUp={() => setDofBypass(false)}
+                            onPointerLeave={() => setDofBypass(false)}
+                            onPointerCancel={() => setDofBypass(false)}
+                            onContextMenu={(e) => e.preventDefault()}
+                            className="flex items-center justify-center px-1 py-0"
+                            style={{
+                              minHeight: "2.25rem",
+                              backgroundColor: dofBypass
+                                ? "var(--surface-alt)"
+                                : undefined,
+                              touchAction: "none",
+                              userSelect: "none",
+                              WebkitUserSelect: "none",
+                              WebkitTouchCallout: "none",
+                            }}
                           >
-                            リセット
+                            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                              <path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z" />
+                              <circle cx="12" cy="12" r="3" />
+                            </svg>
                           </button>
                         </div>
                         <div
