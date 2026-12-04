@@ -3160,6 +3160,7 @@ export function App() {
     start: { x: number; y: number };
     snapshotPoints: { x: number; y: number }[];
     snapshotClosed: boolean;
+    snapshotMask: DrawStoredImage | null;
     active: boolean;
   } | null>(null);
   // Selection mode: a drag that starts inside a CLOSED
@@ -5390,6 +5391,13 @@ export function App() {
   }
 
   function registerCropTap(point: { x: number; y: number; scale: number }) {
+    if (cropMaskRef.current) {
+      // A tap replaces a mask selection with a polygon one
+      // (the two are mutually exclusive); this tap becomes
+      // the first point below.
+      cropMaskRef.current = null;
+      setCropUsable(false);
+    }
     if (cropClosedRef.current) {
       // A tap with a closed selection starts over: the
       // selection is cleared and this tap becomes the first
@@ -5686,7 +5694,9 @@ export function App() {
     cropPointsRef.current = rd.snapshotPoints;
     cropClosedRef.current = rd.snapshotClosed;
     setCropClosed(rd.snapshotClosed);
-    if (rd.snapshotClosed) updateCropUsable();
+    cropMaskRef.current = rd.snapshotMask;
+    if (rd.snapshotMask) setCropUsable(true);
+    else if (rd.snapshotClosed) updateCropUsable();
     else setCropUsable(false);
     renderCropOverlay();
   }
@@ -5841,15 +5851,14 @@ export function App() {
     // press inside a closed selection arms a selection move;
     // any other press arms a tap that turns into a rectangle
     // selection once it moves.
-    // A fresh press replaces a mask selection with a polygon
-    // one (the two are mutually exclusive).
-    if (cropMaskRef.current) {
-      cropMaskRef.current = null;
-      cropClosedRef.current = false;
-      setCropClosed(false);
-      setCropUsable(false);
-      renderCropOverlay();
-    }
+    // A mask selection is NOT discarded by the press itself
+    // (bug fix, keim report 2026-12-04): every pinch starts
+    // as a single-finger press, and discarding here ate the
+    // mask before the second finger landed. The mask is
+    // snapshotted into the rectangle candidate instead and
+    // is only replaced when the press settles — a tap
+    // (registerCropTap) or an activated rectangle drag —
+    // while a pinch / cancel restores it untouched.
     const tol = 24 * (point.scale || 1);
     let nearIdx = -1;
     let nearDist = Infinity;
@@ -5888,6 +5897,7 @@ export function App() {
         start: { x: point.x, y: point.y },
         snapshotPoints: [...cropPointsRef.current],
         snapshotClosed: cropClosedRef.current,
+        snapshotMask: cropMaskRef.current,
         active: false,
       };
     }
@@ -5972,7 +5982,11 @@ export function App() {
         if (moved <= 12) return;
         rd.active = true;
         cropTapRef.current = null;
-        // Starting the rectangle resets the points in place.
+        // Starting the rectangle resets the points in place
+        // — and replaces a mask selection (the two are
+        // mutually exclusive; the mask survives in the
+        // snapshot until the drag settles).
+        cropMaskRef.current = null;
         cropClosedRef.current = false;
         setCropClosed(false);
         setCropUsable(false);
