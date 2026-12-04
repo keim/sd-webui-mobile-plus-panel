@@ -3113,7 +3113,16 @@ export function App() {
   // extracted region here (it is never a layer and is never
   // displayed); paste duplicates it into a new top layer.
   // It lives for one pane visit, like the layers themselves.
-  const drawClipboardRef = useRef<DrawStoredImage | null>(null);
+  // The crop clipboard (keim, 2026-12-04): it survives
+  // leaving the process pane — and switching the Editor
+  // image — and dies only with the app session. It
+  // remembers which image it was copied from: pasting into
+  // a DIFFERENT image centers the content instead of
+  // restoring the original position.
+  const drawClipboardRef = useRef<{
+    stored: DrawStoredImage;
+    sourceIdentity: string;
+  } | null>(null);
   const [hasDrawClipboard, setHasDrawClipboard] = useState(false);
   const drawPointsRef = useRef<{ x: number; y: number }[]>([]);
   // Free-range selection （切り取り）: the tapped polygon points
@@ -6397,17 +6406,23 @@ export function App() {
     noteActiveDrawLayerPainted();
   }
 
-  // Cut / copy park the extracted region on the hidden
-  // clipboard — no layer is created. Paste duplicates the
-  // clipboard into a NEW layer at the very top of the stack
-  // and makes it active (the clipboard itself is kept, so
-  // paste can repeat). Cut also erases the region from the
-  // source layer. The selection is cleared either way.
+  // Cut / copy park the extracted region on the clipboard
+  // — no layer is created. The clipboard outlives the pane
+  // visit (see drawClipboardRef), so the region can be
+  // pasted into another image later in the session. Paste
+  // duplicates the clipboard into a NEW layer at the very
+  // top of the stack and makes it active (the clipboard
+  // itself is kept, so paste can repeat). Cut also erases
+  // the region from the source layer. The selection is
+  // cleared either way.
   function doCropCut() {
     if (!cropClosedRef.current) return;
     const stored = extractCropStored();
     if (!stored) return;
-    drawClipboardRef.current = stored;
+    drawClipboardRef.current = {
+      stored,
+      sourceIdentity: drawSourceRef.current ?? "none",
+    };
     setHasDrawClipboard(true);
     // Erasing pixels from the active layer rasterizes it
     // first if it is a cutout layer.
@@ -6420,7 +6435,10 @@ export function App() {
     if (!cropClosedRef.current) return;
     const stored = extractCropStored();
     if (!stored) return;
-    drawClipboardRef.current = stored;
+    drawClipboardRef.current = {
+      stored,
+      sourceIdentity: drawSourceRef.current ?? "none",
+    };
     setHasDrawClipboard(true);
     clearCropSelection();
   }
@@ -6433,19 +6451,31 @@ export function App() {
     if (drawDrawingRef.current) cancelDrawStrokeForPinch();
     stashActiveDrawLayer();
     const image = document.createElement("canvas");
-    image.width = clip.w;
-    image.height = clip.h;
+    image.width = clip.stored.w;
+    image.height = clip.stored.h;
     const ictx = image.getContext("2d");
     if (!ictx) return;
-    ictx.drawImage(clip.image, 0, 0);
+    ictx.drawImage(clip.stored.image, 0, 0);
     // Paste creates an ordinary raster layer. It becomes a
     // cutout layer later, when a move-mode drag starts on it.
+    // Position: the original spot when the clipboard came
+    // from THIS image; centered on the current canvas when
+    // it came from a different image (keim, 2026-12-04).
+    const canvas = drawCurrentRef.current;
+    const sameImage =
+      clip.sourceIdentity === (drawSourceRef.current ?? "none");
     const stored: DrawStoredImage = {
       image,
-      x: clip.x,
-      y: clip.y,
-      w: clip.w,
-      h: clip.h,
+      x:
+        sameImage || !canvas
+          ? clip.stored.x
+          : Math.round((canvas.width - clip.stored.w) / 2),
+      y:
+        sameImage || !canvas
+          ? clip.stored.y
+          : Math.round((canvas.height - clip.stored.h) / 2),
+      w: clip.stored.w,
+      h: clip.stored.h,
     };
     const id = drawLayerSeqRef.current++;
     drawLayerDataRef.current.set(id, {
@@ -7842,8 +7872,8 @@ export function App() {
     ]);
     drawThumbsRef.current = new Map([[id, null]]);
     setDrawPainted(false);
-    drawClipboardRef.current = null;
-    setHasDrawClipboard(false);
+    // The clipboard is NOT cleared here (keim, 2026-12-04):
+    // it outlives the pane visit and the layer stack.
     drawSourceInitPendingRef.current = true;
     syncDrawLayerUI();
   }
