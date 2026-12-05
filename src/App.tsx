@@ -803,6 +803,12 @@ const DRAW_BRUSH_SIZES: number[] = [1, 2, 4, 7, 10, 15, 20, 40, 70, 100, 250];
 const BLUR_PX_LIST: number[] = [
   0, 1, 2, 3, 4, 5, 6, 8, 10, 12, 15, 20, 25, 30, 40, 60, 90, 120, 150, 200,
 ];
+// The mosaic filter's block sizes (px at natural size),
+// picked by slider index like the blur lengths (keim
+// 2026-12-06).
+const MOSAIC_BLOCK_LIST: number[] = [
+  4, 6, 8, 12, 16, 24, 32, 48, 64, 96,
+];
 // Draw tool types. Each mode has its own list, and the
 // selected type is remembered per mode. Every pen is a stamp
 // pen described by a parameter set (the pen spec):
@@ -2735,6 +2741,52 @@ export function App() {
     onError: () => setEditError("加工結果を保存できませんでした。通信状態を確認してください。"),
   });
 
+  // The process pane's save action (the layer panel's
+  // 加工を保存 button and the exit-confirmation popup share
+  // it): bake the flattened layer stack into a NEW job via
+  // createEditedJob; the mutation's onSuccess selects the
+  // new job in the Editor and leaves the pane.
+  function saveEditedFromProcessPane() {
+    setEditError(null);
+    const drawing = drawPainted
+      ? (exportDrawBase64() ?? undefined)
+      : undefined;
+    if (editorSource.kind === "job" && editorSource.jobId != null) {
+      createEditedJob.mutate({
+        sourceKind: "job",
+        jobId: editorSource.jobId,
+        brightness: tone.brightness,
+        saturation: tone.saturation,
+        contrast: tone.contrast,
+        temperature: tone.temperature,
+        drawing,
+        drawingFull: true,
+      });
+    } else if (editorSource.kind === "upload" && editorSource.uploadId != null) {
+      createEditedJob.mutate({
+        sourceKind: "upload",
+        uploadId: editorSource.uploadId,
+        brightness: tone.brightness,
+        saturation: tone.saturation,
+        contrast: tone.contrast,
+        temperature: tone.temperature,
+        drawing,
+        drawingFull: true,
+      });
+    }
+  }
+
+  // The process pane's top-right back button: with a
+  // modifying operation on record it asks whether to save
+  // first; otherwise it leaves directly.
+  function onProcessBackButton() {
+    if (processModifiedRef.current) {
+      setExitConfirmOpen(true);
+    } else {
+      switchTab("editor");
+    }
+  }
+
   // 「Editorへ転送」 (history detail): make the job's generated image
   // the Editor's current image and switch to the Editor pane.
   // As a user image-list selection, it changes the image area's
@@ -2978,8 +3030,8 @@ export function App() {
   // layer (visibility / blend mode / opacity); 色調 is the
   // suspended tone tool (no menu slot; its sliders live on
   // as the filter's 色補正 with separate state); フィルタ is
-  // the filter panel （色補正 / 焦点深度 / ブラー implemented,
-  // 輪郭抽出 still a placeholder). Toggling a tool off falls
+  // the filter panel （色補正 / 焦点深度 / ブラー /
+  // モザイク). Toggling a tool off falls
   // back to the draw tool — except toggling draw itself off,
   // which leaves nothing selected.
   function selectProcessTool(tool: ProcessTool) {
@@ -3010,6 +3062,16 @@ export function App() {
                 ? "crop"
                 : null;
     if (current !== next) {
+      if (current === "crop" && next === "filter" && cropClosedRef.current) {
+        // Switching from the crop tool with an active
+        // selection to the filter tool (keim 2026-12-06):
+        // copy + paste first, so the filter session runs
+        // on the layer the paste creates. (doCropCopy
+        // clears the selection; the paste guards the
+        // clipboard and the layer cap itself.)
+        doCropCopy();
+        doCropPaste();
+      }
       onExitProcessTool(current);
       onEnterProcessTool(next);
     }
@@ -3024,6 +3086,10 @@ export function App() {
   }
   const [tone, setTone] = useState({ brightness: 0, saturation: 0, contrast: 0, temperature: 0 });
   const [editError, setEditError] = useState<string | null>(null);
+  // Save-confirmation popup for the process pane's back
+  // button (keim 2026-12-06): shown only when the visit
+  // saw a modifying operation (see processModifiedRef).
+  const [exitConfirmOpen, setExitConfirmOpen] = useState(false);
   // 画像加工の描画: freehand drawing over the image, operated like
   // the Inpaint mask (offscreen canvas at the image's natural
   // size, a visible mirror canvas, single-pointer strokes, a
@@ -3160,6 +3226,17 @@ export function App() {
     stored: DrawStoredImage;
     sourceIdentity: string;
   } | null>(null);
+  // Whether this process-pane visit has seen a modifying
+  // OPERATION (keim 2026-12-06): pen / eraser strokes, a
+  // layer addition, a property change (visibility / blend /
+  // alpha), a crop cut, a paste, or a filter confirm. Judged
+  // by the operations executed, never by pixel diffs. The
+  // back button asks for a save confirmation only when this
+  // is set; reset on every pane entry.
+  const processModifiedRef = useRef(false);
+  function markProcessModified() {
+    processModifiedRef.current = true;
+  }
   const [hasDrawClipboard, setHasDrawClipboard] = useState(false);
   const drawPointsRef = useRef<{ x: number; y: number }[]>([]);
   // Free-range selection （切り取り）: the tapped polygon points
@@ -3267,7 +3344,8 @@ export function App() {
   const dofPreviewCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const dofDragRef = useRef<{ pointerId: number } | null>(null);
   // Filter functions (keim rework 2026-12-03): the filter
-  // panel's functions — 色補正 / 焦点深度 / ブラー — all
+  // panel's functions — 色補正 / 焦点深度 / ブラー /
+  // モザイク — all
   // operate on the ACTIVE layer only, and while one is
   // selected the layer thumbnail rail is hidden so the
   // target layer cannot change mid-operation. Confirming a
@@ -3277,7 +3355,7 @@ export function App() {
   // source snapshot (the active layer rendered at natural
   // size when the function was selected); focus depth keeps
   // its own session state above.
-  type FilterFunc = "tone" | "dof" | "blur";
+  type FilterFunc = "tone" | "dof" | "blur" | "mosaic";
   const [filterFunc, setFilterFunc] = useState<FilterFunc | null>(null);
   const filterSourceRef = useRef<HTMLCanvasElement | null>(null);
   const [filterPreviewDims, setFilterPreviewDims] = useState<{ w: number; h: number } | null>(null);
@@ -3294,7 +3372,10 @@ export function App() {
   // Blur link: while on, the vertical length follows the
   // horizontal one (the vertical slider is disabled).
   const [blurLinked, setBlurLinked] = useState(false);
-  // Filter-off hold （色補正 / ブラー）: while the button
+  // Mosaic parameter: the block size, picked from
+  // MOSAIC_BLOCK_LIST by index (default 16px).
+  const [mosaicBlockIdx, setMosaicBlockIdx] = useState(4);
+  // Filter-off hold （色補正 / ブラー / モザイク）: while the button
   // is held, the filter preview is hidden and the source
   // layer shows through — the same compare gesture as
   // focus depth's bypass (keim 2026-12-05). The source
@@ -4607,6 +4688,7 @@ export function App() {
     });
     drawThumbsRef.current.set(id, null);
     drawActiveLayerRef.current = id;
+    markProcessModified();
     loadDrawLayerToCanvas(id);
     setDrawPainted(anyDrawLayerPainted());
     syncDrawLayerUI();
@@ -4780,6 +4862,7 @@ export function App() {
   function toggleDrawLayerVisible(id: number) {
     const data = drawLayerDataRef.current.get(id);
     if (!data) return;
+    markProcessModified();
     data.visible = !data.visible;
     syncDrawLayerUI();
     rebuildDrawComposites();
@@ -4802,6 +4885,7 @@ export function App() {
     const data = drawLayerDataRef.current.get(drawActiveLayerRef.current);
     if (!data) return;
     data.blend = blend;
+    markProcessModified();
     syncDrawLayerUI();
   }
 
@@ -4809,6 +4893,7 @@ export function App() {
     const data = drawLayerDataRef.current.get(drawActiveLayerRef.current);
     if (!data) return;
     data.alpha = Math.max(0, Math.min(100, Math.round(alpha) || 0));
+    markProcessModified();
     syncDrawLayerUI();
   }
 
@@ -5112,6 +5197,7 @@ export function App() {
     drawStrokeStyleRef.current = null;
     drawEraserAppliedRef.current = 0;
     noteActiveDrawLayerPainted();
+    markProcessModified();
   }
 
   function renderDrawPreview() {
@@ -6530,6 +6616,7 @@ export function App() {
     // first if it is a cutout layer.
     rasterizeActiveCutout();
     eraseCropRegion();
+    markProcessModified();
     clearCropSelection();
   }
 
@@ -6596,6 +6683,7 @@ export function App() {
     });
     order.push(id);
     drawActiveLayerRef.current = id;
+    markProcessModified();
     loadDrawLayerToCanvas(id);
     drawThumbsRef.current.set(id, makeDrawThumb());
     setDrawPainted(anyDrawLayerPainted());
@@ -7434,8 +7522,39 @@ export function App() {
   // slider change (its preview caps at a 1024 px long edge
   // so drags stay responsive); blur rebuilds only on the
   // controls' pointer-up, like focus depth.
+  // モザイク: average the source down to one cell per
+  // block, then scale back up with smoothing off so each
+  // block is a flat square. The block size is in source
+  // px and scales with the result.
+  function buildMosaicResultCanvas(
+    src: HTMLCanvasElement,
+    scale: number,
+    blockPx: number,
+  ): HTMLCanvasElement | null {
+    const w = Math.max(1, Math.round(src.width * scale));
+    const h = Math.max(1, Math.round(src.height * scale));
+    const block = Math.max(1, blockPx * scale);
+    const bw = Math.max(1, Math.round(w / block));
+    const bh = Math.max(1, Math.round(h / block));
+    const small = document.createElement("canvas");
+    small.width = bw;
+    small.height = bh;
+    const sctx = small.getContext("2d");
+    if (!sctx) return null;
+    sctx.imageSmoothingEnabled = true;
+    sctx.drawImage(src, 0, 0, bw, bh);
+    const out = document.createElement("canvas");
+    out.width = w;
+    out.height = h;
+    const octx = out.getContext("2d");
+    if (!octx) return null;
+    octx.imageSmoothingEnabled = false;
+    octx.drawImage(small, 0, 0, w, h);
+    return out;
+  }
+
   function updateFilterPreview(
-    fn: "tone" | "blur",
+    fn: "tone" | "blur" | "mosaic",
     tv?: {
       brightness: number;
       saturation: number;
@@ -7449,8 +7568,11 @@ export function App() {
     if (fn === "tone") {
       const scale = Math.min(1, 1024 / Math.max(src.width, src.height));
       result = buildToneResultCanvas(src, scale, tv ?? filterTone);
-    } else {
+    } else if (fn === "blur") {
       publishBlurPreview(blurHIdx, blurVIdx, blurAngle);
+      return;
+    } else {
+      publishMosaicPreview(mosaicBlockIdx);
       return;
     }
     if (!result) return;
@@ -7480,6 +7602,24 @@ export function App() {
     setFilterPreviewVersion((v) => v + 1);
   }
 
+  // Publish a mosaic preview for an explicit block-size
+  // index (the slider's pointer-up path reads the state
+  // through updateFilterPreview, like the blur preview).
+  function publishMosaicPreview(idx: number) {
+    const src = filterSourceRef.current;
+    if (!src) return;
+    const scale = Math.min(1, 2048 / Math.max(src.width, src.height));
+    const result = buildMosaicResultCanvas(
+      src,
+      scale,
+      MOSAIC_BLOCK_LIST[idx] ?? 16,
+    );
+    if (!result) return;
+    filterPreviewResultRef.current = result;
+    setFilterPreviewDims({ w: result.width, h: result.height });
+    setFilterPreviewVersion((v) => v + 1);
+  }
+
   // 色補正 reset: all four sliders back to 0.
   function resetFilterTone() {
     const zero = { brightness: 0, saturation: 0, contrast: 0, temperature: 0 };
@@ -7501,7 +7641,7 @@ export function App() {
   // Select (or toggle off) a filter function. Selecting
   // snapshots the active layer as the session source;
   // switching functions discards the previous session.
-  function selectFilterFunc(fn: "tone" | "blur") {
+  function selectFilterFunc(fn: "tone" | "blur" | "mosaic") {
     if (filterFunc === fn) {
       closeFilterSession();
       return;
@@ -7514,7 +7654,7 @@ export function App() {
     updateFilterPreview(fn);
   }
 
-  function confirmFilter(fn: "tone" | "blur") {
+  function confirmFilter(fn: "tone" | "blur" | "mosaic") {
     const src = filterSourceRef.current;
     if (!src) return;
     if (drawLayerOrderRef.current.length >= DRAW_LAYER_MAX) {
@@ -7524,13 +7664,19 @@ export function App() {
     const out =
       fn === "tone"
         ? buildToneResultCanvas(src, 1, filterTone)
-        : buildBlurResultCanvas(
-            src,
-            1,
-            blurAngle,
-            BLUR_PX_LIST[blurHIdx] ?? 0,
-            BLUR_PX_LIST[blurVIdx] ?? 0,
-          );
+        : fn === "blur"
+          ? buildBlurResultCanvas(
+              src,
+              1,
+              blurAngle,
+              BLUR_PX_LIST[blurHIdx] ?? 0,
+              BLUR_PX_LIST[blurVIdx] ?? 0,
+            )
+          : buildMosaicResultCanvas(
+              src,
+              1,
+              MOSAIC_BLOCK_LIST[mosaicBlockIdx] ?? 16,
+            );
     // The layer the filter was applied to (still the active
     // one until the result is inserted above it).
     const sourceId = drawActiveLayerRef.current;
@@ -7539,9 +7685,10 @@ export function App() {
       return;
     }
     // The confirm also rewrites the source layer's own
-    // visibility state (keim 2026-12-03): 色補正 and
-    // ブラー both hide it.
+    // visibility state (keim 2026-12-03): 色補正 /
+    // ブラー / モザイク all hide it.
     setDrawLayerVisible(sourceId, false);
+    markProcessModified();
     closeFilterSession();
   }
 
@@ -7615,6 +7762,7 @@ export function App() {
       showCropNotice("焦点深度の結果が空でした");
       return;
     }
+    markProcessModified();
     closeFilterSession();
   }
 
@@ -7682,7 +7830,10 @@ export function App() {
       }
     }
     discardDrawPreview();
-    if (committed) noteActiveDrawLayerPainted();
+    if (committed) {
+      noteActiveDrawLayerPainted();
+      markProcessModified();
+    }
   }
 
   function clearDrawLongPress() {
@@ -8027,6 +8178,8 @@ export function App() {
   }
 
   function onEnterProcessPane() {
+    processModifiedRef.current = false;
+    setExitConfirmOpen(false);
     // A fresh visit: tone / popup / tool state resets and the
     // drawing layers are rebuilt (resetDrawLayer arms the
     // source-image fill for the new initial layer). Skipping
@@ -8700,8 +8853,13 @@ export function App() {
                   return (
                   <li key={j.id} className="border-b border-[var(--border)]">
                     <div className="flex w-full items-center gap-2 px-3 py-2">
+                      {/* The thumbnail is part of the
+                          checkbox's tap target (keim
+                          2026-12-06): it lives inside the
+                          label, so tapping it toggles the
+                          checkbox like the box itself. */}
                       <label
-                        className={`flex shrink-0 items-center justify-center p-1 ${deletable && !locked ? "cursor-pointer" : "opacity-40"}`}
+                        className={`flex shrink-0 items-center gap-2 p-1 ${deletable && !locked ? "cursor-pointer" : ""}`}
                         onClick={(e) => e.stopPropagation()}
                       >
                         <input
@@ -8709,17 +8867,10 @@ export function App() {
                           checked={isChecked}
                           disabled={!deletable || locked}
                           onChange={(e) => toggleChecked(j.id, e.target.checked)}
-                          className="h-5 w-5"
+                          className={`h-5 w-5 ${deletable && !locked ? "" : "opacity-40"}`}
                           style={{ accentColor: "var(--accent)" }}
                           aria-label={`履歴 ${j.id} を選択`}
                         />
-                      </label>
-                      <button
-                        type="button"
-                        onClick={() => j.status === "completed" && setSelectedId(j.id === selectedId ? null : j.id)}
-                        className="flex min-w-0 flex-1 items-center gap-2 text-left"
-                        aria-label={`履歴 ${j.id}: ${title}（${statusLabel(j)}）`}
-                      >
                         {j.displayUrl ? (
                           <span className="relative shrink-0">
                             <img src={j.thumbUrl ?? j.displayUrl} loading="lazy" alt="" className="block h-16 w-16 object-cover" />
@@ -8730,6 +8881,13 @@ export function App() {
                             {statusLabel(j)}
                           </span>
                         )}
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => j.status === "completed" && setSelectedId(j.id === selectedId ? null : j.id)}
+                        className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                        aria-label={`履歴 ${j.id}: ${title}（${statusLabel(j)}）`}
+                      >
                         <span className="min-w-0 flex-1">
                           <span className="block truncate text-sm font-medium">{title}</span>
                           <span className={`mt-0.5 block text-xs text-[var(--dim)] ${MONO}`}>
@@ -8866,7 +9024,7 @@ export function App() {
       >
         <div className="flex w-full items-center gap-2 px-3 py-2">
           <label
-            className={`flex shrink-0 items-center justify-center p-1 ${checkable.length > 0 ? "cursor-pointer" : "opacity-40"}`}
+            className={`flex shrink-0 items-center gap-2 p-1 ${checkable.length > 0 ? "cursor-pointer" : ""}`}
             onClick={(e) => e.stopPropagation()}
           >
             <input
@@ -8886,22 +9044,10 @@ export function App() {
                   setCheckedIds((prev) => prev.filter((id) => !ids.has(id)));
                 }
               }}
-              className="h-5 w-5"
+              className={`h-5 w-5 ${checkable.length > 0 ? "" : "opacity-40"}`}
               style={{ accentColor: "var(--accent)" }}
               aria-label={`グループ（${rootLabel}）を選択`}
             />
-          </label>
-          <button
-            type="button"
-            onClick={() =>
-              setListGroup({
-                rootRef: item.rootRef,
-                memberIds: members.map((j) => j.id),
-              })
-            }
-            className="flex min-w-0 flex-1 items-center gap-2 text-left"
-            aria-label={`グループを開く（${rootLabel}・${members.length}件）`}
-          >
             {cover ? (
               <img
                 src={cover}
@@ -8914,6 +9060,18 @@ export function App() {
                 グループ
               </span>
             )}
+          </label>
+          <button
+            type="button"
+            onClick={() =>
+              setListGroup({
+                rootRef: item.rootRef,
+                memberIds: members.map((j) => j.id),
+              })
+            }
+            className="flex min-w-0 flex-1 items-center gap-2 text-left"
+            aria-label={`グループを開く（${rootLabel}・${members.length}件）`}
+          >
             <span className="min-w-0 flex-1">
               <span className="block truncate text-sm font-medium">{title}</span>
               <span className="mt-0.5 block text-xs text-[var(--dim)]">
@@ -12498,7 +12656,8 @@ export function App() {
                           visibility: activeLayerVisible &&
                               !(
                                 (filterFunc === "tone" ||
-                                  filterFunc === "blur") &&
+                                  filterFunc === "blur" ||
+                                  filterFunc === "mosaic") &&
                                 !filterBypass
                               )
                             ? undefined
@@ -12571,7 +12730,9 @@ export function App() {
                         }}
                       />
                     )}
-                    {(filterFunc === "tone" || filterFunc === "blur") &&
+                    {(filterFunc === "tone" ||
+                      filterFunc === "blur" ||
+                      filterFunc === "mosaic") &&
                       filterPreviewDims && drawRect && drawNatural && (
                       <canvas
                         ref={filterPreviewCanvasRef}
@@ -12771,7 +12932,7 @@ export function App() {
                   <button
                     type="button"
                     aria-label="Editorに戻る"
-                    onClick={() => switchTab("editor")}
+                    onClick={() => onProcessBackButton()}
                     className="absolute right-2 top-2 z-10 flex items-center justify-center rounded-full border border-[var(--border)] bg-[var(--surface)] text-[var(--text)]"
                     style={{ width: "3.375rem", height: "3.375rem", minHeight: "3.375rem" }}
                   >
@@ -12789,6 +12950,68 @@ export function App() {
                       <path d="m14 6-6 6 6 6" />
                     </svg>
                   </button>
+                  {exitConfirmOpen && (
+                    <div
+                      className="fixed inset-0 z-50 flex items-center justify-center px-4"
+                      style={{ background: "rgba(0, 0, 0, 0.45)" }}
+                      role="dialog"
+                      aria-modal="true"
+                      aria-label="保存確認"
+                      onClick={() => setExitConfirmOpen(false)}
+                    >
+                      <div
+                        className="w-full max-w-sm border border-[var(--border)] bg-[var(--surface)] p-5 rounded-[var(--radius)]"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <h3 className="text-base font-semibold">加工を保存しますか？</h3>
+                        <p className="mt-2 text-sm text-[var(--text)]">
+                          保存しない場合、この加工内容は破棄されます。
+                        </p>
+                        <div className="mt-4 flex flex-col gap-2">
+                          <button
+                            type="button"
+                            aria-label="保存して戻る"
+                            disabled={
+                              createEditedJob.isPending ||
+                              !(
+                                (editorSource.kind === "job" && editorSource.jobId != null) ||
+                                (editorSource.kind === "upload" && editorSource.uploadId != null)
+                              )
+                            }
+                            onClick={() => {
+                              setExitConfirmOpen(false);
+                              saveEditedFromProcessPane();
+                            }}
+                            className="w-full px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-50 rounded-[var(--radius)]"
+                            style={{ background: "var(--accent)" }}
+                          >
+                            保存する
+                          </button>
+                          <div className="flex gap-2">
+                            <button
+                              type="button"
+                              aria-label="キャンセル"
+                              onClick={() => setExitConfirmOpen(false)}
+                              className="flex-1 border border-[var(--border)] bg-[var(--surface-alt)] px-4 py-2.5 text-sm font-medium rounded-[var(--radius)]"
+                            >
+                              キャンセル
+                            </button>
+                            <button
+                              type="button"
+                              aria-label="保存しないで戻る"
+                              onClick={() => {
+                                setExitConfirmOpen(false);
+                                switchTab("editor");
+                              }}
+                              className="flex-1 border border-[var(--border)] bg-[var(--surface-alt)] px-4 py-2.5 text-sm font-medium rounded-[var(--radius)]"
+                            >
+                              保存しない
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  )}
                   {drawOpen && colorPickerOpen && (
                     <>
                       {/* The picker is modal: a transparent
@@ -13332,6 +13555,87 @@ export function App() {
                       </div>
                     </div>
                   )}
+                  {filterOpen && filterFunc === "mosaic" && (
+                    <div
+                      className="absolute inset-x-0 z-20 grid border-t border-[var(--border)] bg-[var(--surface)]"
+                      role="group"
+                      aria-label="モザイクの調整"
+                      style={{ bottom: "7.75rem" }}
+                    >
+                      {/* 2 rows x 3 columns — the blur / tone
+                          popup format: label 20% / slider 60% /
+                          button 20% — フィルタオフ (hold to
+                          show the source) on the block row,
+                          確定 on the row below it. */}
+                      <div className="flex flex-col">
+                        <div
+                          className="grid"
+                          style={{ gridTemplateColumns: "1fr 3fr 1fr", minHeight: "2.25rem" }}
+                        >
+                          <span className="self-center whitespace-nowrap px-2 font-semibold" style={{ fontSize: "0.7rem" }}>
+                            ブロック {MOSAIC_BLOCK_LIST[mosaicBlockIdx]}px
+                          </span>
+                          <input
+                            type="range"
+                            min={0}
+                            max={MOSAIC_BLOCK_LIST.length - 1}
+                            step={1}
+                            value={mosaicBlockIdx}
+                            aria-label="モザイクのブロックサイズ"
+                            onChange={(e) => setMosaicBlockIdx(Number(e.target.value))}
+                            onPointerUp={() => updateFilterPreview("mosaic")}
+                            className="min-w-0 w-full self-center"
+                            style={{ height: "1.25rem", minHeight: "1.25rem", padding: 0, margin: 0 }}
+                          />
+                          <button
+                            type="button"
+                            aria-label="フィルタオフ"
+                            aria-pressed={filterBypass}
+                            onPointerDown={(e) => {
+                              e.preventDefault();
+                              setFilterBypass(true);
+                            }}
+                            onPointerUp={() => setFilterBypass(false)}
+                            onPointerLeave={() => setFilterBypass(false)}
+                            onPointerCancel={() => setFilterBypass(false)}
+                            onContextMenu={(e) => e.preventDefault()}
+                            className="flex items-center justify-center px-1 py-0"
+                            style={{
+                              minHeight: "2.25rem",
+                              backgroundColor: filterBypass
+                                ? "var(--surface-alt)"
+                                : undefined,
+                              touchAction: "none",
+                              userSelect: "none",
+                              WebkitUserSelect: "none",
+                              WebkitTouchCallout: "none",
+                            }}
+                          >
+                            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                <path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z" />
+                                <circle cx="12" cy="12" r="3" />
+                              </svg>
+                          </button>
+                        </div>
+                        <div
+                          className="grid"
+                          style={{ gridTemplateColumns: "1fr 3fr 1fr", minHeight: "2.25rem" }}
+                        >
+                          <span />
+                          <span />
+                          <button
+                            type="button"
+                            aria-label="モザイクを確定"
+                            onClick={() => confirmFilter("mosaic")}
+                            className="flex items-center justify-center px-1 py-0 font-semibold"
+                            style={{ minHeight: "2.25rem" }}
+                          >
+                            確定
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  )}
                   {dofOpen && (
                     <div
                       className="absolute inset-x-0 z-20 border-t border-[var(--border)] bg-[var(--surface)]"
@@ -13509,19 +13813,26 @@ export function App() {
                       </button>
                       <button
                         type="button"
-                        aria-label="輪郭抽出"
-                        disabled
-                        className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 text-[var(--dim)] disabled:opacity-50"
-                        style={{ minHeight: "3.25rem" }}
+                        aria-label="モザイク"
+                        aria-pressed={filterFunc === "mosaic"}
+                        disabled={!activePainted || !activeVisible}
+                        onClick={() => selectFilterFunc("mosaic")}
+                        className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 disabled:opacity-50"
+                        style={{
+                          minHeight: "3.25rem",
+                          backgroundColor:
+                            filterFunc === "mosaic"
+                              ? "var(--surface-alt)"
+                              : undefined,
+                        }}
                       >
                         <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                          <rect x="5" y="5" width="14" height="14" rx="1" />
-                          <circle cx="5" cy="5" r="1.7" fill="currentColor" stroke="none" />
-                          <circle cx="19" cy="5" r="1.7" fill="currentColor" stroke="none" />
-                          <circle cx="5" cy="19" r="1.7" fill="currentColor" stroke="none" />
-                          <circle cx="19" cy="19" r="1.7" fill="currentColor" stroke="none" />
+                          <rect x="3" y="3" width="8" height="8" />
+                          <rect x="13" y="3" width="8" height="8" />
+                          <rect x="3" y="13" width="8" height="8" />
+                          <rect x="13" y="13" width="8" height="8" fill="currentColor" stroke="none" />
                         </svg>
-                        <span className="text-xs font-semibold leading-none">輪郭抽出</span>
+                        <span className="text-xs font-semibold leading-none">モザイク</span>
                       </button>
                     </div>
                   )}
@@ -13956,38 +14267,7 @@ export function App() {
                             (editorSource.kind === "upload" && editorSource.uploadId != null)
                           )
                         }
-                          onClick={() => {
-                          setEditError(null);
-                          const drawing = drawPainted
-                            ? (exportDrawBase64() ?? undefined)
-                            : undefined;
-                          if (editorSource.kind === "job" && editorSource.jobId != null) {
-                            createEditedJob.mutate({
-                              sourceKind: "job",
-                              jobId: editorSource.jobId,
-                              brightness: tone.brightness,
-                              saturation: tone.saturation,
-                              contrast: tone.contrast,
-                              temperature: tone.temperature,
-                              drawing,
-                              drawingFull: true,
-                            });
-                          } else if (
-                            editorSource.kind === "upload" &&
-                            editorSource.uploadId != null
-                          ) {
-                            createEditedJob.mutate({
-                              sourceKind: "upload",
-                              uploadId: editorSource.uploadId,
-                              brightness: tone.brightness,
-                              saturation: tone.saturation,
-                              contrast: tone.contrast,
-                              temperature: tone.temperature,
-                              drawing,
-                              drawingFull: true,
-                            });
-                          }
-                        }}
+                          onClick={() => saveEditedFromProcessPane()}
                           className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 text-xs font-semibold disabled:opacity-50"
                           style={{ minHeight: "3.25rem" }}
                         >
@@ -15186,7 +15466,7 @@ export function App() {
                   <li key={s.id} className="border-b border-[var(--border)]">
                     <div className="flex w-full items-center gap-2 px-3 py-2">
                       <label
-                        className="flex shrink-0 cursor-pointer items-center justify-center p-1"
+                        className="flex shrink-0 cursor-pointer items-center gap-2 p-1"
                         onClick={(e) => e.stopPropagation()}
                       >
                         <input
@@ -15197,13 +15477,6 @@ export function App() {
                           style={{ accentColor: "var(--accent)" }}
                           aria-label={`保存画像 ${s.name} を選択`}
                         />
-                      </label>
-                      <button
-                        type="button"
-                        onClick={() => setSelectedSavedId(s.id === selectedSavedId ? null : s.id)}
-                        className="flex min-w-0 flex-1 items-center gap-2 text-left"
-                        aria-label={`保存画像 ${s.name}`}
-                      >
                         {thumb ? (
                           <img src={thumb} loading="lazy" alt="" className="h-16 w-16 shrink-0 object-cover" />
                         ) : (
@@ -15211,6 +15484,13 @@ export function App() {
                             画像なし
                           </span>
                         )}
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedSavedId(s.id === selectedSavedId ? null : s.id)}
+                        className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                        aria-label={`保存画像 ${s.name}`}
+                      >
                         <span className="min-w-0 flex-1">
                           <span className={`block truncate text-sm font-medium ${MONO}`}>{s.name}</span>
                           <span className={`mt-0.5 block text-xs text-[var(--dim)] ${MONO}`}>
@@ -15391,7 +15671,7 @@ export function App() {
                   <li key={u.id} className="border-b border-[var(--border)]">
                     <div className="flex w-full items-center gap-2 px-3 py-2">
                       <label
-                        className={`flex shrink-0 items-center justify-center p-1 ${locked ? "opacity-40" : "cursor-pointer"}`}
+                        className={`flex shrink-0 items-center gap-2 p-1 ${locked ? "" : "cursor-pointer"}`}
                         onClick={(e) => e.stopPropagation()}
                       >
                         <input
@@ -15399,17 +15679,10 @@ export function App() {
                           checked={isChecked}
                           disabled={locked}
                           onChange={(e) => toggleCheckedUpload(u.id, e.target.checked)}
-                          className="h-5 w-5"
+                          className={`h-5 w-5 ${locked ? "opacity-40" : ""}`}
                           style={{ accentColor: "var(--accent)" }}
                           aria-label={`アップロード画像 ${u.fileName ?? u.storedName} を選択`}
                         />
-                      </label>
-                      <button
-                        type="button"
-                        onClick={() => setSelectedUploadId(u.id === selectedUploadId ? null : u.id)}
-                        className="flex min-w-0 flex-1 items-center gap-2 text-left"
-                        aria-label={`アップロード画像 ${u.fileName ?? u.storedName}`}
-                      >
                         {thumb ? (
                           <span className="relative shrink-0">
                             <img src={thumb} loading="lazy" alt="" className="block h-16 w-16 object-cover" />
@@ -15420,6 +15693,13 @@ export function App() {
                             画像なし
                           </span>
                         )}
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedUploadId(u.id === selectedUploadId ? null : u.id)}
+                        className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                        aria-label={`アップロード画像 ${u.fileName ?? u.storedName}`}
+                      >
                         <span className="min-w-0 flex-1">
                           <span className="block truncate text-sm font-medium">{u.fileName ?? u.storedName}</span>
                           <span className={`mt-0.5 block text-xs text-[var(--dim)] ${MONO}`}>
