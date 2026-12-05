@@ -77,32 +77,40 @@ export function loadTagDict(): Promise<TagDictIndex> {
 // the query, in rank order. `exclude` holds lowercase words
 // already shown (history candidates); a tag equal to the
 // query itself is not offered.
+export interface TagHit {
+  name: string;
+  // The surface that matched (normalized: lowercase, "_"
+  // as a space). Equals the normalized tag name itself
+  // for a name hit; an alias / Japanese term otherwise.
+  via: string;
+}
+
 export function searchTagDict(
   idx: TagDictIndex,
   rawQuery: string,
   limit: number,
   exclude: Set<string>,
-): string[] {
+): TagHit[] {
   if (limit <= 0) return [];
   const q = norm(rawQuery);
   const isJp = JP_RE.test(rawQuery);
-  const out: string[] = [];
+  const out: TagHit[] = [];
   idx.stamp += 1;
   const stamp = idx.stamp;
-  const consider = (tagIdx: number): boolean => {
+  const consider = (tagIdx: number, via: string): boolean => {
     if (idx.seen[tagIdx] === stamp) return false;
     idx.seen[tagIdx] = stamp;
     const name = idx.names[tagIdx] ?? "";
     if (name === "") return false;
     if (exclude.has(name.toLowerCase())) return false;
     if (q !== "" && norm(name) === q) return false;
-    out.push(name);
+    out.push({ name, via });
     return out.length >= limit;
   };
   if (q === "") {
     // No partial word: the global top ranks.
     for (let i = 0; i < idx.names.length; i++) {
-      if (consider(i)) break;
+      if (consider(i, norm(idx.names[i] ?? ""))) break;
     }
     return out;
   }
@@ -110,18 +118,20 @@ export function searchTagDict(
   if (q.length === 1) {
     // Merge every bucket under this first character, in
     // rank (tag index) order.
-    const hits: number[] = [];
+    const hits: { owner: number; surface: string }[] = [];
     for (const [key, bucket] of map) {
       if (!key.startsWith(q)) continue;
       for (let j = 0; j < bucket.s.length; j++) {
         const surface = bucket.s[j] ?? "";
         const owner = bucket.t[j];
-        if (owner !== undefined && surface.startsWith(q)) hits.push(owner);
+        if (owner !== undefined && surface.startsWith(q)) {
+          hits.push({ owner, surface });
+        }
       }
     }
-    hits.sort((a, b) => a - b);
-    for (const tagIdx of hits) {
-      if (consider(tagIdx)) break;
+    hits.sort((a, b) => a.owner - b.owner);
+    for (const hit of hits) {
+      if (consider(hit.owner, hit.surface)) break;
     }
     return out;
   }
@@ -133,7 +143,7 @@ export function searchTagDict(
       if (
         owner !== undefined &&
         surface.startsWith(q) &&
-        consider(owner)
+        consider(owner, surface)
       ) {
         break;
       }

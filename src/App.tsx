@@ -1503,7 +1503,7 @@ function modelLabel(key: string | null): string {
 // dictionary[word][contextWord] = score (symmetric co-occurrence), plus
 // the special "__first__" key holding scores for prompt-leading words.
 type WordDictionary = Record<string, Record<string, number>>;
-type Candidate = { word: string; score: number; tagDict?: boolean };
+type Candidate = { word: string; score: number; tagDict?: boolean; via?: string };
 
 // Port of UIController._matchWordAtPosition: finds the word token at
 // `position` in `text`; directionFlag -1 searches backwards (the token
@@ -8376,8 +8376,8 @@ export function App() {
         6 - base.length,
         exclude,
       );
-      for (const word of fills) {
-        base.push({ word, score: 0, tagDict: true });
+      for (const hit of fills) {
+        base.push({ word: hit.name, score: 0, tagDict: true, via: hit.via });
       }
     }
     setCandidates(base);
@@ -8574,7 +8574,7 @@ export function App() {
           : 0),
     );
     const after = prompt.substring(cursor.end);
-    let insertWord = word;
+    let insertWord = word.replace(/_/g, " ");
     if (before && !/\s$/.test(before)) insertWord = ` ${insertWord}`;
     if (after && !/^\s/.test(after)) insertWord = `${insertWord} `;
     const pos = before.length + insertWord.length;
@@ -11843,10 +11843,17 @@ export function App() {
               {Array.from({ length: 6 }, (_, i) => {
                 const c = candidates[i];
                 const cellStyle = {
-                  minHeight: "2rem",
+                  minHeight: "2.5rem",
                   borderRight: i < 5 ? "1px solid var(--border)" : undefined,
                   borderBottom: "1px solid var(--border)",
                 } as const;
+                // An alias / Japanese-term hit shows the matched
+                // surface above the tag it inserts (keim
+                // 2026-12-05); a name hit stays one line.
+                const aliasHit =
+                  c?.tagDict === true &&
+                  c.via !== undefined &&
+                  c.via !== c.word.toLowerCase().replace(/_/g, " ");
                 return c ? (
                   <button
                     key={`cand-${i}`}
@@ -11854,10 +11861,17 @@ export function App() {
                     onMouseDown={(e) => e.preventDefault()}
                     onClick={() => onClickCandidate(c.word, c.tagDict === true)}
                     title={c.word}
-                    className="min-w-0 overflow-hidden text-ellipsis whitespace-nowrap bg-[var(--surface)] px-0 py-1 text-xs"
-                    style={cellStyle}
+                    className="min-w-0 overflow-hidden whitespace-nowrap bg-[var(--surface)] px-0 py-1"
+                    style={{ ...cellStyle, fontSize: "0.6rem" }}
                   >
-                    {c.word}
+                    {aliasHit ? (
+                      <span className="flex min-w-0 flex-col" style={{ lineHeight: 1.25 }}>
+                        <span className="min-w-0 overflow-hidden whitespace-nowrap">{c.via}</span>
+                        <span className="min-w-0 overflow-hidden whitespace-nowrap">{c.word}</span>
+                      </span>
+                    ) : (
+                      c.word
+                    )}
                   </button>
                 ) : (
                   <span key={`cand-empty-${i}`} aria-hidden="true" style={cellStyle} />
@@ -11869,7 +11883,7 @@ export function App() {
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={onSelectPrevWord}
                 className="bg-[var(--surface)] px-1 py-1.5 text-xs"
-                style={{ minHeight: "2rem", borderRight: "1px solid var(--border)" }}
+                style={{ minHeight: "2.5rem", borderRight: "1px solid var(--border)" }}
               >
                 ◀
               </button>
@@ -11881,7 +11895,7 @@ export function App() {
                 onClick={onToggleSelectWord}
                 className="px-1 py-1.5 text-xs font-medium"
                 style={{
-                  minHeight: "2rem",
+                  minHeight: "2.5rem",
                   borderRight: "1px solid var(--border)",
                   ...(wordSelectMode
                     ? { backgroundColor: "var(--accent2)", color: "var(--on-accent2)" }
@@ -11896,7 +11910,7 @@ export function App() {
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={onSelectNextWord}
                 className="bg-[var(--surface)] px-1 py-1.5 text-xs"
-                style={{ minHeight: "2rem", borderRight: "1px solid var(--border)" }}
+                style={{ minHeight: "2.5rem", borderRight: "1px solid var(--border)" }}
               >
                 ▶
               </button>
@@ -11906,7 +11920,7 @@ export function App() {
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={onEmphasize}
                 className={`bg-[var(--surface)] px-1 py-1.5 text-sm ${MONO}`}
-                style={{ minHeight: "2rem", borderRight: "1px solid var(--border)" }}
+                style={{ minHeight: "2.5rem", borderRight: "1px solid var(--border)" }}
               >
                 (...)
               </button>
@@ -11916,7 +11930,7 @@ export function App() {
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => onChangeRate(-0.1)}
                 className={`bg-[var(--surface)] px-1 py-1.5 text-sm ${MONO}`}
-                style={{ minHeight: "2rem", borderRight: "1px solid var(--border)" }}
+                style={{ minHeight: "2.5rem", borderRight: "1px solid var(--border)" }}
               >
                 :-0.1
               </button>
@@ -11926,7 +11940,7 @@ export function App() {
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => onChangeRate(0.1)}
                 className={`bg-[var(--surface)] px-1 py-1.5 text-sm ${MONO}`}
-                style={{ minHeight: "2rem" }}
+                style={{ minHeight: "2.5rem" }}
               >
                 :+0.1
               </button>
@@ -11942,7 +11956,7 @@ export function App() {
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => setSnippetPopupOpen(true)}
                 className="bg-[var(--surface)] px-1 py-1.5 text-sm font-medium"
-                style={{ minHeight: "2rem", borderRight: "1px solid var(--border)", borderTop: "1px solid var(--border)" }}
+                style={{ minHeight: "2.5rem", borderRight: "1px solid var(--border)", borderTop: "1px solid var(--border)" }}
               >
                 ≡
               </button>
@@ -11953,7 +11967,7 @@ export function App() {
                 onClick={onUndo}
                 disabled={!canUndo}
                 className="flex items-center justify-center bg-[var(--surface)] px-1 py-1.5 disabled:opacity-40"
-                style={{ minHeight: "2rem", borderRight: "1px solid var(--border)", borderTop: "1px solid var(--border)" }}
+                style={{ minHeight: "2.5rem", borderRight: "1px solid var(--border)", borderTop: "1px solid var(--border)" }}
               >
                 <svg
                   width="18"
@@ -11977,7 +11991,7 @@ export function App() {
                 onClick={onRedo}
                 disabled={!canRedo}
                 className="flex items-center justify-center bg-[var(--surface)] px-1 py-1.5 disabled:opacity-40"
-                style={{ minHeight: "2rem", borderRight: "1px solid var(--border)", borderTop: "1px solid var(--border)" }}
+                style={{ minHeight: "2.5rem", borderRight: "1px solid var(--border)", borderTop: "1px solid var(--border)" }}
               >
                 <svg
                   width="18"
@@ -11994,15 +12008,15 @@ export function App() {
                   <path d="M20 9H9.5A5.5 5.5 0 0 0 4 14.5v0A5.5 5.5 0 0 0 9.5 20H13" />
                 </svg>
               </button>
-              <span aria-hidden="true" style={{ minHeight: "2rem", borderRight: "1px solid var(--border)", borderTop: "1px solid var(--border)" }} />
-              <span aria-hidden="true" style={{ minHeight: "2rem", borderRight: "1px solid var(--border)", borderTop: "1px solid var(--border)" }} />
+              <span aria-hidden="true" style={{ minHeight: "2.5rem", borderRight: "1px solid var(--border)", borderTop: "1px solid var(--border)" }} />
+              <span aria-hidden="true" style={{ minHeight: "2.5rem", borderRight: "1px solid var(--border)", borderTop: "1px solid var(--border)" }} />
               <button
                 type="button"
                 aria-label="全選択"
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={onSelectAllPrompt}
                 className="bg-[var(--surface)] px-1 py-1.5 text-sm font-medium"
-                style={{ minHeight: "2rem", borderTop: "1px solid var(--border)" }}
+                style={{ minHeight: "2.5rem", borderTop: "1px solid var(--border)" }}
               >
                 全選択
               </button>
