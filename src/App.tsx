@@ -8551,6 +8551,42 @@ export function App() {
     focusPrompt(newBefore.length, newBefore.length + newContent.length);
   }
 
+  // Brace wrap (keim 2026-12-06): the {...} counterpart of
+  // onEmphasize, for the random choice syntax — toggles {}
+  // around the selection (selecting the current word first
+  // when nothing is selected). Braces inside the content
+  // are stripped so a group never nests.
+  function onBraceWrap() {
+    let s = selStart;
+    let e = selEnd;
+    if (s === e) {
+      const range = selectCurrentWordRange();
+      s = range.start;
+      e = range.end;
+    }
+    const before = prompt.substring(0, s);
+    const content = prompt.substring(s, e);
+    const after = prompt.substring(e);
+    const wrapped =
+      content.length >= 2 && content.startsWith("{") && content.endsWith("}");
+    const inner = (wrapped ? content.slice(1, -1) : content).replace(/[{}]/g, "");
+    const newContent = wrapped ? inner : `{${inner}}`;
+    const next = before + newContent + after;
+    setPrompt(next);
+    recordHistory(next);
+    focusPrompt(before.length, before.length + newContent.length);
+  }
+
+  // Slash insert (keim 2026-12-06): inserts "/" at the
+  // cursor, replacing any selection — "/" is awkward to
+  // reach on a smartphone software keyboard.
+  function onInsertSlash() {
+    const next = prompt.substring(0, selStart) + "/" + prompt.substring(selEnd);
+    setPrompt(next);
+    recordHistory(next);
+    focusPrompt(selStart + 1, selStart + 1);
+  }
+
   // sspp-ratedown / sspp-rateup: WordOperations.changeRate — selects
   // the current word, then adjusts the number of the first ":n)" match
   // after the selection start by ±0.1 (floor 0, one decimal; a missing
@@ -11972,9 +12008,9 @@ export function App() {
                 :+0.1
               </button>
               {/* Row 3: 定型文 / Undo / Redo (inherited from the
-                  abolished operation panel) + 2 blank cells that
-                  keep the seamless 6-column grid look + 全選択 in
-                  the bottom-right cell. */}
+                  abolished operation panel) + {...} under the
+                  (...) button + "/" beside it (keim 2026-12-06)
+                  + 全選択 in the bottom-right cell. */}
               <button
                 type="button"
                 aria-label="定型文を開く"
@@ -12035,8 +12071,26 @@ export function App() {
                   <path d="M20 9H9.5A5.5 5.5 0 0 0 4 14.5v0A5.5 5.5 0 0 0 9.5 20H13" />
                 </svg>
               </button>
-              <span aria-hidden="true" style={{ minHeight: "2.5rem", borderRight: "1px solid var(--border)", borderTop: "1px solid var(--border)" }} />
-              <span aria-hidden="true" style={{ minHeight: "2.5rem", borderRight: "1px solid var(--border)", borderTop: "1px solid var(--border)" }} />
+              <button
+                type="button"
+                aria-label="波括弧で囲う"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={onBraceWrap}
+                className={`bg-[var(--surface)] px-1 py-1.5 text-sm ${MONO}`}
+                style={{ minHeight: "2.5rem", borderRight: "1px solid var(--border)", borderTop: "1px solid var(--border)" }}
+              >
+                {"{...}"}
+              </button>
+              <button
+                type="button"
+                aria-label="スラッシュを入力"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={onInsertSlash}
+                className={`bg-[var(--surface)] px-1 py-1.5 text-sm ${MONO}`}
+                style={{ minHeight: "2.5rem", borderRight: "1px solid var(--border)", borderTop: "1px solid var(--border)" }}
+              >
+                /
+              </button>
               <button
                 type="button"
                 aria-label="全選択"
