@@ -2843,6 +2843,15 @@ export function App() {
   // output history ("output") and the saved-image list ("saved").
   // Pane-local state only — not part of the hub navigation.
   const [historyTab, setHistoryTab] = useState<"output" | "saved" | "uploads">("output");
+  // Output-tab grouping (2026-12-05): consecutive jobs in
+  // the list sharing a rootRef fold into one folder row;
+  // opening it shows only that run's members (captured at
+  // open time) under a breadcrumb. Check scope is the
+  // folder (run) only — a split family checks separately.
+  const [listGroup, setListGroup] = useState<{ rootRef: string; memberIds: number[] } | null>(null);
+  useEffect(() => {
+    if (historyTab !== "output") setListGroup(null);
+  }, [historyTab]);
   const [selectedUploadId, setSelectedUploadId] = useState<number | null>(null);
   const [showUploadDeleteConfirm, setShowUploadDeleteConfirm] = useState(false);
   const [uploadDeleteError, setUploadDeleteError] = useState<string | null>(null);
@@ -8620,6 +8629,255 @@ export function App() {
     }
   }
 
+  function renderJobRow(j: Job) {
+                  const deletable = isDeletable(j);
+                  const locked = isSourceJob(j.id);
+                  const isChecked = checkedIds.includes(j.id);
+                  const title = j.prompt ?? "";
+                  return (
+                  <li key={j.id} className="border-b border-[var(--border)]">
+                    <div className="flex w-full items-center gap-2 px-3 py-2">
+                      <label
+                        className={`flex shrink-0 items-center justify-center p-1 ${deletable && !locked ? "cursor-pointer" : "opacity-40"}`}
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={isChecked}
+                          disabled={!deletable || locked}
+                          onChange={(e) => toggleChecked(j.id, e.target.checked)}
+                          className="h-5 w-5"
+                          style={{ accentColor: "var(--accent)" }}
+                          aria-label={`履歴 ${j.id} を選択`}
+                        />
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => j.status === "completed" && setSelectedId(j.id === selectedId ? null : j.id)}
+                        className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                        aria-label={`履歴 ${j.id}: ${title}（${statusLabel(j)}）`}
+                      >
+                        {j.displayUrl ? (
+                          <span className="relative shrink-0">
+                            <img src={j.thumbUrl ?? j.displayUrl} loading="lazy" alt="" className="block h-16 w-16 object-cover" />
+                            {locked && <SourceLockBadge />}
+                          </span>
+                        ) : (
+                          <span className="flex h-16 w-16 shrink-0 items-center justify-center bg-[var(--surface-alt)] text-xs text-[var(--dim)]">
+                            {statusLabel(j)}
+                          </span>
+                        )}
+                        <span className="min-w-0 flex-1">
+                          <span className="block truncate text-sm font-medium">{title}</span>
+                          <span className={`mt-0.5 block text-xs text-[var(--dim)] ${MONO}`}>
+                            {`${jobModelLabel(j.model)} ・ ${j.width}×${j.height}${j.resultSeed != null ? ` ・ seed ${j.resultSeed}` : ""} ・ ${fmtTime(j.createdAt)}`}
+                          </span>
+                          {j.status === "failed" && (
+                            <span className="mt-0.5 block text-xs" style={{ color: "var(--err)" }}>{j.error}</span>
+                          )}
+                          {isActive(j) && (
+                            <span className="mt-0.5 block text-xs text-[var(--dim)]">
+                              {phaseLabel(j) ?? statusLabel(j)} ・ このフェーズ {fmtElapsed(phaseSince(j), now)} ・ 全体 {fmtElapsed(j.createdAt, now)}
+                            </span>
+                          )}
+                        </span>
+                        <span
+                          className="shrink-0 px-2.5 py-1 text-xs font-semibold"
+                          style={{
+                            color:
+                              j.status === "completed"
+                                ? "var(--ok)"
+                                : j.status === "failed"
+                                  ? "var(--err)"
+                                  : "var(--accent2)",
+                          }}
+                        >
+                          {statusLabel(j)}
+                        </span>
+                      </button>
+                    </div>
+                  </li>
+                  );
+  }
+
+  // --- output-tab grouping: folder rows, breadcrumb label,
+  // and the folder-scoped select-all (check scope is the
+  // folder run only, per keim 2026-12-05). ---
+  const groupJobs = listGroup
+    ? history.filter((j) => listGroup.memberIds.includes(j.id))
+    : [];
+  const activeGroup = listGroup && groupJobs.length > 0 ? listGroup : null;
+  const groupDeletable = activeGroup
+    ? groupJobs.filter((j) => isDeletable(j) && !isSourceJob(j.id))
+    : null;
+  const allGroupSelected =
+    groupDeletable != null &&
+    groupDeletable.length > 0 &&
+    groupDeletable.every((j) => checkedIds.includes(j.id));
+  const groupRootLabel = (() => {
+    if (!activeGroup) return "";
+    const parsed = /^(job|upload):(\d+)$/.exec(activeGroup.rootRef);
+    if (!parsed) return activeGroup.rootRef;
+    return parsed[1] === "job" ? `履歴 ${parsed[2]}` : `アップロード ${parsed[2]}`;
+  })();
+
+  function toggleSelectAllScoped() {
+    if (groupDeletable) {
+      if (allGroupSelected) {
+        const ids = new Set(groupDeletable.map((j) => j.id));
+        setCheckedIds((prev) => prev.filter((id) => !ids.has(id)));
+      } else {
+        setCheckedIds((prev) => [
+          ...new Set([...prev, ...groupDeletable.map((j) => j.id)]),
+        ]);
+      }
+    } else {
+      toggleSelectAll();
+    }
+  }
+
+  type OutputItem =
+    | { type: "job"; job: Job }
+    | { type: "folder"; rootRef: string; members: Job[] };
+  const outputItems: OutputItem[] = [];
+  if (!activeGroup) {
+    for (let i = 0; i < history.length; ) {
+      const j = history[i];
+      if (!j) break;
+      const root = j.rootRef;
+      if (root) {
+        let k = i + 1;
+        while (k < history.length && history[k]?.rootRef === root) k++;
+        if (k - i >= 2) {
+          outputItems.push({
+            type: "folder",
+            rootRef: root,
+            members: history.slice(i, k),
+          });
+          i = k;
+          continue;
+        }
+      }
+      outputItems.push({ type: "job", job: j });
+      i++;
+    }
+  }
+
+  function renderFolderRow(item: { rootRef: string; members: Job[] }) {
+    const members = item.members;
+    const parsed = /^(job|upload):(\d+)$/.exec(item.rootRef);
+    const rootKind = parsed?.[1] ?? "job";
+    const rootId = Number(parsed?.[2] ?? 0);
+    const rootJob =
+      rootKind === "job" ? history.find((j) => j.id === rootId) : undefined;
+    const rootUpload =
+      rootKind === "upload"
+        ? uploadImages.find((u) => u.id === rootId)
+        : undefined;
+    const rootLabel =
+      rootKind === "job" ? `履歴 ${rootId}` : `アップロード ${rootId}`;
+    const title =
+      rootJob?.prompt ??
+      rootUpload?.prompt ??
+      rootUpload?.fileName ??
+      members[0]?.prompt ??
+      "";
+    const cover =
+      rootJob?.thumbUrl ??
+      rootJob?.displayUrl ??
+      rootUpload?.thumbUrl ??
+      rootUpload?.displayUrl ??
+      members[0]?.thumbUrl ??
+      members[0]?.displayUrl ??
+      null;
+    const checkable = members.filter(
+      (j) => isDeletable(j) && !isSourceJob(j.id),
+    );
+    const allChecked =
+      checkable.length > 0 && checkable.every((j) => checkedIds.includes(j.id));
+    const someChecked = checkable.some((j) => checkedIds.includes(j.id));
+    return (
+      <li
+        key={`folder-${item.rootRef}-${members[0]?.id ?? 0}`}
+        className="border-b border-[var(--border)]"
+      >
+        <div className="flex w-full items-center gap-2 px-3 py-2">
+          <label
+            className={`flex shrink-0 items-center justify-center p-1 ${checkable.length > 0 ? "cursor-pointer" : "opacity-40"}`}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <input
+              type="checkbox"
+              checked={allChecked}
+              disabled={checkable.length === 0}
+              ref={(el) => {
+                if (el) el.indeterminate = someChecked && !allChecked;
+              }}
+              onChange={(e) => {
+                if (e.target.checked) {
+                  setCheckedIds((prev) => [
+                    ...new Set([...prev, ...checkable.map((j) => j.id)]),
+                  ]);
+                } else {
+                  const ids = new Set(members.map((j) => j.id));
+                  setCheckedIds((prev) => prev.filter((id) => !ids.has(id)));
+                }
+              }}
+              className="h-5 w-5"
+              style={{ accentColor: "var(--accent)" }}
+              aria-label={`グループ（${rootLabel}）を選択`}
+            />
+          </label>
+          <button
+            type="button"
+            onClick={() =>
+              setListGroup({
+                rootRef: item.rootRef,
+                memberIds: members.map((j) => j.id),
+              })
+            }
+            className="flex min-w-0 flex-1 items-center gap-2 text-left"
+            aria-label={`グループを開く（${rootLabel}・${members.length}件）`}
+          >
+            {cover ? (
+              <img
+                src={cover}
+                loading="lazy"
+                alt=""
+                className="block h-16 w-16 shrink-0 object-cover"
+              />
+            ) : (
+              <span className="flex h-16 w-16 shrink-0 items-center justify-center bg-[var(--surface-alt)] text-xs text-[var(--dim)]">
+                グループ
+              </span>
+            )}
+            <span className="min-w-0 flex-1">
+              <span className="block truncate text-sm font-medium">{title}</span>
+              <span className="mt-0.5 block text-xs text-[var(--dim)]">
+                {`グループ ・ ${members.length} 件 ・ 元画像 ${rootLabel}`}
+              </span>
+            </span>
+            <svg
+              width="20"
+              height="20"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+              className="shrink-0 text-[var(--dim)]"
+            >
+              <path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z" />
+            </svg>
+          </button>
+        </div>
+      </li>
+    );
+  }
+
+
   // Applies one template's parameter record to the live form
   // (the startup restore, template switching, and the reset
   // button all go through here). The image size (sizeKey /
@@ -9573,10 +9831,11 @@ export function App() {
     let i2i: {
       mode: "txt2img" | "img2img";
       sourceJobId: number | null;
+      sourceUploadId: number | null;
       initSource: "job" | "upload" | null;
       denoisingStrength: number | null;
       resizeMode: number | null;
-    } = { mode: "txt2img", sourceJobId: null, initSource: null, denoisingStrength: null, resizeMode: null };
+    } = { mode: "txt2img", sourceJobId: null, sourceUploadId: null, initSource: null, denoisingStrength: null, resizeMode: null };
     // The painted mask, when this run is an inpaint: carried into
     // the payload below, no longer a record field of its own.
     let mask: { data: string; blur: number; invert: number } | null = null;
@@ -9612,6 +9871,7 @@ export function App() {
       i2i = {
         mode: "img2img",
         sourceJobId: sourceImage.kind === "job" ? sourceImage.jobId : null,
+        sourceUploadId: sourceImage.kind === "upload" ? sourceImage.uploadId : null,
         initSource: sourceImage.kind === "job" ? "job" : "upload",
         denoisingStrength: dn,
         resizeMode,
@@ -14468,12 +14728,22 @@ export function App() {
                   <>
                     <button
                       type="button"
-                      onClick={toggleSelectAll}
-                      disabled={deletableJobs.length === 0}
+                      onClick={toggleSelectAllScoped}
+                      disabled={
+                        activeGroup
+                          ? (groupDeletable ?? []).length === 0
+                          : deletableJobs.length === 0
+                      }
                       className="border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-sm font-medium disabled:opacity-50 rounded-[var(--radius)]"
-                      aria-label={allDeletableSelected ? "全解除" : "全選択"}
+                      aria-label={
+                        (activeGroup ? allGroupSelected : allDeletableSelected)
+                          ? "全解除"
+                          : "全選択"
+                      }
                     >
-                      {allDeletableSelected ? "全解除" : "全選択"}
+                      {(activeGroup ? allGroupSelected : allDeletableSelected)
+                        ? "全解除"
+                        : "全選択"}
                     </button>
                     <button
                       type="button"
@@ -14580,6 +14850,19 @@ export function App() {
                   アップロード
                 </button>
               </div>
+              {historyTab === "output" && activeGroup && (
+                <nav aria-label="パンくずリスト" className="mt-1.5 flex items-center gap-1 text-sm">
+                  <button
+                    type="button"
+                    onClick={() => setListGroup(null)}
+                    className="font-medium underline"
+                  >
+                    出力
+                  </button>
+                  <span aria-hidden="true">＞</span>
+                  <span className="text-[var(--dim)]">{`グループ（${groupRootLabel}）`}</span>
+                </nav>
+              )}
               {historyTab === "output" && deleteError && (
                 <p className="mt-1 text-sm" style={{ color: "var(--err)" }} role="alert">{deleteError}</p>
               )}
@@ -14732,76 +15015,13 @@ export function App() {
                 <p className="px-3 py-2 text-sm text-[var(--dim)]">まだ生成履歴がありません。</p>
               )}
               <ul>
-                {history.map((j) => {
-                  const deletable = isDeletable(j);
-                  const locked = isSourceJob(j.id);
-                  const isChecked = checkedIds.includes(j.id);
-                  const title = j.prompt ?? "";
-                  return (
-                  <li key={j.id} className="border-b border-[var(--border)]">
-                    <div className="flex w-full items-center gap-2 px-3 py-2">
-                      <label
-                        className={`flex shrink-0 items-center justify-center p-1 ${deletable && !locked ? "cursor-pointer" : "opacity-40"}`}
-                        onClick={(e) => e.stopPropagation()}
-                      >
-                        <input
-                          type="checkbox"
-                          checked={isChecked}
-                          disabled={!deletable || locked}
-                          onChange={(e) => toggleChecked(j.id, e.target.checked)}
-                          className="h-5 w-5"
-                          style={{ accentColor: "var(--accent)" }}
-                          aria-label={`履歴 ${j.id} を選択`}
-                        />
-                      </label>
-                      <button
-                        type="button"
-                        onClick={() => j.status === "completed" && setSelectedId(j.id === selectedId ? null : j.id)}
-                        className="flex min-w-0 flex-1 items-center gap-2 text-left"
-                        aria-label={`履歴 ${j.id}: ${title}（${statusLabel(j)}）`}
-                      >
-                        {j.displayUrl ? (
-                          <span className="relative shrink-0">
-                            <img src={j.thumbUrl ?? j.displayUrl} loading="lazy" alt="" className="block h-16 w-16 object-cover" />
-                            {locked && <SourceLockBadge />}
-                          </span>
-                        ) : (
-                          <span className="flex h-16 w-16 shrink-0 items-center justify-center bg-[var(--surface-alt)] text-xs text-[var(--dim)]">
-                            {statusLabel(j)}
-                          </span>
-                        )}
-                        <span className="min-w-0 flex-1">
-                          <span className="block truncate text-sm font-medium">{title}</span>
-                          <span className={`mt-0.5 block text-xs text-[var(--dim)] ${MONO}`}>
-                            {`${jobModelLabel(j.model)} ・ ${j.width}×${j.height}${j.resultSeed != null ? ` ・ seed ${j.resultSeed}` : ""} ・ ${fmtTime(j.createdAt)}`}
-                          </span>
-                          {j.status === "failed" && (
-                            <span className="mt-0.5 block text-xs" style={{ color: "var(--err)" }}>{j.error}</span>
-                          )}
-                          {isActive(j) && (
-                            <span className="mt-0.5 block text-xs text-[var(--dim)]">
-                              {phaseLabel(j) ?? statusLabel(j)} ・ このフェーズ {fmtElapsed(phaseSince(j), now)} ・ 全体 {fmtElapsed(j.createdAt, now)}
-                            </span>
-                          )}
-                        </span>
-                        <span
-                          className="shrink-0 px-2.5 py-1 text-xs font-semibold"
-                          style={{
-                            color:
-                              j.status === "completed"
-                                ? "var(--ok)"
-                                : j.status === "failed"
-                                  ? "var(--err)"
-                                  : "var(--accent2)",
-                          }}
-                        >
-                          {statusLabel(j)}
-                        </span>
-                      </button>
-                    </div>
-                  </li>
-                  );
-                })}
+                {activeGroup
+                  ? groupJobs.map((j) => renderJobRow(j))
+                  : outputItems.map((item) =>
+                      item.type === "folder"
+                        ? renderFolderRow(item)
+                        : renderJobRow(item.job),
+                    )}
               </ul>
               </>
               )}

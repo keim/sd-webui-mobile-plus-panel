@@ -91,6 +91,7 @@ function seedJob(id, model, prompt, width, height, seed, sample, createdAt) {
     width, height, seedMode: "random", seedInput: null,
     steps: 20, cfg: 5.5, sampler: "DPM++ 2M", scheduler: "Karras",
     mode: "txt2img", denoisingStrength: null,
+    parentRef: null, rootRef: `job:${id}`,
     resultSeed: seed, imageKey: `jobs/${id}.png`,
     displayKey: `jobs/${id}.display.jpg`,
     usedParams: JSON.stringify({ prompt, steps: MODEL_STEPS[model] }),
@@ -138,6 +139,28 @@ async function seed() {
 const thumbKeyOf = (key) => key.replace(/\.[^.]+$/, ".thumb.jpg");
 
 // --- views (mirror workbench_backend.py) ---------------------------------
+// Lineage (mirrors the extension backend): a txt2img job is
+// its own root; an img2img / edited job's parent is its source
+// image and it inherits the parent's root (an upload is its
+// own root). Refs are "job:<id>" / "upload:<id>".
+function lineageForCreate(args, id) {
+  let parentRef = null;
+  let rootRef = `job:${id}`;
+  if ((args.mode ?? "txt2img") === "img2img") {
+    if (args.sourceJobId) {
+      parentRef = `job:${args.sourceJobId}`;
+      rootRef = state.jobs.get(args.sourceJobId)?.rootRef ?? parentRef;
+    } else if (args.initSource === "upload" && args.sourceUploadId) {
+      parentRef = `upload:${args.sourceUploadId}`;
+      rootRef = parentRef;
+    }
+  }
+  return { parentRef, rootRef };
+}
+function lineageForEdited(srcJob, srcUpload) {
+  const parentRef = srcJob ? `job:${srcJob.id}` : `upload:${srcUpload.id}`;
+  return { parentRef, rootRef: srcJob ? (srcJob.rootRef ?? parentRef) : parentRef };
+}
 function jobView(j) {
   const completed = j.status === "completed";
   return {
@@ -157,6 +180,7 @@ function jobView(j) {
     displayUrl: completed ? fileUrl(j.displayKey || j.imageKey) : null,
     thumbUrl: completed ? fileUrl(thumbKeyOf(j.imageKey)) : null,
     loraHashes: j.loraHashes,
+    parentRef: j.parentRef ?? null, rootRef: j.rootRef ?? null,
     error: j.error, createdAt: j.createdAt, updatedAt: j.updatedAt,
   };
 }
@@ -669,6 +693,7 @@ const ACTIONS = {
       mode: args.mode ?? "txt2img",
       sourceJobId: args.sourceJobId ?? null,
       initSource: args.initSource ?? null,
+      ...lineageForCreate(args, id),
       denoisingStrength: args.denoisingStrength ?? null,
       resizeMode: args.resizeMode ?? null,
       payload: args.payload,
@@ -722,6 +747,7 @@ const ACTIONS = {
       scheduler: srcJob?.scheduler ?? null,
       mode: srcJob?.mode ?? "txt2img",
       sourceJobId: null, initSource: null,
+      ...lineageForEdited(srcJob, srcUpload),
       denoisingStrength: null, resizeMode: null,
       payload: null, maskSent: false,
       resultSeed: srcJob?.resultSeed ?? null,

@@ -41,6 +41,12 @@ export interface JobView {
   byteSize: number | null;
   // The img2img resize mode the job ran with (record copy).
   resizeMode: number | null;
+  // Lineage: parentRef is the source image of an img2img /
+  // edited job ("job:<id>" / "upload:<id>", null for
+  // txt2img); rootRef is the family root — a txt2img job's
+  // own ref, inherited through derivations.
+  parentRef: string | null;
+  rootRef: string | null;
   imageUrl: string | null;
   displayUrl: string | null;
   // 128px thumbnail URL; null for images that predate thumbnails
@@ -106,6 +112,7 @@ export interface CreateJobRequest {
   // sourceJobId set reads as "job" for compatibility.
   mode?: "txt2img" | "img2img";
   sourceJobId?: number | null;
+  sourceUploadId?: number | null;
   initSource?: "job" | "upload" | null;
   denoisingStrength?: number | null;
   // img2img resize mode (the Editor operation panel's Cover /
