@@ -615,6 +615,33 @@ function applyPromptTemplate(
   });
 }
 
+// Random choice syntax in the positive prompt, resolved
+// client-side at send time (keim 2026-12-05): "{a/b/c}"
+// adopts one of the "/"-separated options uniformly at
+// random; "{a,b,c}" adopts each ","-separated item with
+// 50% probability and joins the adopted ones with ","
+// (zero adoptions possible); "{word}" adopts the word
+// with 50% probability. When both separators appear, "/"
+// wins and "," is literal text. Empty options are allowed
+// ("{a/}" can adopt nothing). The editor text keeps the
+// syntax; only the payload prompt is resolved.
+function resolveRandomChoices(text: string): string {
+  return text.replace(/\{([^{}]*)\}/g, (_whole, inner: string) => {
+    if (inner.includes("/")) {
+      const options = inner.split("/");
+      return options[Math.floor(Math.random() * options.length)] ?? "";
+    }
+    if (inner.includes(",")) {
+      return inner
+        .split(",")
+        .filter(() => Math.random() < 0.5)
+        .filter((item) => item.trim() !== "")
+        .join(",");
+    }
+    return Math.random() < 0.5 ? inner : "";
+  });
+}
+
 // The style cell's summary text: the slider values only,
 // formatted and joined with commas (2026-11-27 — picked
 // choice texts are not composed into the label).
@@ -9926,7 +9953,7 @@ export function App() {
       ];
     }
     const payload: Record<string, unknown> = {
-      prompt: fullPrompt,
+      prompt: resolveRandomChoices(fullPrompt),
       negative_prompt: negativePrompt,
       width: w,
       height: h,
