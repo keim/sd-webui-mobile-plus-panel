@@ -13,6 +13,7 @@ import {
   type ApiResponse,
 } from "./api";
 import perlinNoiseUrl from "./assets/perlin-256.png";
+import { loadTagDict, searchTagDict, type TagDictIndex } from "./tagdict";
 
 type Job = ApiResponse<"listJobs">["jobs"][number];
 type UploadImage = ApiResponse<"listUploadImages">["uploads"][number];
@@ -1502,7 +1503,7 @@ function modelLabel(key: string | null): string {
 // dictionary[word][contextWord] = score (symmetric co-occurrence), plus
 // the special "__first__" key holding scores for prompt-leading words.
 type WordDictionary = Record<string, Record<string, number>>;
-type Candidate = { word: string; score: number };
+type Candidate = { word: string; score: number; tagDict?: boolean };
 
 // Port of UIController._matchWordAtPosition: finds the word token at
 // `position` in `text`; directionFlag -1 searches backwards (the token
@@ -8290,6 +8291,21 @@ export function App() {
   }, [sizePopupOpen, sizeKey, width, height]);
   const [cursorPos, setCursorPos] = useState(0);
   const [candidates, setCandidates] = useState<Candidate[]>([]);
+  // Bundled tag dictionary (Danbooru Lite): loaded lazily on
+  // the first prompt focus; once built, its prefix matches
+  // fill the candidate slots the history dictionary leaves
+  // empty (keim 2026-12-05).
+  const [tagDict, setTagDict] = useState<TagDictIndex | null>(null);
+  const tagDictLoadRef = useRef(false);
+  useEffect(() => {
+    if (!promptFocused || tagDictLoadRef.current) return;
+    tagDictLoadRef.current = true;
+    loadTagDict()
+      .then((idx) => setTagDict(idx))
+      .catch(() => {
+        tagDictLoadRef.current = false;
+      });
+  }, [promptFocused]);
   // Port of CandidateOperations._candidateList / _currentWord: the
   // sorted candidate pool of the last context word that was found in
   // the dictionary, kept so a partially typed word can filter it by
@@ -8338,10 +8354,27 @@ export function App() {
     }
     let targetText = prompt.substring(cursor.start, cursor.end).trim().toLowerCase();
     if (targetText === "") targetText = "__first__";
-    setCandidates(getCandidates(targetText).slice(0, 6));
+    const base = getCandidates(targetText).slice(0, 6);
+    if (base.length < 6 && tagDict) {
+      // History candidates keep priority; the remaining
+      // slots are filled with tag-dictionary prefix matches
+      // of the word before the cursor (an empty word fills
+      // with the global top ranks).
+      const exclude = new Set(base.map((c) => c.word.toLowerCase()));
+      const fills = searchTagDict(
+        tagDict,
+        targetText === "__first__" ? "" : targetText,
+        6 - base.length,
+        exclude,
+      );
+      for (const word of fills) {
+        base.push({ word, score: 0, tagDict: true });
+      }
+    }
+    setCandidates(base);
     // getCandidates reads refs + dictionary; prompt/cursorPos drive it.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [prompt, cursorPos, dictionary]);
+  }, [prompt, cursorPos, dictionary, tagDict]);
 
   // --- word operations (port of SD WebUI Mobile Plus WordOperations,
   // wired like responsive_design.js's sspp-prevword / sspp-currword /
@@ -8515,7 +8548,7 @@ export function App() {
   }
 
   // Port of CandidateOperations.onClickCandidate.
-  function onClickCandidate(word: string) {
+  function onClickCandidate(word: string, replaceToken = false) {
     const textArea = promptRef.current;
     if (!textArea) return;
     const selEnd = textArea.selectionEnd ?? cursorPos;
@@ -8526,7 +8559,10 @@ export function App() {
     const targetText = prompt.substring(cursor.start, cursor.end).trim().toLowerCase();
     const before = prompt.substring(
       0,
-      cursor.end - (word.startsWith(targetText) ? targetText.length : 0),
+      cursor.end -
+        (word.startsWith(targetText) || replaceToken
+          ? targetText.length
+          : 0),
     );
     const after = prompt.substring(cursor.end);
     let insertWord = word;
@@ -11556,7 +11592,7 @@ export function App() {
                     key={`cand-${i}`}
                     type="button"
                     onMouseDown={(e) => e.preventDefault()}
-                    onClick={() => onClickCandidate(c.word)}
+                    onClick={() => onClickCandidate(c.word, c.tagDict === true)}
                     title={c.word}
                     className="min-w-0 overflow-hidden text-ellipsis whitespace-nowrap bg-[var(--surface)] px-0 py-1 text-xs"
                     style={cellStyle}

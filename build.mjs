@@ -36,6 +36,7 @@ await rm(OUTDIR, { recursive: true, force: true });
 const result = await Bun.build({
   entrypoints: ["./index.html"],
   outdir: OUTDIR,
+  splitting: true,
   minify: true,
   define: {
     "process.env.NODE_ENV": JSON.stringify("production"),
