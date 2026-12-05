@@ -7527,6 +7527,12 @@ export function App() {
   // block, then scale back up with smoothing off so each
   // block is a flat square. The block size is in source
   // px and scales with the result.
+  // Mosaic: each block is filled with the exact arithmetic mean of
+  // the source pixels inside it (alpha-weighted / premultiplied, the
+  // same convention as the box blur). NOT a resampling downscale --
+  // the browser's smoothing filter is not a true block average
+  // (keim 2026-12-06). Two passes over the pixels: per-block-row
+  // column sums, then per-block totals, so memory stays O(width).
   function buildMosaicResultCanvas(
     src: HTMLCanvasElement,
     scale: number,
@@ -7534,24 +7540,71 @@ export function App() {
   ): HTMLCanvasElement | null {
     const w = Math.max(1, Math.round(src.width * scale));
     const h = Math.max(1, Math.round(src.height * scale));
-    const block = Math.max(1, blockPx * scale);
-    const bw = Math.max(1, Math.round(w / block));
-    const bh = Math.max(1, Math.round(h / block));
-    const small = document.createElement("canvas");
-    small.width = bw;
-    small.height = bh;
-    const sctx = small.getContext("2d");
-    if (!sctx) return null;
-    sctx.imageSmoothingEnabled = true;
-    sctx.drawImage(src, 0, 0, bw, bh);
-    const out = document.createElement("canvas");
-    out.width = w;
-    out.height = h;
-    const octx = out.getContext("2d");
-    if (!octx) return null;
-    octx.imageSmoothingEnabled = false;
-    octx.drawImage(small, 0, 0, w, h);
-    return out;
+    const block = Math.max(1, Math.round(blockPx * scale));
+    const work = document.createElement("canvas");
+    work.width = w;
+    work.height = h;
+    const wctx = work.getContext("2d");
+    if (!wctx) return null;
+    wctx.drawImage(src, 0, 0, w, h);
+    let img: ImageData;
+    try {
+      img = wctx.getImageData(0, 0, w, h);
+    } catch {
+      return null;
+    }
+    const px = img.data;
+    const colSum = new Float64Array(w * 4);
+    for (let by = 0; by < h; by += block) {
+      colSum.fill(0);
+      const yEnd = Math.min(h, by + block);
+      for (let y = by; y < yEnd; y++) {
+        let i = y * w * 4;
+        for (let x = 0; x < w; x++, i += 4) {
+          const a = px[i + 3]!;
+          const o = x * 4;
+          colSum[o] = colSum[o]! + px[i]! * a;
+          colSum[o + 1] = colSum[o + 1]! + px[i + 1]! * a;
+          colSum[o + 2] = colSum[o + 2]! + px[i + 2]! * a;
+          colSum[o + 3] = colSum[o + 3]! + a;
+        }
+      }
+      for (let bx = 0; bx < w; bx += block) {
+        const xEnd = Math.min(w, bx + block);
+        let sr = 0;
+        let sg = 0;
+        let sb = 0;
+        let sa = 0;
+        for (let x = bx; x < xEnd; x++) {
+          const o = x * 4;
+          sr += colSum[o]!;
+          sg += colSum[o + 1]!;
+          sb += colSum[o + 2]!;
+          sa += colSum[o + 3]!;
+        }
+        const count = (xEnd - bx) * (yEnd - by);
+        const A = Math.round(sa / count);
+        let R = 0;
+        let G = 0;
+        let B = 0;
+        if (sa > 0) {
+          R = Math.round(sr / sa);
+          G = Math.round(sg / sa);
+          B = Math.round(sb / sa);
+        }
+        for (let y = by; y < yEnd; y++) {
+          let i = (y * w + bx) * 4;
+          for (let x = bx; x < xEnd; x++, i += 4) {
+            px[i] = R;
+            px[i + 1] = G;
+            px[i + 2] = B;
+            px[i + 3] = A;
+          }
+        }
+      }
+    }
+    wctx.putImageData(img, 0, 0);
+    return work;
   }
 
   function updateFilterPreview(
