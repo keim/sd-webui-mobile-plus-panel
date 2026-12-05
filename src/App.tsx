@@ -3257,13 +3257,13 @@ export function App() {
   // Blur link: while on, the vertical length follows the
   // horizontal one (the vertical slider is disabled).
   const [blurLinked, setBlurLinked] = useState(false);
-  // Blur "show source" toggle （元画像表示）: the blur
-  // preview stays displayed either way; the toggle only
-  // switches whether the source layer underneath it is
-  // shown (keim 2026-12-03 — same model as 色補正， where
-  // the source layer is hidden during the session; here
-  // it defaults to hidden and the toggle reveals it).
-  const [blurShowSource, setBlurShowSource] = useState(false);
+  // Filter-off hold （色補正 / ブラー）: while the button
+  // is held, the filter preview is hidden and the source
+  // layer shows through — the same compare gesture as
+  // focus depth's bypass (keim 2026-12-05). The source
+  // layer itself stays hidden during tone and blur
+  // sessions alike.
+  const [filterBypass, setFilterBypass] = useState(false);
   // 色補正 values: the suspended 色調 panel's four sliders,
   // but a SEPARATE state from `tone` — `tone` still feeds
   // the save payload (always zeros while its panel is
@@ -7184,7 +7184,7 @@ export function App() {
     filterPreviewResultRef.current = null;
     setFilterPreviewDims(null);
     setFilterFunc(null);
-    setBlurShowSource(false);
+    setFilterBypass(false);
   }
 
   // 色補正： the suspended 色調 panel's four sliders
@@ -7502,10 +7502,9 @@ export function App() {
       return;
     }
     // The confirm also rewrites the source layer's own
-    // visibility state (keim 2026-12-03): 色補正 always
-    // hides it; ブラー matches the 元画像表示 toggle state
-    // used while adjusting.
-    setDrawLayerVisible(sourceId, fn === "blur" ? blurShowSource : false);
+    // visibility state (keim 2026-12-03): 色補正 and
+    // ブラー both hide it.
+    setDrawLayerVisible(sourceId, false);
     closeFilterSession();
   }
 
@@ -12097,17 +12096,20 @@ export function App() {
                           height: drawRect.h,
                           pointerEvents: "none",
                           transform: processZoom.transform,
-                          // During a filter session the source
-                          // layer itself is hidden (keim
-                          // 2026-12-03): for 色補正 always, for
-                          // ブラー unless its 元画像表示 toggle
-                          // is on. The preview stays displayed
-                          // either way; hiding the source keeps
-                          // semi-transparent pixels from
-                          // blending with the original.
+                          // During a 色補正 / ブラー session the
+                          // source layer itself is hidden (keim
+                          // 2026-12-03 / 2026-12-05): hiding it
+                          // keeps semi-transparent preview
+                          // pixels from blending with the
+                          // original. Holding the フィルタオフ
+                          // button reveals it (and hides the
+                          // preview) for a quick compare.
                           visibility: activeLayerVisible &&
-                              filterFunc !== "tone" &&
-                              !(filterFunc === "blur" && !blurShowSource)
+                              !(
+                                (filterFunc === "tone" ||
+                                  filterFunc === "blur") &&
+                                !filterBypass
+                              )
                             ? undefined
                             : "hidden",
                           ...activeBlendStyle,
@@ -12192,6 +12194,7 @@ export function App() {
                           top: drawRect.top,
                           width: drawRect.w,
                           height: drawRect.h,
+                          visibility: filterBypass ? "hidden" : undefined,
                           pointerEvents: "none",
                           transform: processZoom.transform,
                         }}
@@ -12693,8 +12696,10 @@ export function App() {
                       {/* 4 rows x 3 columns (keim 2026-12-03):
                           every row is label 20% / slider 60% /
                           button 20%. Buttons: reset on the
-                          first row, 確定 on the last, the
-                          middle rows stay empty. */}
+                          first row, フィルタオフ (hold to show
+                          the source) on the third — right
+                          above the 確定 on the last row — and
+                          the second row stays empty. */}
                       <div className="flex flex-col">
                         {(
                           [
@@ -12750,6 +12755,36 @@ export function App() {
                               >
                                 確定
                               </button>
+                            ) : rowIdx === 2 ? (
+                              <button
+                                type="button"
+                                aria-label="フィルタオフ"
+                                aria-pressed={filterBypass}
+                                onPointerDown={(e) => {
+                                  e.preventDefault();
+                                  setFilterBypass(true);
+                                }}
+                                onPointerUp={() => setFilterBypass(false)}
+                                onPointerLeave={() => setFilterBypass(false)}
+                                onPointerCancel={() => setFilterBypass(false)}
+                                onContextMenu={(e) => e.preventDefault()}
+                                className="flex items-center justify-center px-1 py-0"
+                                style={{
+                                  minHeight: "2.25rem",
+                                  backgroundColor: filterBypass
+                                    ? "var(--surface-alt)"
+                                    : undefined,
+                                  touchAction: "none",
+                                  userSelect: "none",
+                                  WebkitUserSelect: "none",
+                                  WebkitTouchCallout: "none",
+                                }}
+                              >
+                                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                <path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z" />
+                                <circle cx="12" cy="12" r="3" />
+                              </svg>
+                              </button>
                             ) : (
                               <div />
                             )}
@@ -12768,11 +12803,11 @@ export function App() {
                       {/* 3 rows x 3 columns (keim 2026-12-03):
                           every row is label 20% / slider 60% /
                           button 20% — link toggle on the 水平
-                          row, 元画像表示 (show source) on the
-                          垂直 row, 確定 on the 角度 row. While
-                          linked, the vertical length follows
-                          the horizontal one and its slider is
-                          disabled. */}
+                          row, フィルタオフ (hold to show the
+                          source) on the 垂直 row, 確定 on the
+                          角度 row. While linked, the vertical
+                          length follows the horizontal one
+                          and its slider is disabled. */}
                       <div className="flex flex-col">
                         <div
                           className="grid"
@@ -12846,30 +12881,32 @@ export function App() {
                           />
                           <button
                             type="button"
-                            aria-label="元画像表示"
-                            aria-pressed={blurShowSource}
-                            onClick={() => setBlurShowSource(!blurShowSource)}
+                            aria-label="フィルタオフ"
+                            aria-pressed={filterBypass}
+                            onPointerDown={(e) => {
+                              e.preventDefault();
+                              setFilterBypass(true);
+                            }}
+                            onPointerUp={() => setFilterBypass(false)}
+                            onPointerLeave={() => setFilterBypass(false)}
+                            onPointerCancel={() => setFilterBypass(false)}
+                            onContextMenu={(e) => e.preventDefault()}
                             className="flex items-center justify-center px-1 py-0"
                             style={{
                               minHeight: "2.25rem",
-                              backgroundColor: blurShowSource
+                              backgroundColor: filterBypass
                                 ? "var(--surface-alt)"
                                 : undefined,
+                              touchAction: "none",
+                              userSelect: "none",
+                              WebkitUserSelect: "none",
+                              WebkitTouchCallout: "none",
                             }}
                           >
-                            {blurShowSource ? (
-                              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                                 <path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z" />
                                 <circle cx="12" cy="12" r="3" />
                               </svg>
-                            ) : (
-                              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                                <path d="M9.88 9.88a3 3 0 1 0 4.24 4.24" />
-                                <path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68" />
-                                <path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61" />
-                                <path d="m2 2 20 20" />
-                              </svg>
-                            )}
                           </button>
                         </div>
                         <div
