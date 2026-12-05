@@ -4997,6 +4997,7 @@ export function App() {
     const order = drawLayerOrderRef.current;
     if (order.length >= DRAW_LAYER_MAX) return;
     if (drawDrawingRef.current) cancelDrawStrokeForPinch();
+    markProcessModified();
     stashActiveDrawLayer();
     const srcId = drawActiveLayerRef.current;
     const src = drawLayerDataRef.current.get(srcId);
