@@ -3011,9 +3011,11 @@ export function App() {
   // from the Preview pane.
   const [toneOpen, setToneOpen] = useState(false);
   const [filterOpen, setFilterOpen] = useState(false);
-  const [adjustOpen, setAdjustOpen] = useState(false);
-  // The blend-mode list popup inside the adjust popup.
-  const [blendPopupOpen, setBlendPopupOpen] = useState(false);
+  // The blend-mode list popup inside the layer panel,
+  // targeted at one layer row (keim 2026-12-06: the layer
+  // rows carry the blend / alpha / visibility controls; the
+  // separate プロパティ tool is gone).
+  const [blendPopupLayerId, setBlendPopupLayerId] = useState<number | null>(null);
   const [layerOpen, setLayerOpen] = useState(false);
   const [cropOpen, setCropOpen] = useState(false);
   const [downloadOpen, setDownloadOpen] = useState(false);
@@ -3051,7 +3053,7 @@ export function App() {
   // changes. The menu buttons just call selectProcessTool.
   // （漫画 is an unimplemented, always-disabled menu slot and
   // has no tool state or lifecycle.)
-  type ProcessTool = "draw" | "adjust" | "tone" | "filter" | "layer" | "crop" | "download";
+  type ProcessTool = "draw" | "tone" | "filter" | "layer" | "crop" | "download";
 
   function onEnterDrawTool() {
     // The draw tool always starts with the pen (the eraser
@@ -3103,19 +3105,18 @@ export function App() {
   }
 
   // The process pane's floating tool menu is exclusive: zero or
-  // one tool (draw / adjust / tone / filter / layer / crop) is
-  // active at a time. プロパティ (adjust) edits the active
-  // layer (visibility / blend mode / opacity); 色調 is the
-  // suspended tone tool (no menu slot; its sliders live on
-  // as the filter's 色補正 with separate state); フィルタ is
-  // the filter panel （色補正 / 焦点深度 / ブラー /
+  // one tool (draw / tone / filter / layer / crop / download) is
+  // active at a time. (The layer panel's rows edit each
+  // layer's visibility / blend mode / opacity directly; 色調
+  // is the suspended tone tool (no menu slot; its sliders live
+  // on as the filter's 色補正 with separate state); フィルタ
+  // is the filter panel （色補正 / 焦点深度 / ブラー /
   // モザイク). Toggling a tool off falls
   // back to the draw tool — except toggling draw itself off,
   // which leaves nothing selected.
   function selectProcessTool(tool: ProcessTool) {
     const open = {
       draw: drawOpen,
-      adjust: adjustOpen,
       tone: toneOpen,
       filter: filterOpen,
       layer: layerOpen,
@@ -3129,19 +3130,17 @@ export function App() {
         : "draw";
     const current: ProcessTool | null = drawOpen
       ? "draw"
-      : adjustOpen
-        ? "adjust"
-        : toneOpen
-          ? "tone"
-          : filterOpen
-            ? "filter"
-            : layerOpen
-              ? "layer"
-              : cropOpen
-                ? "crop"
-                : downloadOpen
-                  ? "download"
-                  : null;
+      : toneOpen
+        ? "tone"
+        : filterOpen
+          ? "filter"
+          : layerOpen
+            ? "layer"
+            : cropOpen
+              ? "crop"
+              : downloadOpen
+                ? "download"
+                : null;
     if (current !== next) {
       if (current === "crop" && next === "filter" && cropClosedRef.current) {
         // Switching from the crop tool with an active
@@ -3157,14 +3156,13 @@ export function App() {
       onEnterProcessTool(next);
     }
     setDrawOpen(next === "draw");
-    setAdjustOpen(next === "adjust");
     setToneOpen(next === "tone");
     setFilterOpen(next === "filter");
     setLayerOpen(next === "layer");
     setCropOpen(next === "crop");
     setDownloadOpen(next === "download");
     setColorPickerOpen(false);
-    setBlendPopupOpen(false);
+    setBlendPopupLayerId(null);
   }
   const [tone, setTone] = useState({ brightness: 0, saturation: 0, contrast: 0, temperature: 0 });
   const [editError, setEditError] = useState<string | null>(null);
@@ -4825,19 +4823,6 @@ export function App() {
     rebuildDrawComposites();
   }
 
-  // dir +1 moves the layer up (toward the top), -1 down.
-  function moveDrawLayer(id: number, dir: 1 | -1) {
-    const order = drawLayerOrderRef.current;
-    const i = order.indexOf(id);
-    const j = i + dir;
-    if (i < 0 || j < 0 || j >= order.length) return;
-    const tmp = order[i] as number;
-    order[i] = order[j] as number;
-    order[j] = tmp;
-    syncDrawLayerUI();
-    rebuildDrawComposites();
-  }
-
   // Move a layer to an absolute stack position (index into
   // the bottom→top order). The drag-reorder gestures' core.
   function reorderDrawLayerTo(id: number, toIdx: number) {
@@ -4897,8 +4882,12 @@ export function App() {
     id: number,
     surface: "panel" | "rail",
   ) {
-    // Presses on a row's inner buttons keep their own clicks.
-    if (surface === "panel" && (e.target as HTMLElement).closest("button")) return;
+    // Presses on a row's alpha slider keep their own drags;
+    // presses anywhere else on the row (the visibility
+    // buttons included) may arm a reorder drag — a drag
+    // that armed swallows the click that follows it (the
+    // buttons check layerDragSwallowRef themselves).
+    if (surface === "panel" && (e.target as HTMLElement).closest("input")) return;
     const cand = {
       id,
       pointerId: e.pointerId,
@@ -5008,23 +4997,27 @@ export function App() {
     rebuildDrawComposites();
   }
 
-  // The active layer's blend mode / opacity, edited from the
-  // 調整 panel. The record is written directly and the UI mirror
-  // re-renders; the active canvas follows through its style.
-  function setActiveDrawBlend(blend: string) {
-    const data = drawLayerDataRef.current.get(drawActiveLayerRef.current);
+  // A layer's blend mode / opacity, edited from its row in
+  // the layer panel (keim 2026-12-06). The record is written
+  // directly and the UI mirror re-renders; the active canvas
+  // follows through its style, inactive layers through the
+  // composites.
+  function setDrawLayerBlend(id: number, blend: string) {
+    const data = drawLayerDataRef.current.get(id);
     if (!data) return;
     data.blend = blend;
     markProcessModified();
     syncDrawLayerUI();
+    rebuildDrawComposites();
   }
 
-  function setActiveDrawAlpha(alpha: number) {
-    const data = drawLayerDataRef.current.get(drawActiveLayerRef.current);
+  function setDrawLayerAlpha(id: number, alpha: number) {
+    const data = drawLayerDataRef.current.get(id);
     if (!data) return;
     data.alpha = Math.max(0, Math.min(100, Math.round(alpha) || 0));
     markProcessModified();
     syncDrawLayerUI();
+    rebuildDrawComposites();
   }
 
   // Composite every visible drawing layer, bottom to top, onto
@@ -6485,7 +6478,6 @@ export function App() {
   );
   const anyProcessToolOpen = () =>
     drawOpen ||
-    adjustOpen ||
     toneOpen ||
     filterOpen ||
     layerOpen ||
@@ -8421,13 +8413,13 @@ export function App() {
     // visit — nothing else repaints the active layer.
     setTone({ brightness: 0, saturation: 0, contrast: 0, temperature: 0 });
     setToneOpen(false);
-    setAdjustOpen(false);
     setDrawOpen(false);
     setLayerOpen(false);
     setCropOpen(false);
     setDownloadOpen(false);
     setColorPickerOpen(false);
     setDrawTypeOpen(false);
+    setBlendPopupLayerId(null);
     switchDrawTool("pen");
     resetDrawLayer();
     setEditError(null);
@@ -8443,13 +8435,13 @@ export function App() {
     // any generation runs.
     void api.releaseAuxWorker({}).catch(() => {});
     setToneOpen(false);
-    setAdjustOpen(false);
     setDrawOpen(false);
     setLayerOpen(false);
     setCropOpen(false);
     setDownloadOpen(false);
     setColorPickerOpen(false);
     setDrawTypeOpen(false);
+    setBlendPopupLayerId(null);
     closeFilterSession();
     resetDrawLayer();
   }
@@ -13038,7 +13030,7 @@ export function App() {
                     )}
                     {/* Layer thumbnail rail: shown at the
                         area's bottom-right while one of the
-                        draw / adjust / crop / filter tool panels
+                        draw / crop / filter tool panels
                         is open (hidden with no tool open, while
                         the layer panel is open, and while a
                         filter function is selected — the filter
@@ -13059,7 +13051,7 @@ export function App() {
                         a thumbnail activates that layer; the
                         active layer is told apart by its frame
                         thickness alone (3px black vs 1px). */}
-                    {(drawOpen || adjustOpen || cropOpen ||
+                    {(drawOpen || cropOpen ||
                       (filterOpen && !filterFunc)) && (
                     <div
                       role="group"
@@ -13428,116 +13420,6 @@ export function App() {
                     >
                       {editError}
                     </p>
-                  )}
-                  {adjustOpen && blendPopupOpen && (
-                    <div
-                      className="absolute inset-x-0 z-20 border-t border-[var(--border)] bg-[var(--surface)]"
-                      role="group"
-                      aria-label="合成の選択"
-                      style={{ bottom: "7.75rem" }}
-                    >
-                      <div className="grid grid-cols-4">
-                        {DRAW_BLEND_MODES.map((m) => (
-                          <button
-                            key={m.value}
-                            type="button"
-                            aria-label={m.label}
-                            aria-pressed={activeBlend === m.value}
-                            onClick={() => {
-                              setActiveDrawBlend(m.value);
-                              setBlendPopupOpen(false);
-                            }}
-                            className="flex items-center justify-center px-1 py-0 text-xs font-semibold"
-                            style={{
-                              minHeight: "2.5rem",
-                              backgroundColor:
-                                activeBlend === m.value
-                                  ? "var(--surface-alt)"
-                                  : undefined,
-                            }}
-                          >
-                            {m.label}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-                  {adjustOpen && (
-                    <div
-                      className="absolute inset-x-0 z-10 grid border-t border-[var(--border)] bg-[var(--surface)]"
-                      role="group"
-                      aria-label="プロパティパネル"
-                      style={{
-                        bottom: "4.25rem",
-                        gridTemplateColumns: "1fr 1fr 3fr",
-                      }}
-                    >
-                      <button
-                        type="button"
-                        aria-label="レイヤーの可視切替"
-                        aria-pressed={activeVisible}
-                        onClick={() => toggleDrawLayerVisible(activeDrawLayerId)}
-                        className="flex flex-col items-center justify-center gap-0.5 px-1 py-0"
-                        style={{ minHeight: "3.25rem" }}
-                      >
-                        <span className="text-xs font-semibold leading-none">
-                          {activeVisible ? "表示" : "非表示"}
-                        </span>
-                        {activeVisible ? (
-                          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                            <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z" />
-                            <circle cx="12" cy="12" r="3" />
-                          </svg>
-                        ) : (
-                          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                            <path d="M9.88 9.88a3 3 0 1 0 4.24 4.24" />
-                            <path d="M10.73 5.08A10.4 10.4 0 0 1 12 5c6.5 0 10 7 10 7a17.2 17.2 0 0 1-2.16 3.19" />
-                            <path d="M6.61 6.61A13.5 13.5 0 0 0 2 12s3.5 7 10 7a9.7 9.7 0 0 0 5.39-1.61" />
-                            <path d="m2 2 20 20" />
-                          </svg>
-                        )}
-                      </button>
-                      <button
-                        type="button"
-                        aria-label="レイヤーの合成"
-                        aria-expanded={blendPopupOpen}
-                        onClick={() => setBlendPopupOpen((v) => !v)}
-                        className="flex flex-col items-center justify-center gap-0.5 px-1 py-0"
-                        style={{ minHeight: "3.25rem" }}
-                      >
-                        <span className="text-xs font-semibold leading-none">
-                          合成
-                        </span>
-                        {/* Smaller than the other cells (keim
-                            2026-12-03): six-character blend names
-                            (オーバーレイ etc.) wrapped at text-xs
-                            in this narrow column. */}
-                        <span
-                          className="whitespace-nowrap font-semibold leading-tight"
-                          style={{ fontSize: "0.65rem" }}
-                        >
-                          {DRAW_BLEND_MODES.find((m) => m.value === activeBlend)?.label ?? "通常"}
-                        </span>
-                      </button>
-                      <div className="flex flex-col items-center justify-center gap-0.5 px-1" style={{ minHeight: "3.25rem" }}>
-                        <span className="text-xs font-semibold leading-none">
-                          アルファ {activeAlpha}%
-                        </span>
-                        <input
-                          type="range"
-                          min={0}
-                          max={100}
-                          step={1}
-                          aria-label="レイヤーのアルファ"
-                          value={activeAlpha}
-                          onChange={(e) =>
-                            setActiveDrawAlpha(Number(e.target.value))
-                          }
-                          className="w-full"
-                          style={{ height: "1.25rem", minHeight: "1.25rem", padding: 0, margin: 0 }}
-                        />
-                      </div>
-                    </div>
                   )}
                   {filterOpen && filterFunc === "tone" && (
                     <div
@@ -14300,15 +14182,13 @@ export function App() {
                           .reverse()
                           .map(({ layer, orderIdx }) => {
                           const isActive = layer.id === activeDrawLayerId;
-                          const isTop = orderIdx === drawLayers.length - 1;
-                          const isBottom = orderIdx === 0;
-                          const iconBtn =
-                            "flex items-center justify-center rounded-full border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] disabled:opacity-30";
-                          const iconStyle = {
-                            width: "2.25rem",
-                            height: "2.25rem",
-                            minHeight: "2.25rem",
-                          } as const;
+                          const swallowDragClick = () => {
+                            if (layerDragSwallowRef.current) {
+                              layerDragSwallowRef.current = false;
+                              return true;
+                            }
+                            return false;
+                          };
                           return (
                             <div
                               key={layer.id}
@@ -14324,15 +14204,13 @@ export function App() {
                               onPointerUp={onLayerDragPointerEnd}
                               onPointerCancel={onLayerDragPointerEnd}
                               onClick={() => {
-                                if (layerDragSwallowRef.current) {
-                                  layerDragSwallowRef.current = false;
-                                  return;
-                                }
+                                if (swallowDragClick()) return;
                                 selectDrawLayer(layer.id);
                               }}
-                              className="flex w-full cursor-pointer items-center gap-2 px-2 py-1"
+                              className="grid w-full cursor-pointer items-center px-2 py-1"
                               style={{
                                 minHeight: "3.25rem",
+                                gridTemplateColumns: "1fr 3fr 12fr 4fr",
                                 touchAction:
                                   layerDragId === layer.id ? "none" : "pan-y",
                                 opacity: layerDragId === layer.id ? 0.55 : undefined,
@@ -14350,9 +14228,11 @@ export function App() {
                                 data-layer-visible-toggle={layer.id}
                                 onClick={(e) => {
                                   e.stopPropagation();
+                                  if (swallowDragClick()) return;
+                                  selectDrawLayer(layer.id);
                                   toggleDrawLayerVisible(layer.id);
                                 }}
-                                className="flex shrink-0 items-center gap-1"
+                                className="flex items-center justify-center"
                               >
                                 <span
                                   aria-hidden="true"
@@ -14365,6 +14245,20 @@ export function App() {
                                     </svg>
                                   )}
                                 </span>
+                              </button>
+                              <button
+                                type="button"
+                                aria-label="レイヤーの表示切替"
+                                aria-pressed={layer.visible}
+                                data-layer-visible-thumb={layer.id}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  if (swallowDragClick()) return;
+                                  selectDrawLayer(layer.id);
+                                  toggleDrawLayerVisible(layer.id);
+                                }}
+                                className="flex items-center justify-center"
+                              >
                                 <span
                                   aria-hidden="true"
                                   className="flex shrink-0 items-center justify-center overflow-hidden border border-[var(--border)]"
@@ -14395,64 +14289,100 @@ export function App() {
                                   )}
                                 </span>
                               </button>
-                              <span
-                                className="min-w-0 flex-1 text-left text-xs font-semibold"
-                                style={{ opacity: layer.visible ? undefined : 0.4 }}
+                              <div
+                                className="flex min-w-0 flex-col items-center justify-center gap-0.5 px-1"
+                                onClick={(e) => e.stopPropagation()}
                               >
-                                {`レイヤー ${orderIdx + 1}`}
-                                {isActive ? "（編集中）" : ""}
-                              </span>
+                                <span
+                                  className="text-xs font-semibold leading-none"
+                                  style={{ opacity: layer.visible ? undefined : 0.4 }}
+                                >
+                                  アルファ {layer.alpha}%
+                                </span>
+                                <input
+                                  type="range"
+                                  min={0}
+                                  max={100}
+                                  step={1}
+                                  aria-label={`レイヤー ${orderIdx + 1} のアルファ`}
+                                  value={layer.alpha}
+                                  onPointerDown={() => {
+                                    if (!isActive) selectDrawLayer(layer.id);
+                                  }}
+                                  onChange={(e) =>
+                                    setDrawLayerAlpha(layer.id, Number(e.target.value))
+                                  }
+                                  className="w-full"
+                                  style={{ height: "1.25rem", minHeight: "1.25rem", padding: 0, margin: 0 }}
+                                />
+                              </div>
                               <button
                                 type="button"
-                                aria-label="レイヤーを上に移動"
-                                disabled={isTop}
+                                aria-label={`レイヤー ${orderIdx + 1} の合成`}
+                                aria-expanded={blendPopupLayerId === layer.id}
                                 onClick={(e) => {
                                   e.stopPropagation();
-                                  moveDrawLayer(layer.id, 1);
+                                  if (swallowDragClick()) return;
+                                  selectDrawLayer(layer.id);
+                                  setBlendPopupLayerId((cur) =>
+                                    cur === layer.id ? null : layer.id,
+                                  );
                                 }}
-                                className={iconBtn}
-                                style={iconStyle}
+                                className="flex flex-col items-center justify-center gap-0.5 px-1 py-0"
+                                style={{ minHeight: "3.25rem" }}
                               >
-                                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                                  <path d="m6 15 6-6 6 6" />
-                                </svg>
-                              </button>
-                              <button
-                                type="button"
-                                aria-label="レイヤーを下に移動"
-                                disabled={isBottom}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  moveDrawLayer(layer.id, -1);
-                                }}
-                                className={iconBtn}
-                                style={iconStyle}
-                              >
-                                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                                  <path d="m6 9 6 6 6-6" />
-                                </svg>
-                              </button>
-                              <button
-                                type="button"
-                                aria-label="レイヤー削除"
-                                disabled={drawLayers.length <= 1}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  deleteDrawLayer(layer.id);
-                                }}
-                                className={iconBtn}
-                                style={iconStyle}
-                              >
-                                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                                  <path d="M4 7h16" />
-                                  <path d="M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2" />
-                                  <path d="M6 7l1 13a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1l1-13" />
-                                </svg>
+                                <span className="text-xs font-semibold leading-none">
+                                  合成
+                                </span>
+                                <span
+                                  className="whitespace-nowrap font-semibold leading-tight"
+                                  style={{ fontSize: "0.65rem" }}
+                                >
+                                  {DRAW_BLEND_MODES.find((m) => m.value === layer.blend)?.label ?? "通常"}
+                                </span>
                               </button>
                             </div>
                           );
                         })}
                       </div>
+                      {blendPopupLayerId != null &&
+                        drawLayers.some((l) => l.id === blendPopupLayerId) && (
+                          <div
+                            className="border-t border-[var(--border)]"
+                            role="group"
+                            aria-label="合成の選択"
+                          >
+                            <div className="grid grid-cols-4">
+                              {DRAW_BLEND_MODES.map((m) => {
+                                const cur =
+                                  drawLayers.find((l) => l.id === blendPopupLayerId)?.blend ??
+                                  "source-over";
+                                return (
+                                  <button
+                                    key={m.value}
+                                    type="button"
+                                    aria-label={m.label}
+                                    aria-pressed={cur === m.value}
+                                    onClick={() => {
+                                      setDrawLayerBlend(blendPopupLayerId, m.value);
+                                      setBlendPopupLayerId(null);
+                                    }}
+                                    className="flex items-center justify-center px-1 py-0 text-xs font-semibold"
+                                    style={{
+                                      minHeight: "2.5rem",
+                                      backgroundColor:
+                                        cur === m.value
+                                          ? "var(--surface-alt)"
+                                          : undefined,
+                                    }}
+                                  >
+                                    {m.label}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        )}
                       <div
                         className="grid"
                         style={{ gridTemplateColumns: "repeat(4, minmax(0, 1fr))", borderTop: "1px solid var(--border)" }}
@@ -14502,20 +14432,18 @@ export function App() {
                         </button>
                         <button
                           type="button"
-                          aria-label="加工を保存"
-                          disabled={
-                          createEditedJob.isPending || !editorCanSaveEdited
-                        }
-                          onClick={() => saveEditedFromProcessPane()}
+                          aria-label="レイヤーを削除"
+                          disabled={drawLayers.length <= 1}
+                          onClick={() => deleteDrawLayer(activeDrawLayerId)}
                           className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 text-xs font-semibold disabled:opacity-50"
                           style={{ minHeight: "3.25rem" }}
                         >
                           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                            <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2Z" />
-                            <path d="M17 21v-8H7v8" />
-                            <path d="M7 3v5h8" />
+                            <path d="M4 7h16" />
+                            <path d="M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2" />
+                            <path d="M6 7l1 13a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1l1-13" />
                           </svg>
-                          保存
+                          削除
                         </button>
                       </div>
                     </div>
@@ -14585,32 +14513,6 @@ export function App() {
                       <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                         <path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z" />
                         <path d="m15 5 4 4" />
-                      </svg>
-                    </button>
-                    <button
-                      type="button"
-                      aria-label="プロパティ"
-                      aria-pressed={adjustOpen}
-                      onClick={() => selectProcessTool("adjust")}
-                      className="flex items-center justify-center rounded-full disabled:opacity-50"
-                      style={{
-                        width: "3rem",
-                        height: "3rem",
-                        ...(adjustOpen
-                          ? { backgroundColor: "var(--accent)", color: "var(--accent-text)" }
-                          : {}),
-                      }}
-                    >
-                      <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                        <line x1="21" x2="14" y1="4" y2="4" />
-                        <line x1="10" x2="3" y1="4" y2="4" />
-                        <line x1="21" x2="12" y1="12" y2="12" />
-                        <line x1="8" x2="3" y1="12" y2="12" />
-                        <line x1="21" x2="16" y1="20" y2="20" />
-                        <line x1="12" x2="3" y1="20" y2="20" />
-                        <line x1="14" x2="14" y1="2" y2="6" />
-                        <line x1="8" x2="8" y1="10" y2="14" />
-                        <line x1="16" x2="16" y1="18" y2="22" />
                       </svg>
                     </button>
                     <button
