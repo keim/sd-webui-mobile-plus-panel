@@ -3454,8 +3454,8 @@ export function App() {
   // horizontal one (the vertical slider is disabled).
   const [blurLinked, setBlurLinked] = useState(false);
   // Mosaic parameter: the block size, picked from
-  // MOSAIC_BLOCK_LIST by index (default 16px).
-  const [mosaicBlockIdx, setMosaicBlockIdx] = useState(8);
+  // MOSAIC_BLOCK_LIST by index (default 10px, keim 2026-12-06).
+  const [mosaicBlockIdx, setMosaicBlockIdx] = useState(5);
   // Filter-off hold （色補正 / ブラー / モザイク）: while the button
   // is held, the filter preview is hidden and the source
   // layer shows through — the same compare gesture as
@@ -6790,18 +6790,18 @@ export function App() {
     clearCropSelection();
   }
 
-  function doCropPaste() {
+  function doCropPaste(): boolean {
     const clip = drawClipboardRef.current;
-    if (!clip) return;
+    if (!clip) return false;
     const order = drawLayerOrderRef.current;
-    if (order.length >= DRAW_LAYER_MAX) return;
+    if (order.length >= DRAW_LAYER_MAX) return false;
     if (drawDrawingRef.current) cancelDrawStrokeForPinch();
     stashActiveDrawLayer();
     const image = document.createElement("canvas");
     image.width = clip.stored.w;
     image.height = clip.stored.h;
     const ictx = image.getContext("2d");
-    if (!ictx) return;
+    if (!ictx) return false;
     ictx.drawImage(clip.stored.image, 0, 0);
     // Paste creates an ordinary raster layer. It becomes a
     // cutout layer later, when a move-mode drag starts on it.
@@ -6847,6 +6847,7 @@ export function App() {
     setDrawPainted(anyDrawLayerPainted());
     syncDrawLayerUI();
     rebuildDrawComposites();
+    return true;
   }
 
   // --- Auto-select （自動選択， 2026-12-02) ---
@@ -7899,6 +7900,7 @@ export function App() {
     setDrawLayerVisible(sourceId, false);
     markProcessModified();
     closeFilterSession();
+    selectProcessTool("layer");
   }
 
   function startDof() {
@@ -7973,6 +7975,7 @@ export function App() {
     }
     markProcessModified();
     closeFilterSession();
+    selectProcessTool("layer");
   }
 
   // Pointer-up for a pen stroke: the accumulated path is stroked
@@ -13141,6 +13144,7 @@ export function App() {
                                 e.stopPropagation();
                                 onLayerDragPointerEnd(e);
                               }}
+                              onContextMenu={(e) => e.preventDefault()}
                               onClick={() => {
                                 if (layerDragSwallowRef.current) {
                                   layerDragSwallowRef.current = false;
@@ -13155,6 +13159,9 @@ export function App() {
                                 minHeight: "2.25rem",
                                 padding: 0,
                                 touchAction: "none",
+                                userSelect: "none",
+                                WebkitUserSelect: "none",
+                                WebkitTouchCallout: "none",
                                 opacity: layerDragId === layer.id ? 0.55 : undefined,
                                 borderRadius: "0.375rem",
                                 backgroundColor: "#fff",
@@ -14145,7 +14152,9 @@ export function App() {
                           type="button"
                           aria-label="貼り付け"
                           disabled={!hasDrawClipboard || drawLayers.length >= DRAW_LAYER_MAX}
-                          onClick={doCropPaste}
+                          onClick={() => {
+                            if (doCropPaste()) selectProcessTool("layer");
+                          }}
                           className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 text-xs font-semibold disabled:opacity-50"
                           style={{ minHeight: "3.25rem" }}
                         >
