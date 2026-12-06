@@ -805,9 +805,9 @@ const BLUR_PX_LIST: number[] = [
 ];
 // The mosaic filter's block sizes (px at natural size),
 // picked by slider index like the blur lengths (keim
-// 2026-12-06).
+// 2026-12-06; the step list is keim's discrete set).
 const MOSAIC_BLOCK_LIST: number[] = [
-  4, 6, 8, 12, 16, 24, 32, 48, 64, 96,
+  4, 5, 6, 7, 8, 10, 12, 14, 16, 20, 30, 40, 60,
 ];
 // Draw tool types. Each mode has its own list, and the
 // selected type is remembered per mode. Every pen is a stamp
@@ -1340,6 +1340,10 @@ function useImageZoom(
     handlers,
     scale: view.scale,
     transform: `translate(${view.tx}px, ${view.ty}px) scale(${view.scale})`,
+    // Back to the identity view: the content fitted and
+    // centered inside the CURRENT area (which is how the
+    // double-tap reset behaves too).
+    resetView: () => setView({ scale: 1, tx: 0, ty: 0 }),
   };
 }
 
@@ -3357,6 +3361,11 @@ export function App() {
   // its own session state above.
   type FilterFunc = "tone" | "dof" | "blur" | "mosaic";
   const [filterFunc, setFilterFunc] = useState<FilterFunc | null>(null);
+  // While a filter function is selected, the process area's
+  // bottom inset grows so the area ends at the slider popup's
+  // top edge (the "display area", keim 2026-12-06); null
+  // keeps the default menu-only inset.
+  const [filterAreaInsetPx, setFilterAreaInsetPx] = useState<number | null>(null);
   const filterSourceRef = useRef<HTMLCanvasElement | null>(null);
   const [filterPreviewDims, setFilterPreviewDims] = useState<{ w: number; h: number } | null>(null);
   const [filterPreviewVersion, setFilterPreviewVersion] = useState(0);
@@ -3374,7 +3383,7 @@ export function App() {
   const [blurLinked, setBlurLinked] = useState(false);
   // Mosaic parameter: the block size, picked from
   // MOSAIC_BLOCK_LIST by index (default 16px).
-  const [mosaicBlockIdx, setMosaicBlockIdx] = useState(4);
+  const [mosaicBlockIdx, setMosaicBlockIdx] = useState(8);
   // Filter-off hold （色補正 / ブラー / モザイク）: while the button
   // is held, the filter preview is hidden and the source
   // layer shows through — the same compare gesture as
@@ -3439,6 +3448,47 @@ export function App() {
     ctx.clearRect(0, 0, c.width, c.height);
     ctx.drawImage(r, 0, 0, c.width, c.height);
   }, [filterPreviewVersion, filterPreviewDims, filterFunc]);
+  // Filter display area (keim 2026-12-06): while a filter
+  // function is selected, the region up to the slider popup's
+  // top edge is the display area. The process area's bottom
+  // inset grows to the popup's top edge and the view refits
+  // (the identity view is exactly "fitted and centered in the
+  // area", so the existing ResizeObserver -> drawRect chain
+  // does the fitting; double-tap centering follows the same
+  // area). Deselecting (including confirm / tool switch)
+  // restores the full area and refits again.
+  const filterFitPrevKeyRef = useRef("");
+  useEffect(() => {
+    if (tab !== "process") return;
+    const key = filterFunc ?? "";
+    const changed = filterFitPrevKeyRef.current !== key;
+    filterFitPrevKeyRef.current = key;
+    if (!key) {
+      setFilterAreaInsetPx(null);
+      if (changed) processZoom.resetView();
+      return;
+    }
+    const area = processBoxRef.current;
+    const popup = document.querySelector<HTMLElement>("[data-filter-popup]");
+    if (!area || !popup || !area.offsetParent) return;
+    const parent = area.offsetParent as HTMLElement;
+    const update = () => {
+      const px = Math.max(
+        0,
+        Math.round(
+          parent.getBoundingClientRect().bottom -
+            popup.getBoundingClientRect().top,
+        ),
+      );
+      setFilterAreaInsetPx(px);
+    };
+    update();
+    if (changed) processZoom.resetView();
+    const observer = new ResizeObserver(update);
+    observer.observe(popup);
+    return () => observer.disconnect();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab, filterFunc]);
   // The active layer's bbox overlay is screen-sized like the
   // crop overlay: redraw on view changes and on the layer UI
   // syncs that follow every bbox recalculation (stroke
@@ -12627,7 +12677,10 @@ export function App() {
                       // Center the view in the area the floating
                       // capsule menu does not cover (menu height
                       // 3.375rem + its 0.5rem bottom offset).
-                      bottom: "calc(3.875rem + env(safe-area-inset-bottom))",
+                      bottom:
+                        filterAreaInsetPx != null
+                          ? `${filterAreaInsetPx}px`
+                          : "calc(3.875rem + env(safe-area-inset-bottom))",
                     }}
                   >
                     {drawRect && (
@@ -13358,6 +13411,7 @@ export function App() {
                     <div
                       className="absolute inset-x-0 z-20 border-t border-[var(--border)] bg-[var(--surface)]"
                       role="group"
+                      data-filter-popup="true"
                       aria-label="色補正の調整"
                       style={{ bottom: "7.75rem" }}
                     >
@@ -13465,6 +13519,7 @@ export function App() {
                     <div
                       className="absolute inset-x-0 z-20 border-t border-[var(--border)] bg-[var(--surface)]"
                       role="group"
+                      data-filter-popup="true"
                       aria-label="ブラーの調整"
                       style={{ bottom: "7.75rem" }}
                     >
@@ -13613,6 +13668,7 @@ export function App() {
                     <div
                       className="absolute inset-x-0 z-20 grid border-t border-[var(--border)] bg-[var(--surface)]"
                       role="group"
+                      data-filter-popup="true"
                       aria-label="モザイクの調整"
                       style={{ bottom: "7.75rem" }}
                     >
@@ -13627,7 +13683,7 @@ export function App() {
                           style={{ gridTemplateColumns: "1fr 3fr 1fr", minHeight: "2.25rem" }}
                         >
                           <span className="self-center whitespace-nowrap px-2 font-semibold" style={{ fontSize: "0.7rem" }}>
-                            ブロック {MOSAIC_BLOCK_LIST[mosaicBlockIdx]}px
+                            サイズ {MOSAIC_BLOCK_LIST[mosaicBlockIdx]}px
                           </span>
                           <input
                             type="range"
@@ -13635,7 +13691,7 @@ export function App() {
                             max={MOSAIC_BLOCK_LIST.length - 1}
                             step={1}
                             value={mosaicBlockIdx}
-                            aria-label="モザイクのブロックサイズ"
+                            aria-label="モザイクのサイズ"
                             onChange={(e) => setMosaicBlockIdx(Number(e.target.value))}
                             onPointerUp={() => updateFilterPreview("mosaic")}
                             className="min-w-0 w-full self-center"
@@ -13694,6 +13750,7 @@ export function App() {
                     <div
                       className="absolute inset-x-0 z-20 border-t border-[var(--border)] bg-[var(--surface)]"
                       role="group"
+                      data-filter-popup="true"
                       aria-label="焦点深度の調整"
                       style={{ bottom: "7.75rem" }}
                     >
