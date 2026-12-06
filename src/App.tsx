@@ -3031,19 +3031,12 @@ export function App() {
   // (points may sit outside it; the effective selection is
   // the intersection). Cut / copy disable without it.
   const [cropUsable, setCropUsable] = useState(false);
-  // The crop tool's two modes: "select" places / edits the
-  // selection polygon (points, point drags, rectangle drags);
-  // "move" drags the active layer's bbox (and picks the
-  // topmost layer at the pressed pixel). The popup's モード
-  // button toggles them; entering the crop tool starts in
-  // "select". The ref mirrors the state for the imperative
-  // pointer handlers and overlay renderers.
-  const [cropMode, setCropMode] = useState<"select" | "move">("select");
-  const cropModeRef = useRef<"select" | "move">("select");
-  function setCropModeBoth(mode: "select" | "move") {
-    cropModeRef.current = mode;
-    setCropMode(mode);
-  }
+  // The crop tool is selection-only (keim 2026-12-06): the
+  // former "move" mode — dragging the active layer's bbox,
+  // picking the topmost layer at the pressed pixel — moved
+  // to the layer tool. The pointer handlers below serve both
+  // tools: cropOpen runs the selection branches, layerOpen
+  // runs the bbox-drag branch.
 
   // --- Process tool lifecycle ----------------------------------
   // Same convention as the panes: a tool's entry / exit
@@ -3071,25 +3064,24 @@ export function App() {
     setDownloadName(base ? `s-${base}` : "s-image");
   }
 
-  function onEnterCropTool() {
-    // The crop tool always starts in selection mode.
-    setCropModeBoth("select");
-  }
-
   function onExitCropTool() {
     // Leaving the crop tool discards the in-progress selection
-    // and any drag in flight, and resets the mode so the next
-    // entry starts in selection mode again.
+    // and any drag in flight.
     cancelCropDrag();
     cropPointDragRef.current = null;
     cropRectDragRef.current = null;
     clearCropSelection();
     setAutoSelectOpen(false);
-    setCropModeBoth("select");
   }
 
   function onExitProcessTool(tool: ProcessTool | null) {
     if (tool === "crop") onExitCropTool();
+    if (tool === "layer") {
+      // Leaving the layer tool drops a bbox drag in flight
+      // (an armed one rolls back to its snapshot).
+      if (cropDragRef.current?.active) cancelCropDrag();
+      cropDragRef.current = null;
+    }
     if (tool === "filter") {
       // Leaving the filter tool discards any in-progress
       // filter session (focus depth's depth map / source /
@@ -3099,8 +3091,7 @@ export function App() {
   }
 
   function onEnterProcessTool(tool: ProcessTool | null) {
-    if (tool === "crop") onEnterCropTool();
-    else if (tool === "draw") onEnterDrawTool();
+    if (tool === "draw") onEnterDrawTool();
     else if (tool === "download") onEnterDownloadTool();
   }
 
@@ -3573,7 +3564,7 @@ export function App() {
   useEffect(() => {
     if (tab === "process") renderDrawBBoxOverlay();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [processZoom.transform, processBox, drawLayers, activeDrawLayerId, tab, cropOpen, cropMode]);
+  }, [processZoom.transform, processBox, drawLayers, activeDrawLayerId, tab, cropOpen, layerOpen]);
   const inpaintZoom = useImageZoom(
     tab === "inpaint" ? (sourceImage.displayUrl ?? "none") : null,
     { onPinchStart: cancelMaskStrokeForPinch },
@@ -5538,7 +5529,7 @@ export function App() {
     drawHandle(x1, y0);
     drawHandle(x0, y1);
     drawHandle(x1, y1);
-    if (cropOpen && cropModeRef.current === "move") {
+    if (layerOpen) {
       const midX = (x0 + x1) / 2;
       const midY = (y0 + y1) / 2;
       drawHandle(midX, y0);
@@ -6028,7 +6019,7 @@ export function App() {
   }
 
   function onCropPointerDown(e: ReactPointerEvent<HTMLElement>) {
-    if (!cropOpen) return;
+    if (!cropOpen && !layerOpen) return;
     cropPointersRef.current.add(e.pointerId);
     // A second finger is a pinch, never a tap — and it
     // cancels any drag in progress (restoring what it held).
@@ -6051,8 +6042,8 @@ export function App() {
     } catch {
       // Synthetic or already-released pointer: taps still work.
     }
-    if (cropModeRef.current === "move") {
-      // Move mode. A grab on the ACTIVE layer's bbox handle
+    if (layerOpen) {
+      // Layer tool: move / transform. A grab on the ACTIVE layer's bbox handle
       // comes first: handles sit on the bbox outline, where
       // the layer's own pixels are often transparent, and the
       // pixel pick below must not steal a handle drag.
@@ -6544,7 +6535,7 @@ export function App() {
       onDofPointerDown(e);
       return;
     }
-    if (cropOpen) onCropPointerDown(e);
+    if (cropOpen || layerOpen) onCropPointerDown(e);
     else onDrawPointerDown(e);
   }
 
@@ -6563,7 +6554,7 @@ export function App() {
       onDofPointerMove(e);
       return;
     }
-    if (cropOpen) onCropPointerMove(e);
+    if (cropOpen || layerOpen) onCropPointerMove(e);
     else onDrawPointerMove(e);
   }
 
@@ -6594,7 +6585,7 @@ export function App() {
       onDofPointerUp(e);
       return;
     }
-    if (cropOpen) onCropPointerUp(e);
+    if (cropOpen || layerOpen) onCropPointerUp(e);
     else onDrawPointerUp(e);
   }
 
@@ -6608,7 +6599,7 @@ export function App() {
       onDofPointerCancel();
       return;
     }
-    if (cropOpen) onCropPointerCancel(e);
+    if (cropOpen || layerOpen) onCropPointerCancel(e);
     else onDrawPointerCancel(e);
   }
 
@@ -6935,13 +6926,12 @@ export function App() {
           return;
         }
         // The mask becomes the selection: the polygon is
-        // cleared and the crop tool is in selection mode.
+        // cleared.
         cropPointsRef.current = [];
         cropMaskRef.current = stored;
         cropClosedRef.current = true;
         setCropClosed(true);
         setCropUsable(true);
-        setCropModeBoth("select");
         renderCropOverlay();
       };
       img.onerror = () => showCropNotice("自動選択に失敗しました");
@@ -7037,13 +7027,12 @@ export function App() {
         return;
       }
       // The face boxes become the selection: the polygon is
-      // cleared and the crop tool is in selection mode.
+      // cleared.
       cropPointsRef.current = [];
       cropMaskRef.current = stored;
       cropClosedRef.current = true;
       setCropClosed(true);
       setCropUsable(true);
-      setCropModeBoth("select");
       renderCropOverlay();
     },
     onError: (e) =>
@@ -7951,28 +7940,6 @@ export function App() {
     }
     markProcessModified();
     closeFilterSession();
-  }
-
-  // The popup's モード button: toggle the crop tool between
-  // its selection and move modes. Switching to move mode
-  // CLEARS the current selection (keim spec change
-  // 2026-11-30); switching back to selection mode starts
-  // empty. Any drag in flight is dropped.
-  function toggleCropMode() {
-    if (cropDragRef.current?.active) cancelCropDrag();
-    cropDragRef.current = null;
-    cropPointDragRef.current = null;
-    if (cropMoveDragRef.current?.active) cancelCropMoveDrag();
-    cropMoveDragRef.current = null;
-    if (cropRectDragRef.current?.active) cancelCropRectDrag();
-    cropRectDragRef.current = null;
-    cropTapRef.current = null;
-    const next = cropModeRef.current === "select" ? "move" : "select";
-    setCropModeBoth(next);
-    setAutoSelectOpen(false);
-    if (next === "move") clearCropSelection();
-    renderCropOverlay();
-    renderDrawBBoxOverlay();
   }
 
   // Pointer-up for a pen stroke: the accumulated path is stroked
@@ -12913,10 +12880,10 @@ export function App() {
                         aria-label="描画エリア"
                         width={drawNatural.w}
                         height={drawNatural.h}
-                        onPointerDown={dofOpen ? onDofPointerDown : cropOpen ? onCropPointerDown : onDrawPointerDown}
-                        onPointerMove={dofOpen ? onDofPointerMove : cropOpen ? onCropPointerMove : onDrawPointerMove}
-                        onPointerUp={dofOpen ? onDofPointerUp : cropOpen ? onCropPointerUp : onDrawPointerUp}
-                        onPointerCancel={dofOpen ? onDofPointerCancel : cropOpen ? onCropPointerCancel : onDrawPointerCancel}
+                        onPointerDown={dofOpen ? onDofPointerDown : cropOpen || layerOpen ? onCropPointerDown : onDrawPointerDown}
+                        onPointerMove={dofOpen ? onDofPointerMove : cropOpen || layerOpen ? onCropPointerMove : onDrawPointerMove}
+                        onPointerUp={dofOpen ? onDofPointerUp : cropOpen || layerOpen ? onCropPointerUp : onDrawPointerUp}
+                        onPointerCancel={dofOpen ? onDofPointerCancel : cropOpen || layerOpen ? onCropPointerCancel : onDrawPointerCancel}
                         className="absolute"
                         style={{
                           left: drawRect.left,
@@ -14041,7 +14008,7 @@ export function App() {
                       aria-label="切り抜きパネル"
                       style={{ bottom: "4.25rem" }}
                     >
-                      <div className="grid grid-cols-6">
+                      <div className="grid grid-cols-5">
                         <button
                           type="button"
                           aria-label="自動選択"
@@ -14129,31 +14096,6 @@ export function App() {
                           </svg>
                           貼り付け
                         </button>
-                        <button
-                          type="button"
-                          aria-label="切り抜きモード切替"
-                          aria-pressed={cropMode === "move"}
-                          onClick={toggleCropMode}
-                          className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 text-xs font-semibold disabled:opacity-50"
-                          style={{ minHeight: "3.25rem" }}
-                        >
-                          {cropMode === "select" ? (
-                            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                              <path d="M4 4l7.5 16 2-7 7-2z" />
-                              <path d="M13.5 12.5 20 6" />
-                            </svg>
-                          ) : (
-                            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                              <path d="M5 9l-3 3 3 3" />
-                              <path d="M9 5l3-3 3 3" />
-                              <path d="M15 19l-3 3-3-3" />
-                              <path d="M19 9l3 3-3 3" />
-                              <path d="M2 12h20" />
-                              <path d="M12 2v20" />
-                            </svg>
-                          )}
-                          {cropMode === "select" ? "範囲選択" : "移動/変形"}
-                        </button>
                       </div>
                     </div>
                   )}
@@ -14166,7 +14108,7 @@ export function App() {
                         property panel as a popup above the action
                         row, and the 4-button action row in the
                         usual panel slot. The property popup is
-                        90% wide and left-aligned so the rail
+                        80% wide and left-aligned so the rail
                         thumbnails stay visible beside it; its
                         blend popup stacks above it at the same
                         width. Both act on the active layer,
@@ -14176,7 +14118,7 @@ export function App() {
                         className="absolute z-30 border border-[var(--border)] bg-[var(--surface)]"
                         role="group"
                         aria-label="合成の選択"
-                        style={{ bottom: "11.25rem", left: 0, width: "90%" }}
+                        style={{ bottom: "11.25rem", left: 0, width: "80%" }}
                       >
                         <div className="grid grid-cols-4">
                           {DRAW_BLEND_MODES.map((m) => (
@@ -14211,7 +14153,7 @@ export function App() {
                       style={{
                         bottom: "7.75rem",
                         left: 0,
-                        width: "90%",
+                        width: "80%",
                         gridTemplateColumns: "1fr 1fr 3fr",
                       }}
                     >
