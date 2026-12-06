@@ -3231,7 +3231,12 @@ export function App() {
   // rollback keeps its own offscreen snapshot canvas.
   const drawLowerRef = useRef<HTMLCanvasElement | null>(null);
   const drawCurrentRef = useRef<HTMLCanvasElement | null>(null);
-  const drawUpperRef = useRef<HTMLCanvasElement | null>(null);
+  // One canvas per layer ABOVE the active one (see the stack
+  // comment at the canvas JSX): each carries its layer's
+  // blend / alpha as CSS, like the current layer's canvas.
+  const drawUpperRefs = useRef(
+    new Map<number, HTMLCanvasElement>(),
+  );
   const drawSnapshotRef = useRef<HTMLCanvasElement | null>(null);
   // How many of the in-progress eraser stroke's dabs have
   // already been applied to the layer (dabs are applied
@@ -3565,6 +3570,10 @@ export function App() {
     if (tab === "process") renderDrawBBoxOverlay();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [processZoom.transform, processBox, drawLayers, activeDrawLayerId, tab, cropOpen, layerOpen]);
+  useEffect(() => {
+    if (tab === "process") paintUpperDrawLayers();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [drawLayers, activeDrawLayerId, tab]);
   const inpaintZoom = useImageZoom(
     tab === "inpaint" ? (sourceImage.displayUrl ?? "none") : null,
     { onPinchStart: cancelMaskStrokeForPinch },
@@ -4769,10 +4778,34 @@ export function App() {
       }
     };
     paint(drawLowerRef.current, ai > 0 ? order.slice(0, ai) : []);
-    paint(
-      drawUpperRef.current,
-      ai >= 0 ? order.slice(ai + 1) : [],
-    );
+    paintUpperDrawLayers();
+  }
+
+  // Paint each upper layer's raw bitmap into its own canvas.
+  // The canvas element's style carries the layer's blend mode
+  // and alpha (CSS mix-blend-mode / opacity), exactly like the
+  // current layer's canvas — so an upper layer blends against
+  // the whole stack below it, matching the save-time flatten
+  // (compositeDrawLayers). (The former single upper composite
+  // baked the upper layers together first, so the group's
+  // bottom layer never blended against the current layer and
+  // upper layers displayed as normal blends — bug reported by
+  // keim on 2026-12-06.) Idempotent: also run from an effect
+  // after renders that change the layer UI state, because a
+  // freshly mounted upper canvas is not in the ref map yet
+  // when a layer operation calls rebuildDrawComposites.
+  function paintUpperDrawLayers() {
+    for (const [id, canvas] of drawUpperRefs.current) {
+      const ctx = canvas.getContext("2d");
+      if (!ctx) continue;
+      ctx.globalCompositeOperation = "source-over";
+      ctx.globalAlpha = 1;
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      const d = drawLayerDataRef.current.get(id);
+      if (d && (d.stored || d.cutout) && d.visible) {
+        drawInactiveLayerData(ctx, d);
+      }
+    }
   }
 
   function selectDrawLayer(id: number) {
@@ -8266,7 +8299,7 @@ export function App() {
     };
     clear(drawCurrentRef.current);
     clear(drawLowerRef.current);
-    clear(drawUpperRef.current);
+    for (const c of drawUpperRefs.current.values()) clear(c);
     drawDrawingRef.current = false;
     drawLastPointRef.current = null;
     drawBBoxRef.current = null;
@@ -12810,15 +12843,19 @@ export function App() {
                         in the canvas stack. */}
                     {/* Canvas stack (bottom to top): lower
                         composite / current layer / input surface /
-                        upper composite. The lower and upper
-                        composites are installed only — with a
-                        single layer nothing is composited into
-                        them yet. The upper composite sits above
-                        the input surface (so a future in-progress
-                        stroke is correctly occluded by upper
-                        layers) but has pointerEvents: none, so
-                        pointer input still reaches the input
-                        surface below it. */}
+                        one canvas per upper layer. The upper
+                        canvases sit above the input surface (so
+                        an in-progress stroke is correctly occluded
+                        by upper layers) but have pointerEvents:
+                        none, so pointer input still reaches the
+                        input surface below them. Each upper canvas
+                        carries its layer's blend / alpha as CSS
+                        (like the current layer's canvas), so upper
+                        layers blend against the whole stack below
+                        them — a single shared upper composite
+                        could not do that (its bottom layer baked
+                        against transparency and displayed as a
+                        normal blend). */}
                     {drawRect && drawNatural && (
                       <canvas
                         ref={drawLowerRef}
@@ -12900,24 +12937,46 @@ export function App() {
                         }}
                       />
                     )}
-                    {drawRect && drawNatural && (
-                      <canvas
-                        ref={drawUpperRef}
-                        data-draw-upper-canvas="true"
-                        aria-hidden="true"
-                        width={drawNatural.w}
-                        height={drawNatural.h}
-                        className="absolute"
-                        style={{
-                          left: drawRect.left,
-                          top: drawRect.top,
-                          width: drawRect.w,
-                          height: drawRect.h,
-                          pointerEvents: "none",
-                          transform: processZoom.transform,
-                        }}
-                      />
-                    )}
+                    {drawRect &&
+                      drawNatural &&
+                      drawLayers
+                        .slice(
+                          drawLayers.findIndex(
+                            (l) => l.id === activeDrawLayerId,
+                          ) + 1,
+                        )
+                        .map((l) => (
+                          <canvas
+                            key={l.id}
+                            ref={(el) => {
+                              if (el) {
+                                drawUpperRefs.current.set(l.id, el);
+                              } else {
+                                drawUpperRefs.current.delete(l.id);
+                              }
+                            }}
+                            data-draw-upper-canvas={l.id}
+                            aria-hidden="true"
+                            width={drawNatural.w}
+                            height={drawNatural.h}
+                            className="absolute"
+                            style={{
+                              left: drawRect.left,
+                              top: drawRect.top,
+                              width: drawRect.w,
+                              height: drawRect.h,
+                              pointerEvents: "none",
+                              transform: processZoom.transform,
+                              opacity: l.alpha / 100,
+                              mixBlendMode: (l.blend === "source-over"
+                                ? "normal"
+                                : l.blend) as React.CSSProperties["mixBlendMode"],
+                              visibility: l.visible
+                                ? undefined
+                                : "hidden",
+                            }}
+                          />
+                        ))}
                     {dofOpen && dofPreviewDims && drawRect && drawNatural && (
                       <canvas
                         ref={dofPreviewCanvasRef}
