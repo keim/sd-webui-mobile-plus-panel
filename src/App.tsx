@@ -2501,7 +2501,12 @@ export function App() {
   // is resolved from imageInfo, the client's map over the full
   // jobs / uploads lists.
   type ImageRef = { kind: "job" | "upload"; id: number };
-  const [editorSel, setEditorSel] = useState<ImageRef | null>(null);
+  // The Editor's selection additionally accepts a saved image
+  // (keim 2026-12-06, plan A): a saved image can be displayed
+  // and processed, but it can never become the img2img source
+  // (the source selection stays job / upload only).
+  type EditorImageRef = ImageRef | { kind: "saved"; id: number };
+  const [editorSel, setEditorSel] = useState<EditorImageRef | null>(null);
   const [sourceSel, setSourceSel] = useState<ImageRef | null>(null);
   // The display JPEG behind the editor's main image: switching
   // the selection swaps the URL, and an uncached file can take
@@ -2513,6 +2518,7 @@ export function App() {
     kind: "none",
     jobId: null,
     uploadId: null,
+    savedId: null,
     resultSeed: null,
     displayUrl: null,
     imageUrl: null,
@@ -2521,7 +2527,7 @@ export function App() {
     fileName: null,
     prompt: null,
   };
-  const resolveImageRef = (ref: ImageRef | null): EditorSource => {
+  const resolveImageRef = (ref: EditorImageRef | null): EditorSource => {
     if (!ref) return NONE_SOURCE;
     if (ref.kind === "job") {
       const j = jobs.find((x) => x.id === ref.id);
@@ -2532,6 +2538,7 @@ export function App() {
         kind: "job",
         jobId: j.id,
         uploadId: null,
+        savedId: null,
         resultSeed: j.resultSeed,
         displayUrl: j.displayUrl ?? j.imageUrl,
         imageUrl: j.imageUrl,
@@ -2541,12 +2548,41 @@ export function App() {
         prompt: j.prompt,
       };
     }
+    if (ref.kind === "saved") {
+      const sv = savedImages.find((x) => x.id === ref.id);
+      if (!sv || !(sv.displayUrl ?? sv.imageUrl)) return NONE_SOURCE;
+      // The prompt is inherited from the record the saved copy
+      // came from, when that record still exists (the copy
+      // itself carries no prompt).
+      const originJob =
+        sv.sourceKind === "job" && sv.sourceJobId != null
+          ? jobs.find((x) => x.id === sv.sourceJobId)
+          : undefined;
+      const originUpload =
+        sv.sourceKind === "upload" && sv.sourceUploadId != null
+          ? uploadImages.find((x) => x.id === sv.sourceUploadId)
+          : undefined;
+      return {
+        kind: "saved",
+        jobId: null,
+        uploadId: null,
+        savedId: sv.id,
+        resultSeed: sv.seed,
+        displayUrl: sv.displayUrl ?? sv.imageUrl,
+        imageUrl: sv.imageUrl,
+        mimeType: sv.fileExt === "jpg" ? "image/jpeg" : "image/png",
+        byteSize: null,
+        fileName: sv.name,
+        prompt: originJob?.prompt ?? originUpload?.prompt ?? null,
+      };
+    }
     const u = uploadImages.find((x) => x.id === ref.id);
     if (!u || !(u.displayUrl ?? u.imageUrl)) return NONE_SOURCE;
     return {
       kind: "upload",
       jobId: null,
       uploadId: u.id,
+      savedId: null,
       resultSeed: null,
       displayUrl: u.displayUrl ?? u.imageUrl,
       imageUrl: u.imageUrl,
@@ -2577,7 +2613,7 @@ export function App() {
   const editorSource: EditorSource = useMemo(
     () => resolveImageRef(editorSel),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [editorSel, jobs, uploadImages],
+    [editorSel, jobs, uploadImages, savedImages],
   );
   const [editorDenoise, setEditorDenoise] = useState("0.5");
   // Mode toggle state (the operation panel's mode cell): true =
@@ -2677,6 +2713,9 @@ export function App() {
   function setEditorFromUploadId(uploadId: number) {
     setEditorSel({ kind: "upload", id: uploadId });
   }
+  function setEditorFromSavedId(savedId: number) {
+    setEditorSel({ kind: "saved", id: savedId });
+  }
 
   // THE img2img → txt2img transition — the single place
   // every switch to the txt2img side goes through: the
@@ -2701,7 +2740,7 @@ export function App() {
   // switch in the app, because it is the button's own action.
   // A local copy now (both selections are client state).
   function adoptSource() {
-    if (!editorSel) {
+    if (!editorSel || editorSel.kind === "saved") {
       setUploadError("元画像に採用できませんでした。");
       return;
     }
@@ -2714,7 +2753,7 @@ export function App() {
   // Inpaint pane — the pane works on the source selection, so
   // the image must land there first.
   function adoptForInpaint() {
-    if (!editorSel) {
+    if (!editorSel || editorSel.kind === "saved") {
       setUploadError("元画像に採用できませんでした。");
       return;
     }
@@ -2777,8 +2816,26 @@ export function App() {
         drawing,
         drawingFull: true,
       });
+    } else if (editorSource.kind === "saved" && editorSource.savedId != null) {
+      createEditedJob.mutate({
+        sourceKind: "saved",
+        savedId: editorSource.savedId,
+        brightness: tone.brightness,
+        saturation: tone.saturation,
+        contrast: tone.contrast,
+        temperature: tone.temperature,
+        drawing,
+        drawingFull: true,
+      });
     }
   }
+  // Whether the Editor's current image can be the source of a
+  // process-pane save (job / upload / saved — every kind the
+  // Editor can hold).
+  const editorCanSaveEdited =
+    (editorSource.kind === "job" && editorSource.jobId != null) ||
+    (editorSource.kind === "upload" && editorSource.uploadId != null) ||
+    (editorSource.kind === "saved" && editorSource.savedId != null);
 
   // The process pane's top-right back button: with a
   // modifying operation on record it asks whether to save
@@ -2959,6 +3016,12 @@ export function App() {
   const [blendPopupOpen, setBlendPopupOpen] = useState(false);
   const [layerOpen, setLayerOpen] = useState(false);
   const [cropOpen, setCropOpen] = useState(false);
+  const [downloadOpen, setDownloadOpen] = useState(false);
+  // The process pane's download file name (extension-less;
+  // the PNG / JPG buttons append it). Set to the default
+  // ("s-" + the source image's name) every time the download
+  // tool opens.
+  const [downloadName, setDownloadName] = useState("");
   // Free-range selection （切り取り）: whether the polygon has
   // been closed (the cut / copy / delete buttons enable on it).
   const [cropClosed, setCropClosed] = useState(false);
@@ -2988,12 +3051,22 @@ export function App() {
   // changes. The menu buttons just call selectProcessTool.
   // （漫画 is an unimplemented, always-disabled menu slot and
   // has no tool state or lifecycle.)
-  type ProcessTool = "draw" | "adjust" | "tone" | "filter" | "layer" | "crop";
+  type ProcessTool = "draw" | "adjust" | "tone" | "filter" | "layer" | "crop" | "download";
 
   function onEnterDrawTool() {
     // The draw tool always starts with the pen (the eraser
     // never carries over into a fresh activation).
     switchDrawTool("pen");
+  }
+
+  function onEnterDownloadTool() {
+    // Default download name: "s-" + the source image's name
+    // (a job image's name is "{jobId}-{resultSeed}", a saved
+    // image's is its "{counter}-{seed}", an upload's is its
+    // file name — the extension is dropped here and re-added
+    // by the format buttons).
+    const base = editorImageName.replace(/\.[^.]+$/, "");
+    setDownloadName(base ? `s-${base}` : "s-image");
   }
 
   function onEnterCropTool() {
@@ -3026,6 +3099,7 @@ export function App() {
   function onEnterProcessTool(tool: ProcessTool | null) {
     if (tool === "crop") onEnterCropTool();
     else if (tool === "draw") onEnterDrawTool();
+    else if (tool === "download") onEnterDownloadTool();
   }
 
   // The process pane's floating tool menu is exclusive: zero or
@@ -3046,6 +3120,7 @@ export function App() {
       filter: filterOpen,
       layer: layerOpen,
       crop: cropOpen,
+      download: downloadOpen,
     }[tool];
     const next: ProcessTool | null = !open
       ? tool
@@ -3064,7 +3139,9 @@ export function App() {
               ? "layer"
               : cropOpen
                 ? "crop"
-                : null;
+                : downloadOpen
+                  ? "download"
+                  : null;
     if (current !== next) {
       if (current === "crop" && next === "filter" && cropClosedRef.current) {
         // Switching from the crop tool with an active
@@ -3085,6 +3162,7 @@ export function App() {
     setFilterOpen(next === "filter");
     setLayerOpen(next === "layer");
     setCropOpen(next === "crop");
+    setDownloadOpen(next === "download");
     setColorPickerOpen(false);
     setBlendPopupOpen(false);
   }
@@ -4044,7 +4122,9 @@ export function App() {
       ? `job:${editorSource.jobId}`
       : editorSource.kind === "upload"
         ? `upload:${editorSource.uploadId ?? editorSource.fileName ?? ""}:${editorSource.byteSize ?? ""}`
-        : "none";
+        : editorSource.kind === "saved"
+          ? `saved:${editorSource.savedId}`
+          : "none";
   // The EDITOR image's own natural size, measured from its
   // original file (displayUrl can be the resized display JPEG).
   // The name plate describes the DISPLAYED image, so it uses
@@ -6404,7 +6484,13 @@ export function App() {
     null,
   );
   const anyProcessToolOpen = () =>
-    drawOpen || adjustOpen || toneOpen || filterOpen || layerOpen || cropOpen;
+    drawOpen ||
+    adjustOpen ||
+    toneOpen ||
+    filterOpen ||
+    layerOpen ||
+    cropOpen ||
+    downloadOpen;
 
   const clearProcessTapWait = () => {
     if (processTapTimerRef.current != null) {
@@ -8263,6 +8349,50 @@ export function App() {
     return url.split(",")[1] ?? null;
   }
 
+  // Download the flattened layer stack straight from the
+  // process pane (keim 2026-12-06): PNG keeps the alpha;
+  // JPG is encoded at quality 0.95 over a white background
+  // (JPEG has no alpha — the same convention as the app's
+  // other JPEG conversions). The file name comes from the
+  // download panel's name input; the format buttons append
+  // the extension. The temporary-anchor pattern mirrors
+  // fetchBlobDownload (the page itself never navigates).
+  function downloadProcessImage(format: "png" | "jpg") {
+    const canvas = drawCurrentRef.current;
+    if (!canvas) return;
+    const out = document.createElement("canvas");
+    out.width = canvas.width;
+    out.height = canvas.height;
+    const ctx = out.getContext("2d");
+    if (!ctx) return;
+    if (format === "jpg") {
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(0, 0, out.width, out.height);
+    }
+    compositeDrawLayers(ctx, out.width, out.height);
+    const base =
+      downloadName
+        .trim()
+        .replace(/[/\\]/g, "_")
+        .replace(/\.(png|jpe?g)$/i, "") || "s-image";
+    out.toBlob(
+      (blob) => {
+        if (!blob) return;
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = `${base}.${format}`;
+        a.rel = "noopener";
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        window.setTimeout(() => URL.revokeObjectURL(url), 60000);
+      },
+      format === "jpg" ? "image/jpeg" : "image/png",
+      format === "jpg" ? 0.95 : undefined,
+    );
+  }
+
   // Pane switching with the prompt-flush rule: switching panes from
   // any pane saves any pending prompt change immediately (the
   // negative prompt now lives in the Parameter pane but still
@@ -8295,6 +8425,7 @@ export function App() {
     setDrawOpen(false);
     setLayerOpen(false);
     setCropOpen(false);
+    setDownloadOpen(false);
     setColorPickerOpen(false);
     setDrawTypeOpen(false);
     switchDrawTool("pen");
@@ -8316,6 +8447,7 @@ export function App() {
     setDrawOpen(false);
     setLayerOpen(false);
     setCropOpen(false);
+    setDownloadOpen(false);
     setColorPickerOpen(false);
     setDrawTypeOpen(false);
     closeFilterSession();
@@ -10651,7 +10783,9 @@ export function App() {
           editorUploadRecord?.fileName ??
           editorUploadRecord?.storedName ??
           "アップロード画像")
-        : "";
+        : editorSource.kind === "saved"
+          ? (editorSource.fileName ?? "保存画像")
+          : "";
   // Size-mismatch dot for the footer size button: the form's
   // selected generation size (width × height) differs from the
   // SOURCE image's own pixel size (maskNatural — the img2img
@@ -10872,7 +11006,7 @@ export function App() {
     <button
       type="button"
       aria-label="元画像に設定してInpaintへ移動"
-      disabled={!editorSel}
+      disabled={!editorSel || editorSel.kind === "saved"}
       onClick={(e) => {
         e.stopPropagation();
         adoptForInpaint();
@@ -11368,7 +11502,7 @@ export function App() {
                     type="button"
                     role="menuitem"
                     aria-label="元画像に採用"
-                    disabled={!editorSel}
+                    disabled={!editorSel || editorSel.kind === "saved"}
                     onClick={() => {
                       closeEditorImageMenu();
                       adoptSource();
@@ -11487,7 +11621,9 @@ export function App() {
                     aria-pressed={adopted}
                     data-editor-adopt-button="true"
                     data-adopted={adopted ? "true" : "false"}
-                    disabled={!adopted && !editorSel}
+                    disabled={
+                      !adopted && (!editorSel || editorSel.kind === "saved")
+                    }
                     onClick={(e) => {
                       e.stopPropagation();
                       if (adopted) switchToTxt2imgSide();
@@ -13079,11 +13215,7 @@ export function App() {
                             type="button"
                             aria-label="保存して戻る"
                             disabled={
-                              createEditedJob.isPending ||
-                              !(
-                                (editorSource.kind === "job" && editorSource.jobId != null) ||
-                                (editorSource.kind === "upload" && editorSource.uploadId != null)
-                              )
+                              createEditedJob.isPending || !editorCanSaveEdited
                             }
                             onClick={() => {
                               setExitConfirmOpen(false);
@@ -14372,11 +14504,7 @@ export function App() {
                           type="button"
                           aria-label="加工を保存"
                           disabled={
-                          createEditedJob.isPending ||
-                          !(
-                            (editorSource.kind === "job" && editorSource.jobId != null) ||
-                            (editorSource.kind === "upload" && editorSource.uploadId != null)
-                          )
+                          createEditedJob.isPending || !editorCanSaveEdited
                         }
                           onClick={() => saveEditedFromProcessPane()}
                           className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 text-xs font-semibold disabled:opacity-50"
@@ -14392,6 +14520,44 @@ export function App() {
                       </div>
                     </div>
                     </>
+                  )}
+                  {downloadOpen && (
+                    <div
+                      className="absolute inset-x-0 z-10 grid border-t bg-[var(--surface)]"
+                      role="group"
+                      aria-label="ダウンロードパネル"
+                      style={{
+                        bottom: "4.25rem",
+                        gridTemplateColumns: "3fr 1fr 1fr",
+                      }}
+                    >
+                      <input
+                        type="text"
+                        aria-label="ダウンロード名"
+                        value={downloadName}
+                        onChange={(e) => setDownloadName(e.target.value)}
+                        className="min-w-0 border border-[var(--border)] bg-[var(--surface)] px-2 text-sm rounded-[var(--radius)]"
+                        style={{ minHeight: "2.25rem", margin: "0.5rem 0.25rem 0.5rem 0.5rem" }}
+                      />
+                      <button
+                        type="button"
+                        aria-label="PNGでダウンロード"
+                        onClick={() => downloadProcessImage("png")}
+                        className="flex items-center justify-center px-1 py-0 text-xs font-semibold"
+                        style={{ minHeight: "3.25rem" }}
+                      >
+                        PNG
+                      </button>
+                      <button
+                        type="button"
+                        aria-label="JPGでダウンロード"
+                        onClick={() => downloadProcessImage("jpg")}
+                        className="flex items-center justify-center px-1 py-0 text-xs font-semibold"
+                        style={{ minHeight: "3.25rem" }}
+                      >
+                        JPG
+                      </button>
+                    </div>
                   )}
                   <div
                     role="group"
@@ -14522,6 +14688,26 @@ export function App() {
                         <polygon points="12 2 2 7 12 12 22 7 12 2" />
                         <polyline points="2 17 12 22 22 17" />
                         <polyline points="2 12 12 17 22 12" />
+                      </svg>
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="ダウンロード"
+                      aria-pressed={downloadOpen}
+                      onClick={() => selectProcessTool("download")}
+                      className="flex items-center justify-center rounded-full"
+                      style={{
+                        width: "3rem",
+                        height: "3rem",
+                        ...(downloadOpen
+                          ? { backgroundColor: "var(--accent)", color: "var(--accent-text)" }
+                          : {}),
+                      }}
+                    >
+                      <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                        <path d="M12 4v11" />
+                        <path d="M7 11l5 5 5-5" />
+                        <path d="M4 20h16" />
                       </svg>
                     </button>
                   </div>
@@ -15608,6 +15794,31 @@ export function App() {
                             {`seed ${s.seed}${s.sourceKind === "upload" ? " ・ アップロードから保存" : ""} ・ ${fmtTime(s.createdAt)}`}
                           </span>
                         </span>
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`保存画像 ${s.name} を加工`}
+                        onClick={() => {
+                          setEditorFromSavedId(s.id);
+                          switchTab("process");
+                        }}
+                        className="flex shrink-0 items-center justify-center border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] rounded-[var(--radius)]"
+                        style={{ width: "2.25rem", height: "2.25rem", minHeight: "2.25rem" }}
+                      >
+                        <svg
+                          width="18"
+                          height="18"
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="2"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          aria-hidden="true"
+                        >
+                          <path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z" />
+                          <path d="m15 5 4 4" />
+                        </svg>
                       </button>
                       {s.imageUrl && (
                         <DownloadButton

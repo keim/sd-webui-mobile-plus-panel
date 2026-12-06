@@ -200,7 +200,22 @@ function lineageForCreate(args: Rec, id: number) {
   }
   return { parentRef, rootRef };
 }
-function lineageForEdited(srcJob: Rec | undefined, srcUpload: Rec | undefined) {
+function lineageForEdited(
+  srcJob: Rec | undefined,
+  srcUpload: Rec | undefined,
+  srcSaved?: Rec | undefined,
+) {
+  if (srcSaved) {
+    const parentRef = `saved:${srcSaved.id}`;
+    return {
+      parentRef,
+      rootRef: srcJob
+        ? (srcJob.rootRef ?? `job:${srcJob.id}`)
+        : srcUpload
+          ? `upload:${srcUpload.id}`
+          : parentRef,
+    };
+  }
   const parentRef = srcJob ? `job:${srcJob.id}` : `upload:${srcUpload?.id}`;
   return {
     parentRef,
@@ -591,23 +606,24 @@ const ACTIONS: Record<string, (args: Rec) => Promise<unknown>> = {
     }
     const counter = indexFromArgs(args);
     state.saveIndex = counter;
+    const seed = upload.resultSeed ?? 0;
     const ext = upload.imageKey.endsWith(".png") ? "png" : "jpg";
-    const imageKey = `saved/${counter}-0.${ext}`;
+    const imageKey = `saved/${counter}-${seed}.${ext}`;
     const bytes = files.get(upload.imageKey);
     if (bytes) putFile(imageKey, bytes);
     let displayKey: string | null = null;
     if (upload.displayKey) {
-      displayKey = `saved/${counter}-0.display.jpg`;
+      displayKey = `saved/${counter}-${seed}.display.jpg`;
       const disp = files.get(upload.displayKey);
       if (disp) putFile(displayKey, disp);
     }
     const id = state.nextSavedId++;
     state.saved.set(id, {
-      id, counter, seed: 0, sourceJobId: null, sourceKind: "upload",
+      id, counter, seed, sourceJobId: null, sourceKind: "upload",
       sourceUploadId: upload.id, fileExt: ext, imageKey, displayKey,
       createdAt: nowIso(),
     });
-    return { ok: true, error: null, name: `${counter}-0`, counter, seed: 0 };
+    return { ok: true, error: null, name: `${counter}-${seed}`, counter, seed };
   },
   setEditorSourceFromJob: async (args) => {
     const job = state.jobs.get(args.jobId);
@@ -681,13 +697,21 @@ const ACTIONS: Record<string, (args: Rec) => Promise<unknown>> = {
     const temperature = clampPct(args.temperature);
     const drawing =
       typeof args.drawing === "string" && args.drawing.length > 0;
+    const srcSaved =
+      args.sourceKind === "saved" ? state.saved.get(args.savedId) : undefined;
     const srcJob =
-      args.sourceKind === "job" ? state.jobs.get(args.jobId) : undefined;
+      args.sourceKind === "job"
+        ? state.jobs.get(args.jobId)
+        : srcSaved?.sourceKind === "job" && srcSaved.sourceJobId
+          ? state.jobs.get(srcSaved.sourceJobId)
+          : undefined;
     const srcUpload =
       args.sourceKind === "upload"
         ? state.uploads.get(args.uploadId)
-        : undefined;
-    if (!srcJob && !srcUpload) {
+        : srcSaved?.sourceKind === "upload" && srcSaved.sourceUploadId
+          ? state.uploads.get(srcSaved.sourceUploadId)
+          : undefined;
+    if (!srcJob && !srcUpload && !srcSaved) {
       return { ok: false, jobId: null, error: "加工元の画像が見つかりません。" };
     }
     const id = state.nextJobId++;
@@ -706,16 +730,17 @@ const ACTIONS: Record<string, (args: Rec) => Promise<unknown>> = {
       scheduler: srcJob?.scheduler ?? null,
       mode: srcJob?.mode ?? "txt2img",
       sourceJobId: null, initSource: null,
-      ...lineageForEdited(srcJob, srcUpload),
+      ...lineageForEdited(srcJob, srcUpload, srcSaved),
       denoisingStrength: null, resizeMode: null,
       payload: null, maskSent: false,
-      resultSeed: srcJob?.resultSeed ?? null,
+      resultSeed: srcJob?.resultSeed ?? srcSaved?.seed ?? null,
       imageKey: `jobs/${id}.png`, displayKey: `jobs/${id}.display.jpg`,
       usedParams: JSON.stringify({
         edited: true,
         sourceKind: args.sourceKind,
         sourceJobId: srcJob?.id ?? null,
         sourceUploadId: srcUpload?.id ?? null,
+        sourceSavedId: srcSaved?.id ?? null,
         brightness, saturation, contrast, temperature,
         drawing,
         drawingFull: args.drawingFull === true,

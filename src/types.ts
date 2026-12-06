@@ -128,8 +128,12 @@ export interface CreateJobRequest {
 }
 
 export interface EditorSourceView {
-  kind: "none" | "job" | "upload";
+  kind: "none" | "job" | "upload" | "saved";
   jobId: number | null;
+  // For kind "saved": the saved_images record's id (keim
+  // 2026-12-06 — a saved image is a third first-class image
+  // kind the Editor / process pane can hold). Null otherwise.
+  savedId: number | null;
   // For kind "upload" pointing at the upload library: the
   // upload_images record's id. Null for legacy single-slot
   // uploads, jobs, and none.
@@ -354,9 +358,10 @@ export interface Actions {
   // completed job (which becomes the Editor's image).
   createEditedJob: {
     request: {
-      sourceKind: "job" | "upload";
+      sourceKind: "job" | "upload" | "saved";
       jobId?: number | null;
       uploadId?: number | null;
+      savedId?: number | null;
       brightness: number;
       saturation: number;
       contrast: number;
