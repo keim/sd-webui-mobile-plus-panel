@@ -3431,7 +3431,7 @@ export function App() {
   // source snapshot (the active layer rendered at natural
   // size when the function was selected); focus depth keeps
   // its own session state above.
-  type FilterFunc = "tone" | "dof" | "blur" | "mosaic";
+  type FilterFunc = "tone" | "dof" | "blur" | "mosaic" | "eraser";
   const [filterFunc, setFilterFunc] = useState<FilterFunc | null>(null);
   // While a filter function is selected, the process area's
   // bottom inset grows so the area ends at the slider popup's
@@ -6756,11 +6756,11 @@ export function App() {
   // — no layer is created. The clipboard outlives the pane
   // visit (see drawClipboardRef), so the region can be
   // pasted into another image later in the session. Paste
-  // duplicates the clipboard into a NEW layer at the very
-  // top of the stack and makes it active (the clipboard
-  // itself is kept, so paste can repeat). Cut also erases
-  // the region from the source layer. The selection is
-  // cleared either way.
+  // duplicates the clipboard into a NEW layer directly
+  // above the active one and makes it active (the
+  // clipboard itself is kept, so paste can repeat). Cut
+  // also erases the region from the source layer. The
+  // selection is cleared either way.
   function doCropCut() {
     if (!cropClosedRef.current) return;
     const stored = extractCropStored();
@@ -6788,6 +6788,110 @@ export function App() {
     };
     setHasDrawClipboard(true);
     clearCropSelection();
+  }
+
+  // The current selection as a WHITE stored image whose
+  // alpha is the selection itself (mask or polygon) — the
+  // mask-separation building block. Mirrors
+  // extractCropStored's two branches with a white base
+  // instead of the active layer's pixels, so it works
+  // whatever the active layer holds.
+  function extractSelectionMaskStored(): DrawStoredImage | null {
+    const maskSel = cropMaskRef.current;
+    if (maskSel && cropPointsRef.current.length === 0) {
+      const out = document.createElement("canvas");
+      out.width = maskSel.w;
+      out.height = maskSel.h;
+      const octx = out.getContext("2d");
+      if (!octx) return null;
+      octx.fillStyle = "#ffffff";
+      octx.fillRect(0, 0, out.width, out.height);
+      octx.globalCompositeOperation = "destination-in";
+      octx.drawImage(maskSel.image, 0, 0);
+      octx.globalCompositeOperation = "source-over";
+      return {
+        image: out,
+        x: maskSel.x,
+        y: maskSel.y,
+        w: maskSel.w,
+        h: maskSel.h,
+      };
+    }
+    const points = cropPointsRef.current;
+    if (points.length < 3) return null;
+    const bb = cropPolygonBBox(points);
+    const w = bb.maxX - bb.minX;
+    const h = bb.maxY - bb.minY;
+    if (w <= 0 || h <= 0) return null;
+    const out = document.createElement("canvas");
+    out.width = w;
+    out.height = h;
+    const octx = out.getContext("2d");
+    if (!octx) return null;
+    octx.fillStyle = "#ffffff";
+    octx.fillRect(0, 0, w, h);
+    const mask = document.createElement("canvas");
+    mask.width = w;
+    mask.height = h;
+    const mctx = mask.getContext("2d");
+    if (!mctx) return null;
+    traceCropPath(mctx, points, -bb.minX, -bb.minY);
+    mctx.fillStyle = "#ffffff";
+    mctx.fill();
+    octx.globalCompositeOperation = "destination-in";
+    octx.drawImage(mask, 0, 0);
+    octx.globalCompositeOperation = "source-over";
+    return { image: out, x: bb.minX, y: bb.minY, w, h };
+  }
+
+  // マスク分離 (keim 2026-12-06): turn the current selection
+  // into an ordinary white layer directly above the active
+  // one, so the mask itself can be edited with the layer
+  // tools (move / transform / draw). The selection is
+  // cleared (like cut / copy) and the tool switches to the
+  // layer tool, following the paste pattern.
+  function doMaskSeparate() {
+    if (!cropClosedRef.current) return;
+    if (drawLayerOrderRef.current.length >= DRAW_LAYER_MAX) return;
+    const stored = extractSelectionMaskStored();
+    if (!stored) return;
+    if (!insertStoredLayerAboveActive(stored)) return;
+    markProcessModified();
+    clearCropSelection();
+    selectProcessTool("layer");
+  }
+
+  // マスク統合 (keim 2026-12-06): the reverse trip — take
+  // the active layer's alpha as the crop selection mask,
+  // delete the layer (the one below becomes active) and
+  // switch to the crop tool, where the selection applies
+  // to that layer below.
+  function doMaskMerge() {
+    const order = drawLayerOrderRef.current;
+    const idx = order.indexOf(drawActiveLayerRef.current);
+    if (idx <= 0) return;
+    const rendered = renderActiveLayerCanvas();
+    if (!rendered) return;
+    const white = document.createElement("canvas");
+    white.width = rendered.width;
+    white.height = rendered.height;
+    const wctx = white.getContext("2d");
+    if (!wctx) return;
+    wctx.drawImage(rendered, 0, 0);
+    wctx.globalCompositeOperation = "source-in";
+    wctx.fillStyle = "#ffffff";
+    wctx.fillRect(0, 0, white.width, white.height);
+    wctx.globalCompositeOperation = "source-over";
+    const stored = storedFromAlphaCanvas(white);
+    if (!stored) return;
+    deleteDrawLayer(drawActiveLayerRef.current);
+    cropPointsRef.current = [];
+    cropMaskRef.current = stored;
+    cropClosedRef.current = true;
+    setCropClosed(true);
+    setCropUsable(true);
+    selectProcessTool("crop");
+    renderCropOverlay();
   }
 
   function doCropPaste(): boolean {
@@ -6824,29 +6928,8 @@ export function App() {
       w: clip.stored.w,
       h: clip.stored.h,
     };
-    const id = drawLayerSeqRef.current++;
-    drawLayerDataRef.current.set(id, {
-      stored,
-      cutout: null,
-      bbox: {
-        minX: stored.x,
-        minY: stored.y,
-        maxX: stored.x + stored.w,
-        maxY: stored.y + stored.h,
-      },
-      painted: true,
-      visible: true,
-      blend: "source-over",
-      alpha: 100,
-    });
-    order.push(id);
-    drawActiveLayerRef.current = id;
+    if (!insertStoredLayerAboveActive(stored)) return false;
     markProcessModified();
-    loadDrawLayerToCanvas(id);
-    drawThumbsRef.current.set(id, makeDrawThumb());
-    setDrawPainted(anyDrawLayerPainted());
-    syncDrawLayerUI();
-    rebuildDrawComposites();
     return true;
   }
 
@@ -7399,6 +7482,55 @@ export function App() {
       ),
   });
 
+  // LaMa inpainting （消しゴム， keim 2026-12-06): the
+  // ACTIVE layer's alpha is the mask and the layer BELOW it
+  // is the target image; the backend's lamaInpaint action
+  // (simple-lama-inpainting in the aux worker) returns the
+  // target with the masked region filled in. The result
+  // follows the shared filter-confirm flow: a new layer
+  // directly above the active one, made active, and the
+  // tool switches to the layer tool.
+  const lamaInpaint = useMutation({
+    mutationFn: (args: { imageBase64: string; maskBase64: string }) =>
+      api.lamaInpaint(args),
+    onSuccess: (res) => {
+      if (!res.ok || !res.imageBase64) {
+        if (res.error === "lama_unavailable") {
+          showCropNotice("消しゴムが利用できません（simple-lama-inpainting がインストールされていません）");
+        } else {
+          showCropNotice("消しゴムに失敗しました");
+        }
+        return;
+      }
+      const img = new Image();
+      img.onload = () => {
+        const cur = drawCurrentRef.current;
+        if (!cur) return;
+        const out = document.createElement("canvas");
+        out.width = cur.width;
+        out.height = cur.height;
+        const octx = out.getContext("2d");
+        if (!octx) return;
+        octx.drawImage(img, 0, 0, out.width, out.height);
+        if (!insertResultLayerAboveActive(out)) {
+          showCropNotice("消しゴムの結果が空でした");
+          return;
+        }
+        markProcessModified();
+        closeFilterSession();
+        selectProcessTool("layer");
+      };
+      img.onerror = () => showCropNotice("消しゴムに失敗しました");
+      img.src = `data:image/png;base64,${res.imageBase64}`;
+    },
+    onError: (e) =>
+      showCropNotice(
+        e instanceof Error && e.message === "timeout"
+          ? "消しゴムがタイムアウトしました（120秒）"
+          : "消しゴムに失敗しました",
+      ),
+  });
+
   // Render ONLY the active layer at natural size — what a
   // filter function operates on (keim rework 2026-12-03:
   // filters target the current layer, not the flattened
@@ -7421,14 +7553,12 @@ export function App() {
     return out;
   }
 
-  // Register a filter result as a NEW layer directly above
-  // the active one (normal blend, fully opaque) and make it
-  // active. Returns false when the result is empty.
-  function insertResultLayerAboveActive(
-    result: HTMLCanvasElement,
+  // Register an already bbox-cropped stored image as a NEW
+  // layer directly above the active one (normal blend, fully
+  // opaque) and make it active.
+  function insertStoredLayerAboveActive(
+    stored: DrawStoredImage,
   ): boolean {
-    const stored = storedFromAlphaCanvas(result);
-    if (!stored) return false;
     if (drawDrawingRef.current) cancelDrawStrokeForPinch();
     stashActiveDrawLayer();
     const order = drawLayerOrderRef.current;
@@ -7456,6 +7586,17 @@ export function App() {
     syncDrawLayerUI();
     rebuildDrawComposites();
     return true;
+  }
+
+  // Register a filter result as a NEW layer directly above
+  // the active one (normal blend, fully opaque) and make it
+  // active. Returns false when the result is empty.
+  function insertResultLayerAboveActive(
+    result: HTMLCanvasElement,
+  ): boolean {
+    const stored = storedFromAlphaCanvas(result);
+    if (!stored) return false;
+    return insertStoredLayerAboveActive(stored);
   }
 
   // End whichever filter session is live (focus depth's own
@@ -7976,6 +8117,84 @@ export function App() {
     markProcessModified();
     closeFilterSession();
     selectProcessTool("layer");
+  }
+
+  // Selecting 消しゴム only marks the function: there is no
+  // snapshot or live preview (the model runs on confirm),
+  // so the session is just the function flag — the shared
+  // display-area refit still applies via the popup.
+  function startEraser() {
+    if (filterFunc === "eraser") {
+      closeFilterSession();
+      return;
+    }
+    closeFilterSession();
+    setFilterFunc("eraser");
+  }
+
+  // 消しゴムの確定： build the payloads — the layer below
+  // rendered over white as JPEG, the active layer's alpha
+  // as a grayscale mask PNG, both capped at a 2048px long
+  // edge like face detection — and run LaMa. The result
+  // lands through the mutation's onSuccess.
+  function confirmEraser() {
+    if (lamaInpaint.isPending) return;
+    const order = drawLayerOrderRef.current;
+    const ai = order.indexOf(drawActiveLayerRef.current);
+    if (ai <= 0) return;
+    if (order.length >= DRAW_LAYER_MAX) {
+      showCropNotice("レイヤーが上限に達しています");
+      return;
+    }
+    const belowData = drawLayerDataRef.current.get(order[ai - 1] as number);
+    const cur = drawCurrentRef.current;
+    if (!belowData || !cur) return;
+    const maskSrc = renderActiveLayerCanvas();
+    if (!maskSrc) return;
+    const target = document.createElement("canvas");
+    target.width = cur.width;
+    target.height = cur.height;
+    const tctx = target.getContext("2d");
+    if (!tctx) return;
+    drawInactiveLayerData(tctx, belowData);
+    const scale = Math.min(1, 2048 / Math.max(cur.width, cur.height));
+    const sw = Math.max(1, Math.round(cur.width * scale));
+    const sh = Math.max(1, Math.round(cur.height * scale));
+    const sendImage = document.createElement("canvas");
+    sendImage.width = sw;
+    sendImage.height = sh;
+    const ictx = sendImage.getContext("2d");
+    if (!ictx) return;
+    ictx.fillStyle = "#ffffff";
+    ictx.fillRect(0, 0, sw, sh);
+    ictx.drawImage(target, 0, 0, sw, sh);
+    const imageUrl = sendImage.toDataURL("image/jpeg", 0.85);
+    // The mask: the active layer's alpha as luminance —
+    // whiten the layer (source-in), then lay it over black
+    // so its alpha becomes gray values.
+    const white = document.createElement("canvas");
+    white.width = maskSrc.width;
+    white.height = maskSrc.height;
+    const wctx = white.getContext("2d");
+    if (!wctx) return;
+    wctx.drawImage(maskSrc, 0, 0);
+    wctx.globalCompositeOperation = "source-in";
+    wctx.fillStyle = "#ffffff";
+    wctx.fillRect(0, 0, white.width, white.height);
+    wctx.globalCompositeOperation = "source-over";
+    const sendMask = document.createElement("canvas");
+    sendMask.width = sw;
+    sendMask.height = sh;
+    const mctx = sendMask.getContext("2d");
+    if (!mctx) return;
+    mctx.fillStyle = "#000000";
+    mctx.fillRect(0, 0, sw, sh);
+    mctx.drawImage(white, 0, 0, sw, sh);
+    const maskUrl = sendMask.toDataURL("image/png");
+    lamaInpaint.mutate({
+      imageBase64: imageUrl.slice(imageUrl.indexOf(",") + 1),
+      maskBase64: maskUrl.slice(maskUrl.indexOf(",") + 1),
+    });
   }
 
   // Pointer-up for a pen stroke: the accumulated path is stroked
@@ -13797,6 +14016,41 @@ export function App() {
                       </div>
                     </div>
                   )}
+                  {filterOpen && filterFunc === "eraser" && (
+                    <div
+                      className="absolute inset-x-0 z-20 grid border-t border-[var(--border)] bg-[var(--surface)]"
+                      role="group"
+                      data-filter-popup="true"
+                      aria-label="消しゴムの調整"
+                      style={{ bottom: "7.75rem" }}
+                    >
+                      {/* No parameters (keim 2026-12-06):
+                          the active layer's alpha is the
+                          mask, the layer below is the target;
+                          the single row carries only 確定. */}
+                      <div
+                        className="grid"
+                        style={{ gridTemplateColumns: "1fr 3fr 1fr", minHeight: "2.25rem" }}
+                      >
+                        <span className="self-center whitespace-nowrap px-2 font-semibold" style={{ fontSize: "0.7rem" }}>
+                          消しゴム
+                        </span>
+                        <span className="self-center text-xs" style={{ color: "var(--muted, #888)" }}>
+                          下のレイヤーのマスク範囲を消去
+                        </span>
+                        <button
+                          type="button"
+                          aria-label="消しゴムを確定"
+                          disabled={lamaInpaint.isPending}
+                          onClick={() => confirmEraser()}
+                          className="flex items-center justify-center px-1 py-0 font-semibold disabled:opacity-50"
+                          style={{ minHeight: "2.25rem" }}
+                        >
+                          確定
+                        </button>
+                      </div>
+                    </div>
+                  )}
                   {dofOpen && (
                     <div
                       className="absolute inset-x-0 z-20 border-t border-[var(--border)] bg-[var(--surface)]"
@@ -13900,7 +14154,7 @@ export function App() {
                       className="absolute inset-x-0 z-10 grid border-t border-[var(--border)] bg-[var(--surface)]"
                       role="group"
                       aria-label="フィルタパネル"
-                      style={{ bottom: "4.25rem", gridTemplateColumns: "repeat(4, minmax(0, 1fr))" }}
+                      style={{ bottom: "4.25rem", gridTemplateColumns: "repeat(5, minmax(0, 1fr))" }}
                     >
                       <button
                         type="button"
@@ -13975,6 +14229,35 @@ export function App() {
                       </button>
                       <button
                         type="button"
+                        aria-label="消しゴム"
+                        aria-pressed={filterFunc === "eraser"}
+                        disabled={
+                          lamaInpaint.isPending ||
+                          drawLayers.length >= DRAW_LAYER_MAX ||
+                          !activePainted ||
+                          !activeVisible ||
+                          (drawLayers.findIndex((l) => l.id === activeDrawLayerId) ?? 0) <= 0 ||
+                          !(drawLayers[(drawLayers.findIndex((l) => l.id === activeDrawLayerId) ?? 0) - 1]?.painted ?? false)
+                        }
+                        onClick={() => startEraser()}
+                        className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 disabled:opacity-50"
+                        style={{
+                          minHeight: "3.25rem",
+                          backgroundColor:
+                            filterFunc === "eraser"
+                              ? "var(--surface-alt)"
+                              : undefined,
+                        }}
+                      >
+                        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                          <path d="m7 21-4.3-4.3c-1-1-1-2.5 0-3.4l9.6-9.6c1-1 2.5-1 3.4 0l5.6 5.6c1 1 1 2.5 0 3.4L13 21" />
+                          <path d="M22 21H7" />
+                          <path d="m5 11 9 9" />
+                        </svg>
+                        <span className="text-xs font-semibold leading-none">消しゴム</span>
+                      </button>
+                      <button
+                        type="button"
                         aria-label="モザイク"
                         aria-pressed={filterFunc === "mosaic"}
                         disabled={!activePainted || !activeVisible}
@@ -14042,6 +14325,18 @@ export function App() {
                       </p>
                     </div>
                   )}
+                  {lamaInpaint.isPending && (
+                    <div
+                      className="absolute inset-0 z-30 flex items-center justify-center"
+                      style={{ background: "rgba(0, 0, 0, 0.25)" }}
+                      role="status"
+                      aria-label="消しゴムの処理中"
+                    >
+                      <p className="border border-[var(--border)] bg-[var(--surface)] px-4 py-2 text-sm font-semibold">
+                        処理中...
+                      </p>
+                    </div>
+                  )}
                   {cropOpen && autoSelectOpen && (
                     <div
                       className="absolute inset-x-0 z-20 border-t border-[var(--border)] bg-[var(--surface)]"
@@ -14074,7 +14369,7 @@ export function App() {
                       aria-label="切り抜きパネル"
                       style={{ bottom: "4.25rem" }}
                     >
-                      <div className="grid grid-cols-5">
+                      <div className="grid grid-cols-6">
                         <button
                           type="button"
                           aria-label="自動選択"
@@ -14133,6 +14428,21 @@ export function App() {
                             <path d="M14.8 14.8 20 20" />
                           </svg>
                           切り取り
+                        </button>
+                        <button
+                          type="button"
+                          aria-label="マスク分離"
+                          disabled={!cropClosed || !cropUsable || drawLayers.length >= DRAW_LAYER_MAX}
+                          onClick={doMaskSeparate}
+                          className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 text-xs font-semibold disabled:opacity-50"
+                          style={{ minHeight: "3.25rem" }}
+                        >
+                          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                            <rect x="3" y="3" width="18" height="18" rx="2" strokeDasharray="4 3" />
+                            <path d="M12 8v5" />
+                            <path d="m9.5 10.5 2.5-2.5 2.5 2.5" />
+                          </svg>
+                          マスク分離
                         </button>
                         <button
                           type="button"
@@ -14295,7 +14605,7 @@ export function App() {
                     >
                       <div
                         className="grid"
-                        style={{ gridTemplateColumns: "repeat(4, minmax(0, 1fr))" }}
+                        style={{ gridTemplateColumns: "repeat(5, minmax(0, 1fr))" }}
                       >
                         <button
                           type="button"
@@ -14339,6 +14649,24 @@ export function App() {
                             <path d="M5 21h14" />
                           </svg>
                           統合
+                        </button>
+                        <button
+                          type="button"
+                          aria-label="マスク統合"
+                          disabled={
+                            (drawLayers.findIndex((l) => l.id === activeDrawLayerId) ?? 0) <= 0 ||
+                            !activePainted
+                          }
+                          onClick={() => doMaskMerge()}
+                          className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 text-xs font-semibold disabled:opacity-50"
+                          style={{ minHeight: "3.25rem" }}
+                        >
+                          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                            <rect x="3" y="3" width="18" height="18" rx="2" strokeDasharray="4 3" />
+                            <path d="M12 9v6" />
+                            <path d="m9.5 12.5 2.5 2.5 2.5-2.5" />
+                          </svg>
+                          マスク統合
                         </button>
                         <button
                           type="button"

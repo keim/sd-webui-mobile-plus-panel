@@ -57,6 +57,9 @@ const state = {
   // nothing.
   facesAvailable: true,
   facesEmpty: false,
+  // simple-lama-inpainting availability for the lamaInpaint
+  // action; tests flip it through mockSetLamaAvailable.
+  lamaAvailable: true,
 };
 
 // Canned rembg MASK for the mock: a 256x256 grayscale PNG,
@@ -581,6 +584,28 @@ const ACTIONS = {
       ok: true,
       faces: [{ x: 0.3, y: 0.15, w: 0.4, h: 0.35, confidence: 0.92 }],
     };
+  },
+  lamaInpaint: async (args) => {
+    if (!state.lamaAvailable) {
+      return { ok: false, error: "lama_unavailable" };
+    }
+    if (!args.imageBase64 || !args.maskBase64) {
+      return { ok: false, error: "image and mask required" };
+    }
+    // A short delay so the pane's processing overlay shows.
+    await new Promise((r) => setTimeout(r, 500));
+    // The mock cannot decode the payload images, so the
+    // "inpainted" result is a canned fixture (sample-2) —
+    // the pane flow (new layer above, made active, tool
+    // switch) is what the probes exercise.
+    const bytes = await readFile(join(FIXTURES, "sample-2.png"));
+    return { ok: true, imageBase64: bytes.toString("base64") };
+  },
+  // Mock-only test hook (not a real backend action): flip
+  // the simulated LaMa availability.
+  mockSetLamaAvailable: async (args) => {
+    state.lamaAvailable = !!args.available;
+    return { ok: true };
   },
   // Mock-only test hooks (not real backend actions): flip
   // the simulated imgutils availability / empty result.

@@ -309,6 +309,17 @@ export interface Actions {
       }[];
     };
   };
+  // Process pane LaMa inpainting （消しゴム）: the layer
+  // below the current one goes to the backend as the image
+  // and the current layer's alpha as the mask (white =
+  // remove); the backend runs simple-lama-inpainting in the
+  // aux worker and returns the inpainted image. error
+  // "lama_unavailable" when simple-lama-inpainting is not
+  // installed in the WebUI venv.
+  lamaInpaint: {
+    request: { imageBase64: string; maskBase64: string };
+    response: { ok: boolean; error?: string; imageBase64?: string };
+  };
   // Fired (fire-and-forget) when the process pane is left: the
   // backend shuts the auxiliary inference worker down so the
   // VRAM its models hold is released before generation runs.

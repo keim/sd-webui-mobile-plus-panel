@@ -27,6 +27,9 @@ const ACTION_TIMEOUTS: Record<string, number> = {
   estimateDepth: 30_000,
   removeBackground: 30_000,
   detectFaces: 30_000,
+  // LaMa's first call can include the ~200 MB model
+  // download; warm calls take seconds on the GPU.
+  lamaInpaint: 120_000,
 };
 
 async function call(action: string, args: unknown): Promise<unknown> {
