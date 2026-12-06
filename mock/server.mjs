@@ -51,12 +51,6 @@ const state = {
   // tests flip it through the mock-only mockSetRembgAvailable
   // action to exercise the unavailable-notice path.
   rembgAvailable: true,
-  // imgutils availability for the detectFaces action; tests
-  // flip it through the mock-only mockSetFacesAvailable
-  // action, and mockSetFacesEmpty makes the detector find
-  // nothing.
-  facesAvailable: true,
-  facesEmpty: false,
   // simple-lama-inpainting availability for the lamaInpaint
   // action; tests flip it through mockSetLamaAvailable.
   lamaAvailable: true,
@@ -571,20 +565,6 @@ const ACTIONS = {
     state.rembgAvailable = !!args.available;
     return { ok: true };
   },
-  detectFaces: async (args) => {
-    if (!state.facesAvailable) {
-      return { ok: false, error: "imgutils_unavailable" };
-    }
-    if (!args.imageBase64) return { ok: false, error: "image required" };
-    // A short delay so the pane's processing overlay shows.
-    await new Promise((r) => setTimeout(r, 500));
-    if (state.facesEmpty) return { ok: true, faces: [] };
-    // One canned face box in normalized coordinates.
-    return {
-      ok: true,
-      faces: [{ x: 0.3, y: 0.15, w: 0.4, h: 0.35, confidence: 0.92 }],
-    };
-  },
   lamaInpaint: async (args) => {
     if (!state.lamaAvailable) {
       return { ok: false, error: "lama_unavailable" };
@@ -605,16 +585,6 @@ const ACTIONS = {
   // the simulated LaMa availability.
   mockSetLamaAvailable: async (args) => {
     state.lamaAvailable = !!args.available;
-    return { ok: true };
-  },
-  // Mock-only test hooks (not real backend actions): flip
-  // the simulated imgutils availability / empty result.
-  mockSetFacesAvailable: async (args) => {
-    state.facesAvailable = !!args.available;
-    return { ok: true };
-  },
-  mockSetFacesEmpty: async (args) => {
-    state.facesEmpty = !!args.empty;
     return { ok: true };
   },
   // The real backend runs the AI helpers in a worker process

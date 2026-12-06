@@ -7092,92 +7092,6 @@ export function App() {
     });
   }
 
-  // --- Face detection （顔検出， 2026-12-03) ---
-  // The crop row's 顔検出 button runs the backend's
-  // detectFaces action (imgutils' anime face detector) on
-  // the CURRENT layer's rendered image, and the returned
-  // boxes become the crop SELECTION (cropMaskRef) as filled
-  // white rectangles — cut / copy / move then work on them
-  // like an auto-select mask. The boxes arrive in NORMALIZED
-  // coordinates, so the send size does not need undoing; the
-  // send is a JPEG copy capped at 2048 px on the long edge
-  // (faces can be small in a full-body shot, so the cap is
-  // looser than auto-select's 1024). While the request runs,
-  // a 処理中 overlay blocks the pane. When imgutils is not
-  // installed in the WebUI venv the backend says so and the
-  // pane shows the unavailable notice instead.
-  const faceDetect = useMutation({
-    mutationFn: (args: { imageBase64: string }) => api.detectFaces(args),
-    onSuccess: (res) => {
-      if (!res.ok) {
-        if (res.error === "imgutils_unavailable") {
-          showCropNotice("顔検出が利用できません（imgutils がインストールされていません）");
-        } else {
-          showCropNotice("顔検出に失敗しました");
-        }
-        return;
-      }
-      const faces = res.faces ?? [];
-      if (faces.length === 0) {
-        showCropNotice("顔が検出できませんでした");
-        return;
-      }
-      const src = drawCurrentRef.current;
-      if (!src) return;
-      const full = document.createElement("canvas");
-      full.width = src.width;
-      full.height = src.height;
-      const fctx = full.getContext("2d");
-      if (!fctx) return;
-      fctx.fillStyle = "#ffffff";
-      for (const f of faces) {
-        fctx.fillRect(
-          f.x * full.width,
-          f.y * full.height,
-          f.w * full.width,
-          f.h * full.height,
-        );
-      }
-      const stored = storedFromAlphaCanvas(full);
-      if (!stored) {
-        showCropNotice("顔が検出できませんでした");
-        return;
-      }
-      // The face boxes become the selection: the polygon is
-      // cleared.
-      cropPointsRef.current = [];
-      cropMaskRef.current = stored;
-      cropClosedRef.current = true;
-      setCropClosed(true);
-      setCropUsable(true);
-      renderCropOverlay();
-    },
-    onError: (e) =>
-      showCropNotice(
-        e instanceof Error && e.message === "timeout"
-          ? "顔検出がタイムアウトしました（30秒）"
-          : "顔検出に失敗しました",
-      ),
-  });
-
-  function doDetectFaces() {
-    const src = drawCurrentRef.current;
-    if (!src || faceDetect.isPending) return;
-    const sendScale = Math.min(1, 2048 / Math.max(src.width, src.height));
-    const send = document.createElement("canvas");
-    send.width = Math.max(1, Math.round(src.width * sendScale));
-    send.height = Math.max(1, Math.round(src.height * sendScale));
-    const sendCtx = send.getContext("2d");
-    if (!sendCtx) return;
-    sendCtx.fillStyle = "#ffffff";
-    sendCtx.fillRect(0, 0, send.width, send.height);
-    sendCtx.drawImage(src, 0, 0, send.width, send.height);
-    const url = send.toDataURL("image/jpeg", 0.85);
-    faceDetect.mutate({
-      imageBase64: url.slice(url.indexOf(",") + 1),
-    });
-  }
-
   // --- Focus depth （焦点深度， 2026-12-02) ---
   // The filter panel's 焦点深度 button flattens the visible
   // layer stack, sends it to the backend's estimateDepth
@@ -14313,18 +14227,6 @@ export function App() {
                       </p>
                     </div>
                   )}
-                  {faceDetect.isPending && (
-                    <div
-                      className="absolute inset-0 z-30 flex items-center justify-center"
-                      style={{ background: "rgba(0, 0, 0, 0.25)" }}
-                      role="status"
-                      aria-label="顔検出の処理中"
-                    >
-                      <p className="border border-[var(--border)] bg-[var(--surface)] px-4 py-2 text-sm font-semibold">
-                        処理中...
-                      </p>
-                    </div>
-                  )}
                   {lamaInpaint.isPending && (
                     <div
                       className="absolute inset-0 z-30 flex items-center justify-center"
@@ -14369,14 +14271,13 @@ export function App() {
                       aria-label="切り抜きパネル"
                       style={{ bottom: "4.25rem" }}
                     >
-                      <div className="grid grid-cols-6">
+                      <div className="grid grid-cols-5">
                         <button
                           type="button"
                           aria-label="自動選択"
                           aria-expanded={autoSelectOpen}
                           disabled={
                             removeBg.isPending ||
-                            faceDetect.isPending ||
                             !(drawLayers.find((l) => l.id === activeDrawLayerId)?.painted ?? false)
                           }
                           onClick={() => setAutoSelectOpen((v) => !v)}
@@ -14389,29 +14290,7 @@ export function App() {
                           </svg>
                           自動選択
                         </button>
-                        <button
-                          type="button"
-                          aria-label="顔検出"
-                          disabled={
-                            faceDetect.isPending ||
-                            removeBg.isPending ||
-                            !(drawLayers.find((l) => l.id === activeDrawLayerId)?.painted ?? false)
-                          }
-                          onClick={() => doDetectFaces()}
-                          className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 text-xs font-semibold disabled:opacity-50"
-                          style={{ minHeight: "3.25rem" }}
-                        >
-                          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                            <path d="M3 7V5a2 2 0 0 1 2-2h2" />
-                            <path d="M17 3h2a2 2 0 0 1 2 2v2" />
-                            <path d="M21 17v2a2 2 0 0 1-2 2h-2" />
-                            <path d="M7 21H5a2 2 0 0 1-2-2v-2" />
-                            <path d="M9 10h.01" />
-                            <path d="M15 10h.01" />
-                            <path d="M9.5 15a3.2 3.2 0 0 0 5 0" />
-                          </svg>
-                          顔検出
-                        </button>
+                        
                         <button
                           type="button"
                           aria-label="選択範囲を切り取り"
@@ -14431,6 +14310,19 @@ export function App() {
                         </button>
                         <button
                           type="button"
+                          aria-label="選択範囲をコピー"
+                          disabled={!cropClosed || !cropUsable}
+                          onClick={doCropCopy}
+                          className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 text-xs font-semibold disabled:opacity-50"
+                          style={{ minHeight: "3.25rem" }}
+                        >
+                          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                            <rect x="9" y="9" width="12" height="12" rx="2" />
+                            <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+                          </svg>
+                          コピー
+                        </button><button
+                          type="button"
                           aria-label="マスク分離"
                           disabled={!cropClosed || !cropUsable || drawLayers.length >= DRAW_LAYER_MAX}
                           onClick={doMaskSeparate}
@@ -14444,20 +14336,7 @@ export function App() {
                           </svg>
                           マスク分離
                         </button>
-                        <button
-                          type="button"
-                          aria-label="選択範囲をコピー"
-                          disabled={!cropClosed || !cropUsable}
-                          onClick={doCropCopy}
-                          className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 text-xs font-semibold disabled:opacity-50"
-                          style={{ minHeight: "3.25rem" }}
-                        >
-                          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                            <rect x="9" y="9" width="12" height="12" rx="2" />
-                            <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
-                          </svg>
-                          コピー
-                        </button>
+                        
                         <button
                           type="button"
                           aria-label="貼り付け"
