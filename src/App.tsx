@@ -795,7 +795,7 @@ const PIXEL_SIZES: number[] = [1024, 1280, 1440];
 // this list, mirroring the Inpaint brush's sample-circle preview.
 // The Inpaint mask brush uses the same list; its blur gets a
 // smaller stepped list of its own (the value is a mask-blur px).
-const DRAW_BRUSH_SIZES: number[] = [1, 2, 4, 7, 10, 15, 20, 40, 70, 100, 250];
+const DRAW_BRUSH_SIZES: number[] = [1, 2, 4, 6, 8, 10, 15, 20, 40, 60, 80, 100, 150, 200];
 
 // The directional blur's length choices (px at natural
 // size), shared by the filter panel's horizontal / vertical
@@ -844,9 +844,9 @@ const alphaFor8Overlaps = (target: number) =>
   1 - Math.pow(1 - target, 1 / 8);
 const DRAW_PEN_TYPES: DrawPenType[] = [
   { id: "sign", name: "サインペン", blurRate: 0, alpha: 1, multiplePerlin: false, distanceRate: 0.125 },
-  { id: "sign75", name: "75%サインペン", blurRate: 0, alpha: alphaFor8Overlaps(0.75), multiplePerlin: false, distanceRate: 0.125 },
-  { id: "sign50", name: "50%サインペン", blurRate: 0, alpha: alphaFor8Overlaps(0.5), multiplePerlin: false, distanceRate: 0.125 },
-  { id: "sign25", name: "25%サインペン", blurRate: 0, alpha: alphaFor8Overlaps(0.25), multiplePerlin: false, distanceRate: 0.125 },
+  { id: "sign75", name: "75%ペン", blurRate: 0, alpha: alphaFor8Overlaps(0.75), multiplePerlin: false, distanceRate: 0.125 },
+  { id: "sign50", name: "50%ペン", blurRate: 0, alpha: alphaFor8Overlaps(0.5), multiplePerlin: false, distanceRate: 0.125 },
+  { id: "sign25", name: "25%ペン", blurRate: 0, alpha: alphaFor8Overlaps(0.25), multiplePerlin: false, distanceRate: 0.125 },
   { id: "nijimi", name: "にじみペン", blurRate: 0.5, alpha: 0.293, multiplePerlin: false, distanceRate: 0.25 },
   { id: "pencil", name: "鉛筆", blurRate: 0, alpha: 0.293, multiplePerlin: true, distanceRate: 0.25 },
   { id: "kumo", name: "雲ペン", blurRate: 1, alpha: 0.293, multiplePerlin: true, distanceRate: 0.5 },
@@ -2460,6 +2460,11 @@ export function App() {
 
   // --- pane state ---
   const [tab, setTab] = useState<PaneKey>("editor");
+  // Where the process pane was entered from (keim 2026-12-07):
+  // leaving the process pane returns to THAT pane — e.g. the
+  // saved-image list when the visit started there — instead of
+  // always landing on the Editor.
+  const processReturnRef = useRef<PaneKey>("editor");
   const [promptFocused, setPromptFocused] = useState(false);
   // Whether the software keyboard is actually up while the
   // prompt is focused, as tracked by the viewport watcher
@@ -2779,7 +2784,7 @@ export function App() {
       }
       // Panel closing / layer reset on the way out is
       // onExitProcessPane's job (switchTab dispatches it).
-      switchTab("editor");
+      switchTab(processReturnRef.current);
     },
     onError: () => setEditError("加工結果を保存できませんでした。通信状態を確認してください。"),
   });
@@ -2844,7 +2849,7 @@ export function App() {
     if (processModifiedRef.current) {
       setExitConfirmOpen(true);
     } else {
-      switchTab("editor");
+      switchTab(processReturnRef.current);
     }
   }
 
@@ -3175,7 +3180,7 @@ export function App() {
   const [colorPickerOpen, setColorPickerOpen] = useState(false);
   const [drawTypeOpen, setDrawTypeOpen] = useState(false);
   const [drawBrush, setDrawBrush] = useState(20);
-  const [drawTool, setDrawTool] = useState<"pen" | "eraser">("pen");
+  const [drawTool, setDrawTool] = useState<"pen" | "line" | "eraser">("pen");
   // Pen and eraser each remember their own type: the type
   // states are per mode, so they persist across mode switches
   // by construction. The brush size is likewise remembered
@@ -3197,10 +3202,16 @@ export function App() {
     eraser: { brush: 20 },
   });
 
-  function switchDrawTool(next: "pen" | "eraser") {
+  function switchDrawTool(next: "pen" | "line" | "eraser") {
     if (next === drawTool) return;
-    drawModeSettingsRef.current[drawTool] = { brush: drawBrush };
-    setDrawBrush(drawModeSettingsRef.current[next].brush);
+    // The line mode shares the pen's settings (keim
+    // 2026-12-07): type, color and brush size are the pen's,
+    // so both map onto the "pen" settings slot; only the
+    // eraser keeps its own.
+    const slotOf = (t: "pen" | "line" | "eraser") =>
+      t === "eraser" ? "eraser" : "pen";
+    drawModeSettingsRef.current[slotOf(drawTool)] = { brush: drawBrush };
+    setDrawBrush(drawModeSettingsRef.current[slotOf(next)].brush);
     setDrawTool(next);
   }
   // Long-press eyedropper: a press held ~500ms without moving
@@ -6522,7 +6533,7 @@ export function App() {
   };
   const finishProcessTap = () => {
     clearProcessTapWait();
-    if (!anyProcessToolOpen()) switchTab("editor");
+    if (!anyProcessToolOpen()) switchTab(processReturnRef.current);
   };
 
   function onProcessAreaClick(e: React.MouseEvent<HTMLDivElement>) {
@@ -8169,46 +8180,75 @@ export function App() {
 
   // Eyedropper: sample what the user actually sees — the
   // visible layer stack flattened (the source image lives in
-  // the initial layer, so the flatten IS the whole picture) —
-  // at the pressed point, and adopt it as the pen color.
-  function pickDrawColor(clientX: number, clientY: number) {
-    const disp = drawCurrentRef.current;
-    if (!disp || disp.width <= 0 || disp.height <= 0) return;
+  // the initial layer, so the flatten IS the whole picture).
+  // The flatten is built ONCE when the eyedropper activates
+  // and reused while it drags (keim 2026-12-07: the picker
+  // stays live during the drag, following the pointer).
+  function sampledColorHex(
+    flat: HTMLCanvasElement,
+    clientX: number,
+    clientY: number,
+  ): string | null {
     const point = drawPointFromEvent({ clientX, clientY });
-    if (!point) return;
-    // Never sample outside the image (defense in depth: the
-    // long-press is only armed inside, and an outside point
-    // must not be clamped onto an edge pixel).
+    if (!point) return null;
+    // Never sample outside the image.
     if (
       point.x < 0 ||
       point.y < 0 ||
-      point.x >= disp.width ||
-      point.y >= disp.height
+      point.x >= flat.width ||
+      point.y >= flat.height
     ) {
-      return;
+      return null;
     }
-    const canvas = document.createElement("canvas");
-    canvas.width = disp.width;
-    canvas.height = disp.height;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return;
-    compositeDrawLayers(ctx, canvas.width, canvas.height);
-    const sx = Math.min(
-      canvas.width - 1,
-      Math.max(0, Math.round(point.x)),
-    );
-    const sy = Math.min(
-      canvas.height - 1,
-      Math.max(0, Math.round(point.y)),
-    );
+    const ctx = flat.getContext("2d");
+    if (!ctx) return null;
+    const sx = Math.min(flat.width - 1, Math.max(0, Math.round(point.x)));
+    const sy = Math.min(flat.height - 1, Math.max(0, Math.round(point.y)));
     const d = ctx.getImageData(sx, sy, 1, 1).data;
-    const hex =
+    return (
       "#" +
       [d[0] ?? 0, d[1] ?? 0, d[2] ?? 0]
         .map((v) => v.toString(16).padStart(2, "0"))
-        .join("");
+        .join("")
+    );
+  }
+
+  const eyedropperRef = useRef<{
+    active: boolean;
+    flat: HTMLCanvasElement | null;
+    color: string;
+  }>({ active: false, flat: null, color: "#000000" });
+  const [eyedropperUi, setEyedropperUi] = useState<{
+    x: number;
+    y: number;
+    color: string;
+  } | null>(null);
+
+  function endEyedropper() {
+    eyedropperRef.current = { active: false, flat: null, color: "#000000" };
+    setEyedropperUi(null);
+  }
+
+  // Long-press fired: abandon the stroke, flatten once, adopt
+  // the color under the finger and show the donut there. The
+  // session then continues in onDrawPointerMove until the
+  // pointer goes up.
+  function activateEyedropper(clientX: number, clientY: number) {
+    cancelDrawStrokeForPinch();
+    const disp = drawCurrentRef.current;
+    if (!disp || disp.width <= 0 || disp.height <= 0) return;
+    const flat = document.createElement("canvas");
+    flat.width = disp.width;
+    flat.height = disp.height;
+    const fctx = flat.getContext("2d");
+    if (!fctx) return;
+    compositeDrawLayers(fctx, flat.width, flat.height);
+    const hex = sampledColorHex(flat, clientX, clientY);
+    if (!hex) return;
+    eyedropperRef.current = { active: true, flat, color: hex };
     setDrawColor(hex);
     switchDrawTool("pen");
+    setEyedropperUi({ x: clientX, y: clientY, color: hex });
   }
 
   function onDrawPointerDown(e: ReactPointerEvent<HTMLElement>) {
@@ -8302,12 +8342,30 @@ export function App() {
     lp.timer = setTimeout(() => {
       lp.timer = null;
       lp.fired = true;
-      cancelDrawStrokeForPinch();
-      void pickDrawColor(lp.x, lp.y);
+      activateEyedropper(lp.x, lp.y);
     }, 500);
   }
 
   function onDrawPointerMove(e: ReactPointerEvent<HTMLElement>) {
+    // Eyedropper drag (keim 2026-12-07): keep sampling at the
+    // drag point; the donut follows with the adopted color.
+    if (eyedropperRef.current.active) {
+      if (!e.isPrimary) return;
+      const flat = eyedropperRef.current.flat;
+      const hex = flat
+        ? sampledColorHex(flat, e.clientX, e.clientY)
+        : null;
+      if (hex) {
+        eyedropperRef.current.color = hex;
+        setDrawColor(hex);
+      }
+      setEyedropperUi({
+        x: e.clientX,
+        y: e.clientY,
+        color: eyedropperRef.current.color,
+      });
+      return;
+    }
     if (!drawDrawingRef.current) return;
     // A stroke belongs to the primary pointer; moves from any
     // other pointer (the second finger of a pinch) never feed
@@ -8335,7 +8393,14 @@ export function App() {
     for (const srcEvent of sources) {
       const p = drawPointFromEvent(srcEvent);
       if (!p) continue;
-      drawPointsRef.current.push({ x: p.x, y: p.y });
+      if (drawTool === "line") {
+        // A line is start -> current: keep only the first
+        // point and the latest one (keim 2026-12-07).
+        const start = drawPointsRef.current[0];
+        drawPointsRef.current = start ? [start, { x: p.x, y: p.y }] : [{ x: p.x, y: p.y }];
+      } else {
+        drawPointsRef.current.push({ x: p.x, y: p.y });
+      }
       if (drawStrokeStyleRef.current) {
         drawStrokeStyleRef.current.scale = p.scale;
       }
@@ -8352,6 +8417,7 @@ export function App() {
   }
 
   function onDrawPointerUp(e: ReactPointerEvent<HTMLElement>) {
+    if (eyedropperRef.current.active) endEyedropper();
     clearDrawLongPress();
     drawLongPressRef.current.fired = false;
     const wasDrawing = drawDrawingRef.current;
@@ -8369,6 +8435,7 @@ export function App() {
   }
 
   function onDrawPointerCancel(e: ReactPointerEvent<HTMLElement>) {
+    if (eyedropperRef.current.active) endEyedropper();
     clearDrawLongPress();
     drawLongPressRef.current.fired = false;
     const wasDrawing = drawDrawingRef.current;
@@ -8392,6 +8459,7 @@ export function App() {
   // stroke rolls back to the snapshot taken when it began.
   function cancelDrawStrokeForPinch() {
     clearDrawLongPress();
+    if (eyedropperRef.current.active) endEyedropper();
     if (!drawDrawingRef.current) return;
     drawDrawingRef.current = false;
     drawLastPointRef.current = null;
@@ -8608,6 +8676,9 @@ export function App() {
   }
 
   function switchTab(key: PaneKey) {
+    if (key === "process" && tab !== "process") {
+      processReturnRef.current = tab;
+    }
     if (key !== tab) {
       onExitPane(tab);
       onEnterPane(key);
@@ -9218,10 +9289,12 @@ export function App() {
                   const deletable = isDeletable(j);
                   const locked = isSourceJob(j.id);
                   const isChecked = checkedIds.includes(j.id);
+                  const previewing =
+                    editorSel?.kind === "job" && editorSel.id === j.id;
                   const title = j.prompt ?? "";
                   return (
                   <li key={j.id} className="border-b border-[var(--border)]">
-                    <div className="flex w-full items-center gap-2 px-3 py-2">
+                    <div className="flex w-full items-center gap-2 px-3 py-2" data-preview-row={previewing || undefined} style={previewing ? { backgroundColor: "var(--surface-alt)" } : undefined}>
                       {/* The thumbnail is part of the
                           checkbox's tap target (keim
                           2026-12-06): it lives inside the
@@ -9383,6 +9456,9 @@ export function App() {
     const checkable = members.filter(
       (j) => isDeletable(j) && !isSourceJob(j.id),
     );
+    const previewing =
+      editorSel?.kind === "job" &&
+      members.some((j) => j.id === editorSel.id);
     const allChecked =
       checkable.length > 0 && checkable.every((j) => checkedIds.includes(j.id));
     const someChecked = checkable.some((j) => checkedIds.includes(j.id));
@@ -9391,7 +9467,7 @@ export function App() {
         key={`folder-${item.rootRef}-${members[0]?.id ?? 0}`}
         className="border-b border-[var(--border)]"
       >
-        <div className="flex w-full items-center gap-2 px-3 py-2">
+        <div className="flex w-full items-center gap-2 px-3 py-2" data-preview-row={previewing || undefined} style={previewing ? { backgroundColor: "var(--surface-alt)" } : undefined}>
           <label
             className={`flex shrink-0 items-center gap-2 p-1 ${checkable.length > 0 ? "cursor-pointer" : ""}`}
             onClick={(e) => e.stopPropagation()}
@@ -13176,7 +13252,32 @@ export function App() {
                         data-dof-overlay="true"
                         aria-hidden="true"
                         className="pointer-events-none absolute inset-0"
-                        style={{ width: "100%", height: "100%" }}
+                        style={{
+                          width: "100%",
+                          height: "100%",
+                          visibility: dofBypass ? "hidden" : undefined,
+                        }}
+                      />
+                    )}
+                    {eyedropperUi && (
+                      <div
+                        aria-hidden="true"
+                        data-eyedropper-donut="true"
+                        className="pointer-events-none"
+                        style={{
+                          position: "fixed",
+                          left: eyedropperUi.x,
+                          top: eyedropperUi.y,
+                          width: 300,
+                          height: 300,
+                          transform: "translate(-50%, -50%)",
+                          borderRadius: "50%",
+                          border: `50px solid ${eyedropperUi.color}`,
+                          boxSizing: "border-box",
+                          boxShadow:
+                            "0 0 0 1px rgba(0, 0, 0, 0.35), inset 0 0 0 1px rgba(0, 0, 0, 0.35)",
+                          zIndex: 40,
+                        }}
                       />
                     )}
                     {drawBrushChanging && (
@@ -13402,7 +13503,7 @@ export function App() {
                               aria-label="保存しないで戻る"
                               onClick={() => {
                                 setExitConfirmOpen(false);
-                                switchTab("editor");
+                                switchTab(processReturnRef.current);
                               }}
                               className="flex-1 border border-[var(--border)] bg-[var(--surface-alt)] px-4 py-2.5 text-sm font-medium rounded-[var(--radius)]"
                             >
@@ -13443,12 +13544,12 @@ export function App() {
                   )}
                   {drawOpen && drawTypeOpen && (
                     <div
-                      className="absolute inset-x-2 z-20 border border-[var(--border)] bg-[var(--surface)] py-1"
+                      className="absolute inset-x-2 z-20 grid grid-cols-4 border border-[var(--border)] bg-[var(--surface)] py-1"
                       role="group"
                       aria-label="種類の選択"
                       style={{ bottom: "8rem" }}
                     >
-                      {(drawTool === "pen"
+                      {(drawTool !== "eraser"
                         ? DRAW_PEN_TYPES.map((t) => ({
                             id: t.id,
                             name: t.name,
@@ -13459,7 +13560,7 @@ export function App() {
                           }))
                       ).map((t) => {
                         const selected =
-                          drawTool === "pen"
+                          drawTool !== "eraser"
                             ? drawPenTypeId === t.id
                             : drawEraserTypeId === t.id;
                         return (
@@ -13469,14 +13570,14 @@ export function App() {
                             aria-label={t.name}
                             aria-pressed={selected}
                             onClick={() => {
-                              if (drawTool === "pen") {
+                              if (drawTool !== "eraser") {
                                 setDrawPenTypeId(t.id);
                               } else {
                                 setDrawEraserTypeId(t.id);
                               }
                               setDrawTypeOpen(false);
                             }}
-                            className="flex w-full items-center px-4 py-0 text-left"
+                            className="flex w-full items-center justify-center px-1 py-0 text-center"
                             style={{
                               minHeight: "2.5rem",
                               fontWeight: selected ? 700 : 400,
@@ -13485,7 +13586,7 @@ export function App() {
                                 : undefined,
                             }}
                           >
-                            <span className="text-sm">{t.name}</span>
+                            <span className="text-xs">{t.name}</span>
                           </button>
                         );
                       })}
@@ -13498,7 +13599,7 @@ export function App() {
                       aria-label="描画パネル"
                       style={{
                         bottom: "4.25rem",
-                        gridTemplateColumns: "repeat(4, minmax(0, 1fr))",
+                        gridTemplateColumns: "2fr 2fr 4fr 2fr",
                       }}
                     >
                       <button
@@ -13533,7 +13634,7 @@ export function App() {
                       >
                         <span className="text-xs font-semibold leading-none">種類</span>
                         <span className="text-xs font-semibold leading-tight">
-                          {drawTool === "pen"
+                          {drawTool !== "eraser"
                             ? drawPenType.name
                             : drawEraserType.name}
                         </span>
@@ -13570,14 +13671,24 @@ export function App() {
                         aria-label="描画モード"
                         aria-pressed={drawTool === "eraser"}
                         onClick={() =>
-                          switchDrawTool(drawTool === "pen" ? "eraser" : "pen")
+                          switchDrawTool(
+                            drawTool === "pen"
+                              ? "line"
+                              : drawTool === "line"
+                                ? "eraser"
+                                : "pen",
+                          )
                         }
                         className="flex flex-col items-center justify-center gap-0.5 px-1 py-0"
                         style={{ minHeight: "3.25rem" }}
                       >
                         <span className="text-xs font-semibold leading-none">モード</span>
                         <span className="text-sm font-semibold leading-tight">
-                          {drawTool === "eraser" ? "消しゴム" : "ペン"}
+                          {drawTool === "eraser"
+                            ? "消しゴム"
+                            : drawTool === "line"
+                              ? "直線"
+                              : "ペン"}
                         </span>
                       </button>
                     </div>
@@ -13609,12 +13720,12 @@ export function App() {
                       <div className="flex flex-col">
                         {(
                           [
-                            ["brightness", "明度"],
-                            ["saturation", "彩度"],
-                            ["contrast", "明暗差"],
-                            ["temperature", "色温度"],
+                            ["brightness", "明度", -50, 50, 5],
+                            ["saturation", "彩度", -100, 100, 10],
+                            ["contrast", "明暗", -50, 50, 5],
+                            ["temperature", "温度", -50, 50, 5],
                           ] as const
-                        ).map(([key, label], rowIdx) => (
+                        ).map(([key, label, rangeMin, rangeMax, rangeStep], rowIdx) => (
                           <div
                             key={key}
                             className="grid"
@@ -13625,9 +13736,9 @@ export function App() {
                             </span>
                             <input
                               type="range"
-                              min={-100}
-                              max={100}
-                              step={5}
+                              min={rangeMin}
+                              max={rangeMax}
+                              step={rangeStep}
                               value={filterTone[key]}
                               aria-label={`${label}の調整`}
                               onChange={(e) => {
@@ -13657,7 +13768,7 @@ export function App() {
                                 aria-label="色補正を確定"
                                 onClick={() => confirmFilter("tone")}
                                 className="flex items-center justify-center px-1 py-0 font-semibold"
-                                style={{ minHeight: "2.25rem" }}
+                                style={{ minHeight: "2.25rem", background: "var(--accent)", color: "var(--accent-text)" }}
                               >
                                 確定
                               </button>
@@ -13840,7 +13951,7 @@ export function App() {
                             aria-label="ブラーを確定"
                             onClick={() => confirmFilter("blur")}
                             className="flex items-center justify-center px-1 py-0 font-semibold"
-                            style={{ minHeight: "2.25rem" }}
+                            style={{ minHeight: "2.25rem", background: "var(--accent)", color: "var(--accent-text)" }}
                           >
                             確定
                           </button>
@@ -13922,7 +14033,7 @@ export function App() {
                             aria-label="モザイクを確定"
                             onClick={() => confirmFilter("mosaic")}
                             className="flex items-center justify-center px-1 py-0 font-semibold"
-                            style={{ minHeight: "2.25rem" }}
+                            style={{ minHeight: "2.25rem", background: "var(--accent)", color: "var(--accent-text)" }}
                           >
                             確定
                           </button>
@@ -13958,7 +14069,7 @@ export function App() {
                           disabled={lamaInpaint.isPending}
                           onClick={() => confirmEraser()}
                           className="flex items-center justify-center px-1 py-0 font-semibold disabled:opacity-50"
-                          style={{ minHeight: "2.25rem" }}
+                          style={{ minHeight: "2.25rem", background: "var(--accent)", color: "var(--accent-text)" }}
                         >
                           確定
                         </button>
@@ -13987,7 +14098,7 @@ export function App() {
                           style={{ gridTemplateColumns: "1fr 3fr 1fr", minHeight: "2.25rem" }}
                         >
                           <span className="self-center whitespace-nowrap px-2 font-semibold" style={{ fontSize: "0.7rem" }}>
-                            周辺減光 {dofVignette}
+                            減光 {dofVignette}
                           </span>
                           <input
                             type="range"
@@ -13995,7 +14106,7 @@ export function App() {
                             max={10}
                             step={1}
                             value={dofVignette}
-                            aria-label="周辺減光"
+                            aria-label="減光"
                             onChange={(e) => setDofVignette(Number(e.target.value))}
                             onPointerUp={() => updateDofPreview()}
                             className="min-w-0 w-full self-center"
@@ -14036,7 +14147,7 @@ export function App() {
                           style={{ gridTemplateColumns: "1fr 3fr 1fr", minHeight: "2.25rem" }}
                         >
                           <span className="self-center whitespace-nowrap px-2 font-semibold" style={{ fontSize: "0.7rem" }}>
-                            ぼかし強度 {dofStrength}
+                            強度 {dofStrength}
                           </span>
                           <input
                             type="range"
@@ -14044,7 +14155,7 @@ export function App() {
                             max={10}
                             step={0.5}
                             value={dofStrength}
-                            aria-label="ぼかし強度"
+                            aria-label="強度"
                             onChange={(e) => setDofStrength(Number(e.target.value))}
                             onPointerUp={() => updateDofPreview()}
                             className="min-w-0 w-full self-center"
@@ -14055,7 +14166,7 @@ export function App() {
                             aria-label="焦点深度を確定"
                             onClick={() => confirmDof()}
                             className="flex items-center justify-center px-1 py-0 font-semibold"
-                            style={{ minHeight: "2.25rem" }}
+                            style={{ minHeight: "2.25rem", background: "var(--accent)", color: "var(--accent-text)" }}
                           >
                             確定
                           </button>
@@ -15778,9 +15889,11 @@ export function App() {
                 {savedImages.map((s) => {
                   const isChecked = checkedSavedIds.includes(s.id);
                   const thumb = s.displayUrl ?? s.imageUrl;
+                  const previewing =
+                    editorSel?.kind === "saved" && editorSel.id === s.id;
                   return (
                   <li key={s.id} className="border-b border-[var(--border)]">
-                    <div className="flex w-full items-center gap-2 px-3 py-2">
+                    <div className="flex w-full items-center gap-2 px-3 py-2" data-preview-row={previewing || undefined} style={previewing ? { backgroundColor: "var(--surface-alt)" } : undefined}>
                       <label
                         className="flex shrink-0 cursor-pointer items-center gap-2 p-1"
                         onClick={(e) => e.stopPropagation()}
@@ -16008,9 +16121,11 @@ export function App() {
                   const locked = isSourceUpload(u.id);
                   const isChecked = checkedUploadIds.includes(u.id);
                   const thumb = u.thumbUrl ?? u.displayUrl ?? u.imageUrl;
+                  const previewing =
+                    editorSel?.kind === "upload" && editorSel.id === u.id;
                   return (
                   <li key={u.id} className="border-b border-[var(--border)]">
-                    <div className="flex w-full items-center gap-2 px-3 py-2">
+                    <div className="flex w-full items-center gap-2 px-3 py-2" data-preview-row={previewing || undefined} style={previewing ? { backgroundColor: "var(--surface-alt)" } : undefined}>
                       <label
                         className={`flex shrink-0 items-center gap-2 p-1 ${locked ? "" : "cursor-pointer"}`}
                         onClick={(e) => e.stopPropagation()}
