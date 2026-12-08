@@ -2465,6 +2465,22 @@ export function App() {
   // saved-image list when the visit started there — instead of
   // always landing on the Editor.
   const processReturnRef = useRef<PaneKey>("editor");
+  // Editor side-column (thumbnail area) long-press: a 500ms
+  // press that stays within 10px navigates to the list pane.
+  // The fired flag swallows the click the press would
+  // otherwise deliver to the thumbnail underneath (it expires
+  // on its own — on devices where a long-press delivers no
+  // click at all, the flag must not eat the next real tap).
+  const sideLongPressTimerRef = useRef<number | null>(null);
+  const sideLongPressStartRef = useRef<{ x: number; y: number } | null>(null);
+  const sideLongPressFiredRef = useRef(false);
+  const cancelSideLongPress = () => {
+    if (sideLongPressTimerRef.current != null) {
+      window.clearTimeout(sideLongPressTimerRef.current);
+      sideLongPressTimerRef.current = null;
+    }
+    sideLongPressStartRef.current = null;
+  };
   const [promptFocused, setPromptFocused] = useState(false);
   // Whether the software keyboard is actually up while the
   // prompt is focused, as tracked by the viewport watcher
@@ -11821,9 +11837,9 @@ export function App() {
               const floatBtnClass =
                 "flex items-center justify-center border rounded-[var(--radius)] disabled:opacity-50";
               const floatBtnStyle = {
-                width: "2.25rem",
-                height: "2.25rem",
-                minHeight: "2.25rem",
+                width: "2.7rem",
+                height: "2.7rem",
+                minHeight: "2.7rem",
               } as const;
               return (
                 <>
@@ -11857,7 +11873,7 @@ export function App() {
                           }),
                     }}
                   >
-                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                       <rect width="18" height="18" x="3" y="3" rx="2" ry="2" />
                       <circle cx="9" cy="9" r="2" />
                       <path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21" />
@@ -11876,7 +11892,7 @@ export function App() {
                         className={`${floatBtnClass} border-[var(--border)] bg-[var(--surface)] text-[var(--text)]`}
                         style={floatBtnStyle}
                       >
-                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                           <path d="M15.2 3a2 2 0 0 1 1.4.6l3.8 3.8a2 2 0 0 1 .6 1.4V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z" />
                           <path d="M17 21v-7a1 1 0 0 0-1-1H8a1 1 0 0 0-1 1v7" />
                           <path d="M7 3v4a1 1 0 0 0 1 1h7" />
@@ -11892,7 +11908,7 @@ export function App() {
                         className={`${floatBtnClass} border-[var(--border)] bg-[var(--surface)] text-[var(--text)]`}
                         style={floatBtnStyle}
                       >
-                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                           <path d="M4 7h16" />
                           <path d="M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2" />
                           <path d="M6.5 7l.8 12.2A1 1 0 0 0 8.3 20h7.4a1 1 0 0 0 1-0.8L17.5 7" />
@@ -12764,7 +12780,39 @@ export function App() {
                 role="group"
                 aria-label="履歴パネル"
               >
-                <div className="min-h-0 flex-1 overflow-y-auto">
+                <div
+                  className="min-h-0 flex-1 overflow-y-auto"
+                  style={{ userSelect: "none", WebkitTouchCallout: "none" }}
+                  onPointerDown={(e) => {
+                    if (!e.isPrimary || (e.pointerType === "mouse" && e.button !== 0)) return;
+                    cancelSideLongPress();
+                    sideLongPressStartRef.current = { x: e.clientX, y: e.clientY };
+                    sideLongPressTimerRef.current = window.setTimeout(() => {
+                      sideLongPressTimerRef.current = null;
+                      sideLongPressFiredRef.current = true;
+                      window.setTimeout(() => {
+                        sideLongPressFiredRef.current = false;
+                      }, 800);
+                      switchTab("history");
+                    }, 500);
+                  }}
+                  onPointerMove={(e) => {
+                    const st = sideLongPressStartRef.current;
+                    if (st && Math.hypot(e.clientX - st.x, e.clientY - st.y) > 10) {
+                      cancelSideLongPress();
+                    }
+                  }}
+                  onPointerUp={cancelSideLongPress}
+                  onPointerCancel={cancelSideLongPress}
+                  onClickCapture={(e) => {
+                    if (sideLongPressFiredRef.current) {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      sideLongPressFiredRef.current = false;
+                    }
+                  }}
+                  onContextMenu={(e) => e.preventDefault()}
+                >
                   {mergedPreview.map((item) => {
                     if (item.kind === "upload") {
                       const u = item.upload;
@@ -13772,7 +13820,7 @@ export function App() {
                                 aria-label="色補正を確定"
                                 onClick={() => confirmFilter("tone")}
                                 className="flex items-center justify-center px-1 py-0 font-semibold"
-                                style={{ minHeight: "2.25rem", background: "var(--accent)", color: "var(--accent-text)" }}
+                                style={{ minHeight: "2.25rem", margin: "0.25rem", borderRadius: "var(--radius)", background: "var(--accent2)", color: "var(--on-accent2)" }}
                               >
                                 確定
                               </button>
@@ -13955,7 +14003,7 @@ export function App() {
                             aria-label="ブラーを確定"
                             onClick={() => confirmFilter("blur")}
                             className="flex items-center justify-center px-1 py-0 font-semibold"
-                            style={{ minHeight: "2.25rem", background: "var(--accent)", color: "var(--accent-text)" }}
+                            style={{ minHeight: "2.25rem", margin: "0.25rem", borderRadius: "var(--radius)", background: "var(--accent2)", color: "var(--on-accent2)" }}
                           >
                             確定
                           </button>
@@ -14037,7 +14085,7 @@ export function App() {
                             aria-label="モザイクを確定"
                             onClick={() => confirmFilter("mosaic")}
                             className="flex items-center justify-center px-1 py-0 font-semibold"
-                            style={{ minHeight: "2.25rem", background: "var(--accent)", color: "var(--accent-text)" }}
+                            style={{ minHeight: "2.25rem", margin: "0.25rem", borderRadius: "var(--radius)", background: "var(--accent2)", color: "var(--on-accent2)" }}
                           >
                             確定
                           </button>
@@ -14073,7 +14121,7 @@ export function App() {
                           disabled={lamaInpaint.isPending}
                           onClick={() => confirmEraser()}
                           className="flex items-center justify-center px-1 py-0 font-semibold disabled:opacity-50"
-                          style={{ minHeight: "2.25rem", background: "var(--accent)", color: "var(--accent-text)" }}
+                          style={{ minHeight: "2.25rem", margin: "0.25rem", borderRadius: "var(--radius)", background: "var(--accent2)", color: "var(--on-accent2)" }}
                         >
                           確定
                         </button>
@@ -14170,7 +14218,7 @@ export function App() {
                             aria-label="焦点深度を確定"
                             onClick={() => confirmDof()}
                             className="flex items-center justify-center px-1 py-0 font-semibold"
-                            style={{ minHeight: "2.25rem", background: "var(--accent)", color: "var(--accent-text)" }}
+                            style={{ minHeight: "2.25rem", margin: "0.25rem", borderRadius: "var(--radius)", background: "var(--accent2)", color: "var(--on-accent2)" }}
                           >
                             確定
                           </button>
@@ -16286,8 +16334,8 @@ export function App() {
               popup is open. Both buttons centre their labels
               vertically with flex alignment. */}
           <div
-            className="flex items-center justify-between gap-2 px-3 py-2"
-            style={{ position: "relative", zIndex: 50 }}
+            className="grid items-center gap-2 px-3 py-2"
+            style={{ position: "relative", zIndex: 50, gridTemplateColumns: "1fr 2fr 2fr" }}
           >
             <button
               ref={sizeToggleRef}
@@ -16297,7 +16345,7 @@ export function App() {
               aria-expanded={sizePopupOpen}
               onClick={() => setSizePopupOpen((v) => !v)}
               className="relative flex shrink-0 items-center justify-center rounded-full border border-[var(--border)] bg-[var(--surface)] text-[var(--text)]"
-              style={{ width: "3.2rem", height: "3.2rem", minHeight: "3.2rem" }}
+              style={{ width: "3.2rem", height: "3.2rem", minHeight: "3.2rem", justifySelf: "start" }}
             >
               <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                 <path d="M8 3H5a2 2 0 0 0-2 2v3" />
@@ -16319,7 +16367,7 @@ export function App() {
                 />
               )}
             </button>
-            <div className="flex min-w-0 flex-1 flex-col items-center justify-center px-1 text-center">
+            <div className="flex min-w-0 flex-col items-center justify-center px-1 text-center">
               <span className={`max-w-full truncate text-sm font-medium leading-tight ${MONO}`}>
                 {`${width}×${height}`}
                 {sizeKey != null ? (
@@ -16342,7 +16390,7 @@ export function App() {
               onClick={submit}
               disabled={createJob.isPending || prompt.trim() === ""}
               className="flex shrink-0 items-center justify-center rounded-full disabled:opacity-50"
-              style={{ backgroundColor: "var(--accent2)", color: "var(--on-accent2)", width: "3.2rem", height: "3.2rem", minHeight: "3.2rem" }}
+              style={{ backgroundColor: "var(--accent2)", color: "var(--on-accent2)", width: "3.2rem", height: "3.2rem", minHeight: "3.2rem", justifySelf: "end" }}
             >
               <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
                 <path d="M8 5.5v13l11-6.5z" />
