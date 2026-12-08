@@ -3229,6 +3229,7 @@ export function App() {
   const [drawBrushChanging, setDrawBrushChanging] = useState(false);
   const [maskBrushChanging, setMaskBrushChanging] = useState(false);
   const [maskBlurChanging, setMaskBlurChanging] = useState(false);
+  const [maskBlurPopupOpen, setMaskBlurPopupOpen] = useState(false);
 
   const [drawPainted, setDrawPainted] = useState(false);
   // 画像加工 canvas stack (DOM, bottom to top): lower composite /
@@ -8663,6 +8664,8 @@ export function App() {
     // mask itself are left exactly as they were.
     markSettingsImmediate();
     switchPenTool("pen");
+    setMaskBlurPopupOpen(false);
+    setMaskBlurChanging(false);
   }
 
   function onExitPane(key: PaneKey) {
@@ -10888,7 +10891,7 @@ export function App() {
   }
 
   // Round 「<」 back button: the return route to the Editor hub,
-  // placed at the top-left of the Inpaint image area and at the
+  // placed at the top-right of the Inpaint image area and at the
   // top-left of the Parameter / History panes' first row. The
   // Inpaint instance is rendered at 1.5× the standard size (both
   // the button disc and its glyph); the Parameter / History
@@ -12123,10 +12126,11 @@ export function App() {
           </span>
         </div>
       )}
-      {/* Round 「<」 back button (top-left): returns to the Editor
-          hub. Shown whether or not an image is set, and painted
-          above the mask canvas. */}
-      <div className="absolute left-2 top-2 z-10">{inpaintBackToEditorButton}</div>
+      {/* Round 「<」 back button (top-right, like the process
+          pane): returns to the Editor hub. Shown whether or
+          not an image is set, and painted above the mask
+          canvas. */}
+      <div className="absolute right-2 top-2 z-10">{inpaintBackToEditorButton}</div>
       {/* Round trash button (bottom-right): clears the whole mask
           back to fully transparent in one tap, with no
           confirmation. Shown only while an image is set (there is
@@ -14865,66 +14869,92 @@ export function App() {
               {inpaintImageDisplay}
             </div>
             <div
-                className="flex shrink-0 items-stretch border-t border-[var(--border)] bg-[var(--surface)]"
+                className="relative grid shrink-0 border-t border-[var(--border)] bg-[var(--surface)]"
                 role="group"
                 aria-label="Inpaintパラメータ"
+                style={{ gridTemplateColumns: "2fr 2fr 4fr 2fr" }}
               >
+                {maskBlurPopupOpen && (
+                  <div
+                    className="absolute inset-x-2 z-20 grid grid-cols-4 border border-[var(--border)] bg-[var(--surface)] py-1"
+                    role="group"
+                    aria-label="ブラーの選択"
+                    style={{ bottom: "4rem" }}
+                  >
+                    {MASK_BLUR_SIZES.map((v) => {
+                      const selected = (Number(maskBlur) || 0) === v;
+                      return (
+                        <button
+                          key={v}
+                          type="button"
+                          aria-label={`ブラー ${v}`}
+                          aria-pressed={selected}
+                          onClick={() => {
+                            markSettingsImmediate();
+                            setMaskBlur(String(v));
+                            setMaskBlurPopupOpen(false);
+                            setMaskBlurChanging(false);
+                          }}
+                          className="flex w-full items-center justify-center px-1 py-0 text-center"
+                          style={{
+                            minHeight: "2.5rem",
+                            fontWeight: selected ? 700 : 400,
+                            backgroundColor: selected
+                              ? "var(--surface-alt)"
+                              : undefined,
+                          }}
+                        >
+                          <span className="text-xs">{v}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
                 <button
                   type="button"
-                  aria-label="変更範囲の切り替え"
+                  aria-label="選択範囲の切り替え"
                   aria-pressed={maskMode === "not masked"}
                   onClick={() => {
                     markSettingsImmediate();
                     setMaskMode((prev) => (prev === "masked" ? "not masked" : "masked"));
                   }}
-                  className="flex flex-1 flex-col items-center justify-center bg-[var(--surface)] px-1 py-0"
-                  style={{ minHeight: "2.5rem" }}
+                  className="flex flex-col items-center justify-center gap-0.5 px-1 py-0"
+                  style={{ minHeight: "3.25rem" }}
                 >
-                  <span className="text-[10px] leading-tight text-[var(--dim)]">変更範囲</span>
+                  <span className="text-xs font-semibold leading-none">選択範囲</span>
                   <span className={`text-sm font-semibold leading-tight ${MONO}`}>
                     {maskMode === "not masked" ? "outside" : "inside"}
                   </span>
                 </button>
-                <label
-                  className="flex flex-1 flex-col items-center justify-center gap-1 px-2 py-1"
-                  style={{ minHeight: "3.25rem", borderLeft: "1px solid var(--border)" }}
+                <button
+                  type="button"
+                  aria-label="ブラー"
+                  aria-pressed={maskBlurPopupOpen}
+                  onClick={() => {
+                    setMaskBlurChanging(!maskBlurPopupOpen);
+                    setMaskBlurPopupOpen((v) => !v);
+                  }}
+                  className="flex flex-col items-center justify-center gap-0.5 px-1 py-0"
+                  style={{ minHeight: "3.25rem" }}
                 >
-                  <span className="text-[10px] leading-tight text-[var(--dim)]">
-                    ブラー {maskBlur}
+                  <span className="text-xs font-semibold leading-none">ブラー</span>
+                  <span className="text-sm font-semibold leading-tight">
+                    {maskBlur}
                   </span>
-                  <input
-                    type="range"
-                    min={0}
-                    max={MASK_BLUR_SIZES.length - 1}
-                    step={1}
-                    aria-label="マスクのブラー値"
-                    value={nearestStepIndex(MASK_BLUR_SIZES, Number(maskBlur) || 0)}
-                    onChange={(e) => {
-                      markSettingsImmediate();
-                      const s = MASK_BLUR_SIZES[Number(e.target.value)];
-                      if (s != null) setMaskBlur(String(s));
-                    }}
-                    onPointerDown={() => setMaskBlurChanging(true)}
-                    onPointerUp={() => setMaskBlurChanging(false)}
-                    onLostPointerCapture={() => setMaskBlurChanging(false)}
-                    onFocus={() => setMaskBlurChanging(true)}
-                    onBlur={() => setMaskBlurChanging(false)}
-                    className="w-full min-w-0"
-                  />
-                </label>
+                </button>
                 <label
-                  className="flex flex-1 flex-col items-center justify-center gap-1 px-2 py-1"
-                  style={{ minHeight: "3.25rem", borderLeft: "1px solid var(--border)" }}
+                  className="flex flex-col items-center justify-center gap-0.5 px-2 py-0"
+                  style={{ minHeight: "3.25rem" }}
                 >
-                  <span className="text-[10px] leading-tight text-[var(--dim)]">
-                    線幅 {brushSize}
+                  <span className="text-xs font-semibold leading-none">
+                    太さ {brushSize}
                   </span>
                   <input
                     type="range"
                     min={0}
                     max={DRAW_BRUSH_SIZES.length - 1}
                     step={1}
-                    aria-label="マスクの線幅"
+                    aria-label="マスクの太さ"
                     value={nearestStepIndex(DRAW_BRUSH_SIZES, Number(brushSize) || 20)}
                     onChange={(e) => {
                       markSettingsImmediate();
@@ -14937,6 +14967,7 @@ export function App() {
                     onFocus={() => setMaskBrushChanging(true)}
                     onBlur={() => setMaskBrushChanging(false)}
                     className="w-full min-w-0"
+                    style={{ height: "1.25rem", minHeight: "1.25rem", padding: 0, margin: 0 }}
                   />
                 </label>
                 <button
@@ -14947,10 +14978,10 @@ export function App() {
                     markSettingsImmediate();
                     switchPenTool(penTool === "pen" ? "eraser" : "pen");
                   }}
-                  className="flex flex-1 flex-col items-center justify-center bg-[var(--surface)] px-1 py-0"
-                  style={{ minHeight: "2.5rem", borderLeft: "1px solid var(--border)" }}
+                  className="flex flex-col items-center justify-center gap-0.5 px-1 py-0"
+                  style={{ minHeight: "3.25rem" }}
                 >
-                  <span className="text-[10px] leading-tight text-[var(--dim)]">モード</span>
+                  <span className="text-xs font-semibold leading-none">モード</span>
                   <span className="text-sm font-semibold leading-tight">
                     {penTool === "eraser" ? "消しゴム" : "ペン"}
                   </span>
@@ -16175,11 +16206,13 @@ export function App() {
         )}
       </main>
 
-      {/* --- footer generate row (the only fixed bottom row —
-          there is no tab bar; shown on every pane except
-          History and Preview — the Preview pane's bottom row is
-          its thumbnail strip instead): generate button (about
-          2/3, its label doubles
+      {/* --- footer generate row (the Editor pane's own UI,
+          not shared: generation happens only here — the
+          Inpaint and Parameters panes no longer generate):
+          round buttons at both ends in the process pane's
+          menu form (left = size popup toggle, right =
+          generate), with the size / job-status text between
+          them (the generate label doubles
           as the job status display) + size popup toggle (about
           1/3, labelled with the current dimensions as
           "width×height"; a dot at its top-right corner flags
@@ -16191,7 +16224,7 @@ export function App() {
           the sizePopupOpen state). The row carries the Android
           safe-area bottom padding itself now that it is the
           bottom-most element. --- */}
-      {tab !== "history" && tab !== "preview" && tab !== "process" && (
+      {tab === "editor" && (
         <div
           className="relative border-t border-[var(--border)] bg-[var(--surface)]"
           style={{ paddingBottom: "env(safe-area-inset-bottom)" }}
@@ -16252,25 +16285,10 @@ export function App() {
               popup's toggle), and Generate stays tappable while the
               popup is open. Both buttons centre their labels
               vertically with flex alignment. */}
-          <div className="flex" style={{ position: "relative", zIndex: 50 }}>
-            <button
-              type="button"
-              onClick={submit}
-              disabled={createJob.isPending || prompt.trim() === ""}
-              className="flex min-w-0 flex-[2] items-center justify-center px-2 py-1 text-sm font-semibold disabled:opacity-50"
-              style={{ backgroundColor: "var(--accent2)", color: "var(--on-accent2)", height: "3.2rem", minHeight: "3.2rem" }}
-            >
-              {generateSubLabel != null ? (
-                <span className="flex min-w-0 flex-col items-center justify-center">
-                  <span className="leading-tight">{generateLabel}</span>
-                  <span className="max-w-full truncate text-[10px] font-normal leading-tight opacity-90">
-                    {generateSubLabel}
-                  </span>
-                </span>
-              ) : (
-                <span className="min-w-0 truncate">{generateLabel}</span>
-              )}
-            </button>
+          <div
+            className="flex items-center justify-between gap-2 px-3 py-2"
+            style={{ position: "relative", zIndex: 50 }}
+          >
             <button
               ref={sizeToggleRef}
               type="button"
@@ -16278,15 +16296,15 @@ export function App() {
               aria-haspopup="dialog"
               aria-expanded={sizePopupOpen}
               onClick={() => setSizePopupOpen((v) => !v)}
-              className="relative flex min-w-0 flex-1 flex-col items-center justify-center bg-[var(--surface)] px-2 py-1"
-              style={{ height: "3.2rem", minHeight: "3.2rem", borderLeft: "1px solid var(--border)" }}
+              className="relative flex shrink-0 items-center justify-center rounded-full border border-[var(--border)] bg-[var(--surface)] text-[var(--text)]"
+              style={{ width: "3.2rem", height: "3.2rem", minHeight: "3.2rem" }}
             >
-              <span className={`text-sm font-medium leading-tight ${MONO}`}>{`${width}×${height}`}</span>
-              {sizeKey != null && (
-                <span className={`text-[10px] leading-tight text-[var(--dim)] ${MONO}`}>
-                  {`${sizeKey} (${pixelSize ?? DEFAULT_PIXEL_SIZE}p)`}
-                </span>
-              )}
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M8 3H5a2 2 0 0 0-2 2v3" />
+                <path d="M16 3h3a2 2 0 0 1 2 2v3" />
+                <path d="M8 21H5a2 2 0 0 1-2-2v-3" />
+                <path d="M16 21h3a2 2 0 0 0 2-2v-3" />
+              </svg>
               {/* Size-mismatch dot (top-right corner): shown
                   only while a SOURCE image is set whose own
                   pixel size differs from the size selected
@@ -16296,10 +16314,39 @@ export function App() {
               {sizeMismatch && (
                 <span
                   aria-hidden="true"
-                  className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full"
+                  className="absolute right-0.5 top-0.5 h-2 w-2 rounded-full"
                   style={{ backgroundColor: "var(--accent2)" }}
                 />
               )}
+            </button>
+            <div className="flex min-w-0 flex-1 flex-col items-center justify-center px-1 text-center">
+              <span className={`max-w-full truncate text-sm font-medium leading-tight ${MONO}`}>
+                {`${width}×${height}`}
+                {sizeKey != null ? (
+                  <span className="text-[10px] text-[var(--dim)]">
+                    {` ・ ${sizeKey} (${pixelSize ?? DEFAULT_PIXEL_SIZE}p)`}
+                  </span>
+                ) : null}
+              </span>
+              {(generateSubLabel != null || generateLabel !== "生成") && (
+                <span className="max-w-full truncate text-[10px] leading-tight text-[var(--dim)]">
+                  {generateSubLabel != null
+                    ? `${generateLabel} ・ ${generateSubLabel}`
+                    : generateLabel}
+                </span>
+              )}
+            </div>
+            <button
+              type="button"
+              aria-label="生成"
+              onClick={submit}
+              disabled={createJob.isPending || prompt.trim() === ""}
+              className="flex shrink-0 items-center justify-center rounded-full disabled:opacity-50"
+              style={{ backgroundColor: "var(--accent2)", color: "var(--on-accent2)", width: "3.2rem", height: "3.2rem", minHeight: "3.2rem" }}
+            >
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <path d="M8 5.5v13l11-6.5z" />
+              </svg>
             </button>
           </div>
         </div>
