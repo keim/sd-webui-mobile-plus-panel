@@ -10692,7 +10692,12 @@ export function App() {
   // naming the phase the job died in, until the next
   // generation starts.
   const activeJob = activeJobs[0] ?? null;
-  let statusText = "";
+  // The generate capsule's two-line label (keim 2026-12-09):
+  // main = the phase — during sampling, 画像生成中（step/total)
+  // in exactly that form; sub (xs) = the whole elapsed time
+  // as a bare seconds count in parentheses.
+  let statusMain = "";
+  let statusSub = "";
   if (activeJob) {
     let phaseName = phaseLabel(activeJob) ?? statusLabel(activeJob);
     const live = liveProgress[activeJob.id];
@@ -10702,13 +10707,18 @@ export function App() {
         const step = live.done
           ? total
           : Math.min(Math.max(live.step, 0), total);
-        phaseName = `画像生成中(${step}/${total})`;
+        phaseName = `画像生成中（${step}/${total}）`;
       }
     }
-    statusText = `${phaseName} ・ 全体 ${fmtElapsed(activeJob.createdAt, now)}`;
+    statusMain = phaseName;
+    const sec = Math.max(
+      0,
+      Math.floor((now - new Date(activeJob.createdAt).getTime()) / 1000),
+    );
+    statusSub = `（${sec}）`;
   } else if (latestGen?.status === "failed") {
     const short = latestGen.phase ? PHASE_SHORT[latestGen.phase] : undefined;
-    statusText = short ? `失敗：${short}` : "失敗";
+    statusMain = short ? `失敗：${short}` : "失敗";
   }
 
   // The status area's second line: aspect ratio (the
@@ -16213,25 +16223,45 @@ export function App() {
               style={{ width: "3.2rem", height: "3.2rem", minHeight: "3.2rem", justifySelf: "center" }}
             >
               <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z" />
+                {[
+                  { tx: 7, ty: 0, op: 0.3 },
+                  { tx: 3.5, ty: 3.5, op: 0.55 },
+                  { tx: 0, ty: 7, op: 1 },
+                ].map(({ tx, ty, op }) => (
+                  <g key={tx} transform={`translate(${tx} ${ty}) scale(0.7)`} opacity={op}>
+                    <path d="M15.2 3a2 2 0 0 1 1.4.6l3.8 3.8a2 2 0 0 1 .6 1.4V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z" />
+                    <path d="M17 21v-7a1 1 0 0 0-1-1H8a1 1 0 0 0-1 1v7" />
+                    <path d="M7 3v4a1 1 0 0 0 1 1h7" />
+                  </g>
+                ))}
               </svg>
             </button>
             <button
               type="button"
               aria-label="テキストエディタのフォーカス切り替え"
+              aria-pressed={promptFocused}
+              onMouseDown={(e) => e.preventDefault()}
               onClick={() => {
                 const el = promptRef.current;
                 if (!el) return;
-                if (document.activeElement === el) el.blur();
+                if (promptFocused) el.blur();
                 else el.focus();
               }}
               className="flex shrink-0 items-center justify-center rounded-full border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] shadow-md"
               style={{ width: "3.2rem", height: "3.2rem", minHeight: "3.2rem", justifySelf: "center" }}
             >
-              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <rect x="2" y="6" width="20" height="12" rx="2" />
-                <path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M6 14h.01M18 14h.01M9 14h6" />
-              </svg>
+              {promptFocused ? (
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <rect x="2" y="4" width="20" height="11" rx="2" />
+                  <path d="M6 8h.01M10 8h.01M14 8h.01M18 8h.01M7 11.5h10" />
+                  <path d="M8 18.5l4 3 4-3" />
+                </svg>
+              ) : (
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <rect x="2" y="6" width="20" height="12" rx="2" />
+                  <path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M6 14h.01M18 14h.01M9 14h6" />
+                </svg>
+              )}
             </button>
             <button
               type="button"
@@ -16244,8 +16274,13 @@ export function App() {
               <svg className="shrink-0" width="22" height="22" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
                 <path d="M8 5.5v13l11-6.5z" />
               </svg>
-              {statusText && (
-                <span className="min-w-0 truncate text-xs">{statusText}</span>
+              {(statusMain || statusSub) && (
+                <span className="flex min-w-0 flex-col items-start leading-tight">
+                  <span className="max-w-full truncate text-sm">{statusMain}</span>
+                  {statusSub && (
+                    <span className="max-w-full truncate text-[10px] opacity-80">{statusSub}</span>
+                  )}
+                </span>
               )}
             </button>
             <button
@@ -16258,13 +16293,15 @@ export function App() {
               className="relative flex min-w-0 items-center justify-center gap-2 rounded-full border border-[var(--border)] bg-[var(--surface)] px-3 text-[var(--text)] shadow-md"
               style={{ width: "100%", height: "3.2rem", minHeight: "3.2rem", justifySelf: "stretch" }}
             >
-              <span className={`truncate text-sm font-medium ${MONO}`}>
-                {`${width}x${height}`}
-              </span>
-              <span className={`truncate text-xs text-[var(--dim)] ${MONO}`}>
-                {pixelCountText != null
-                  ? `${aspectText}（${pixelCountText}）`
-                  : aspectText}
+              <span className="flex min-w-0 flex-col items-center leading-tight">
+                <span className={`max-w-full truncate text-sm font-medium ${MONO}`}>
+                  {`${width}x${height}`}
+                </span>
+                <span className={`max-w-full truncate text-[10px] text-[var(--dim)] ${MONO}`}>
+                  {pixelCountText != null
+                    ? `${aspectText}（${pixelCountText}）`
+                    : aspectText}
+                </span>
               </span>
               {/* Size-mismatch dot (top-right corner): shown
                   only while a SOURCE image is set whose own
