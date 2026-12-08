@@ -9142,19 +9142,6 @@ export function App() {
                   return (
                   <li key={j.id} className="border-b border-[var(--border)]">
                     <div className="flex w-full items-center gap-2 px-3 py-2" data-preview-row={previewing || undefined} style={previewing ? { backgroundColor: "var(--surface-alt)" } : undefined}>
-                      <button
-                        type="button"
-                        aria-label={`履歴 ${j.id} の詳細情報`}
-                        onClick={() => openDetail("job", j.id)}
-                        className="flex shrink-0 items-center justify-center border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] rounded-full"
-                        style={{ width: "2.25rem", height: "2.25rem", minHeight: "2.25rem" }}
-                      >
-                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                          <circle cx="12" cy="12" r="10" />
-                          <path d="M12 16v-4" />
-                          <path d="M12 8h.01" />
-                        </svg>
-                      </button>
                       {/* The thumbnail is part of the
                           checkbox's tap target (keim
                           2026-12-06): it lives inside the
@@ -9217,6 +9204,19 @@ export function App() {
                         >
                           {statusLabel(j)}
                         </span>
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`履歴 ${j.id} の詳細情報`}
+                        onClick={() => openDetail("job", j.id)}
+                        className="flex shrink-0 items-center justify-center border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] rounded-full"
+                        style={{ width: "2.25rem", height: "2.25rem", minHeight: "2.25rem" }}
+                      >
+                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                          <circle cx="12" cy="12" r="10" />
+                          <path d="M12 16v-4" />
+                          <path d="M12 8h.01" />
+                        </svg>
                       </button>
                     </div>
                   </li>
@@ -10640,27 +10640,25 @@ export function App() {
     </div>
   );
 
-  // Generate button label = job status display (the old progress
-  // banner is gone), laid out in the fixed 3.2rem row. Idle:
-  // 「生成」. Running: two lines — 「生成中...」 at the button's
-  // normal font size, and underneath in xxs the current phase name
-  // and the total elapsed time, ticking every second via `now`.
-  // During the generating phase, once the live-progress state
-  // machine has observed sampling start, the phase name carries
-  // the counts as 「画像生成中(step/total)」 — step counts only,
-  // no percentage or ETA. The total is the one fixed at sampling
-  // start (falling back to the job's own steps setting when no
-  // total was captured), and once sampling is treated as complete
-  // the count reads (total/total). Until sampling starts (model
-  // loading, init-image encoding) the plain phase name shows.
-  // Completed: back to 「生成」. Failed: 「失敗：フェーズ名」
-  // naming the phase the job died in, until the next generation
-  // starts.
+  // Third line of the status display area = generation
+  // status (the old progress banner is gone). Running: the
+  // current phase name and the total elapsed time, ticking
+  // every second via `now` — the 「生成中...」 wording itself
+  // is not shown (keim 2026-12-08). During the generating
+  // phase, once the live-progress state machine has observed
+  // sampling start, the phase name carries the counts as
+  // 「画像生成中(step/total)」 — step counts only, no
+  // percentage or ETA. The total is the one fixed at sampling
+  // start (falling back to the job's own steps setting when
+  // no total was captured), and once sampling is treated as
+  // complete the count reads (total/total). Until sampling
+  // starts (model loading, init-image encoding) the plain
+  // phase name shows. Idle: blank. Failed: 「失敗：フェーズ名」
+  // naming the phase the job died in, until the next
+  // generation starts.
   const activeJob = activeJobs[0] ?? null;
-  let generateLabel = "生成";
-  let generateSubLabel: string | null = null;
+  let statusText = "";
   if (activeJob) {
-    generateLabel = "生成中...";
     let phaseName = phaseLabel(activeJob) ?? statusLabel(activeJob);
     const live = liveProgress[activeJob.id];
     if (activeJob.phase === "generating" && live?.started) {
@@ -10672,19 +10670,28 @@ export function App() {
         phaseName = `画像生成中(${step}/${total})`;
       }
     }
-    generateSubLabel = `${phaseName} ・ 全体 ${fmtElapsed(activeJob.createdAt, now)}`;
+    statusText = `${phaseName} ・ 全体 ${fmtElapsed(activeJob.createdAt, now)}`;
   } else if (latestGen?.status === "failed") {
     const short = latestGen.phase ? PHASE_SHORT[latestGen.phase] : undefined;
-    generateLabel = short ? `失敗：${short}` : "失敗";
+    statusText = short ? `失敗：${short}` : "失敗";
   }
 
-  // The status area's aspect line: the selected aspect
-  // preset's key, or the reduced ratio of the raw size.
+  // The status area's second line: aspect ratio (the
+  // selected preset's key, or the reduced ratio of the raw
+  // size) with the pixel count in parentheses. The pixel
+  // count is sqrt(total pixels) rounded at the ones digit
+  // (to the nearest ten), shown with a "p" suffix.
+  const widthNum = Number(width);
+  const heightNum = Number(height);
   const aspectText =
     sizeKey ??
-    (Number(width) > 0 && Number(height) > 0
-      ? reduceAspectRatio(Number(width), Number(height))
+    (widthNum > 0 && heightNum > 0
+      ? reduceAspectRatio(widthNum, heightNum)
       : "—");
+  const pixelCountText =
+    widthNum > 0 && heightNum > 0
+      ? `${Math.round(Math.sqrt(widthNum * heightNum) / 10) * 10}p`
+      : null;
 
   // Round 「<」 back button: the return route to the Editor hub,
   // placed at the top-right of the Inpaint image area and at the
@@ -11720,6 +11727,35 @@ export function App() {
                 </>
               );
             })()}
+          {/* A saved image on display (keim 2026-12-08): an
+              inverted save button at the bottom-right that
+              does nothing when tapped — it only signals
+              "already saved". */}
+          {editorSource.kind === "saved" && (
+            <div className="absolute bottom-2 right-2 z-10 flex gap-2">
+              <button
+                type="button"
+                aria-label="画像を保存"
+                data-save-inert="true"
+                onClick={(e) => e.stopPropagation()}
+                className="flex items-center justify-center border rounded-[var(--radius)]"
+                style={{
+                  width: "2.7rem",
+                  height: "2.7rem",
+                  minHeight: "2.7rem",
+                  backgroundColor: "var(--text)",
+                  color: "var(--surface)",
+                  borderColor: "var(--text)",
+                }}
+              >
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M15.2 3a2 2 0 0 1 1.4.6l3.8 3.8a2 2 0 0 1 .6 1.4V19a2 2 0 0 1-2 2H5a2 2 0 0 1 2-2z" />
+                  <path d="M17 21v-7a1 1 0 0 0-1-1H8a1 1 0 0 0-1 1v7" />
+                  <path d="M7 3v4a1 1 0 0 0 1 1h7" />
+                </svg>
+              </button>
+            </div>
+          )}
         </>
       ) : (
         <div className="absolute inset-0 flex items-center justify-center bg-[var(--surface-alt)]">
@@ -15566,7 +15602,7 @@ export function App() {
               userSelect: "none",
               WebkitUserSelect: "none",
               WebkitTouchCallout: "none",
-              gridTemplateRows: "auto 1fr",
+              gridTemplateRows: "auto 1fr auto",
               gridTemplateColumns: "minmax(0, 1fr)",
               // The generate row is hidden on this pane, so the
               // section itself is the bottom-most element and
@@ -15574,136 +15610,12 @@ export function App() {
               paddingBottom: "env(safe-area-inset-bottom)",
             }}
           >
-            {/* --- heading / operation row + pane tabs --- */}
+            {/* --- heading: title only. All operation buttons
+                (tabs / select-all / delete / back) live in
+                the bottom panel (keim 2026-12-08). --- */}
             <div className="border-b border-[var(--border)] px-3 py-1.5">
               <div className="flex items-center gap-1.5">
-                {backToEditorButton}
                 <h2 className="mr-auto text-sm font-semibold">生成履歴</h2>
-                {historyTab === "output" && history.length > 0 && (
-                  <>
-                    <button
-                      type="button"
-                      onClick={toggleSelectAllScoped}
-                      disabled={
-                        activeGroup
-                          ? (groupDeletable ?? []).length === 0
-                          : deletableJobs.length === 0
-                      }
-                      className="border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-sm font-medium disabled:opacity-50 rounded-[var(--radius)]"
-                      aria-label={
-                        (activeGroup ? allGroupSelected : allDeletableSelected)
-                          ? "全解除"
-                          : "全選択"
-                      }
-                    >
-                      {(activeGroup ? allGroupSelected : allDeletableSelected)
-                        ? "全解除"
-                        : "全選択"}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => { setDeleteError(null); setShowDeleteConfirm(true); }}
-                      disabled={checkedIds.length === 0 || deleteJobs.isPending}
-                      className="border px-3 py-2 text-sm font-medium disabled:opacity-50 rounded-[var(--radius)]"
-                      style={{ color: "var(--err)", borderColor: "var(--border)", backgroundColor: "var(--surface)" }}
-                      aria-label={`選択削除（${checkedIds.length}）`}
-                    >
-                      {`選択削除（${checkedIds.length}）`}
-                    </button>
-                  </>
-                )}
-                {historyTab === "saved" && savedImages.length > 0 && (
-                  <>
-                    <button
-                      type="button"
-                      onClick={toggleSelectAllSaved}
-                      className="border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-sm font-medium rounded-[var(--radius)]"
-                      aria-label={allSavedSelected ? "全解除" : "全選択"}
-                    >
-                      {allSavedSelected ? "全解除" : "全選択"}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => { setSavedDeleteError(null); setShowSavedDeleteConfirm(true); }}
-                      disabled={checkedSavedIds.length === 0 || deleteSaved.isPending}
-                      className="border px-3 py-2 text-sm font-medium disabled:opacity-50 rounded-[var(--radius)]"
-                      style={{ color: "var(--err)", borderColor: "var(--border)", backgroundColor: "var(--surface)" }}
-                      aria-label={`保存画像の選択削除（${checkedSavedIds.length}）`}
-                    >
-                      {`選択削除（${checkedSavedIds.length}）`}
-                    </button>
-                  </>
-                )}
-                {historyTab === "uploads" && uploadImages.length > 0 && (
-                  <>
-                    <button
-                      type="button"
-                      onClick={toggleSelectAllUploads}
-                      className="border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-sm font-medium rounded-[var(--radius)]"
-                      aria-label={allUploadsSelected ? "全解除" : "全選択"}
-                    >
-                      {allUploadsSelected ? "全解除" : "全選択"}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => { setUploadDeleteError(null); setShowUploadBulkDeleteConfirm(true); }}
-                      disabled={checkedUploadIds.length === 0 || deleteUploads.isPending}
-                      className="border px-3 py-2 text-sm font-medium disabled:opacity-50 rounded-[var(--radius)]"
-                      style={{ color: "var(--err)", borderColor: "var(--border)", backgroundColor: "var(--surface)" }}
-                      aria-label={`アップロード画像の選択削除（${checkedUploadIds.length}）`}
-                    >
-                      {`選択削除（${checkedUploadIds.length}）`}
-                    </button>
-                  </>
-                )}
-              </div>
-              {/* Pane-local tabs: 「出力」 is the generation history
-                  below as before; 「保存」 switches the list region
-                  to the saved-image list. This is NOT a revival of
-                  the hub navigation — it only switches this pane. */}
-              <div className="mt-1.5 flex" role="tablist" aria-label="一覧の切り替え">
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={historyTab === "output"}
-                  onClick={() => setHistoryTab("output")}
-                  className="flex-1 border border-[var(--border)] px-3 py-1.5 text-sm font-semibold rounded-l-[var(--radius)]"
-                  style={
-                    historyTab === "output"
-                      ? { backgroundColor: "var(--accent)", color: "var(--accent-text)" }
-                      : { backgroundColor: "var(--surface)", color: "var(--text)" }
-                  }
-                >
-                  出力
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={historyTab === "saved"}
-                  onClick={() => setHistoryTab("saved")}
-                  className="flex-1 border border-l-0 border-[var(--border)] px-3 py-1.5 text-sm font-semibold"
-                  style={
-                    historyTab === "saved"
-                      ? { backgroundColor: "var(--accent)", color: "var(--accent-text)" }
-                      : { backgroundColor: "var(--surface)", color: "var(--text)" }
-                  }
-                >
-                  保存
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={historyTab === "uploads"}
-                  onClick={() => setHistoryTab("uploads")}
-                  className="flex-1 border border-l-0 border-[var(--border)] px-3 py-1.5 text-sm font-semibold rounded-r-[var(--radius)]"
-                  style={
-                    historyTab === "uploads"
-                      ? { backgroundColor: "var(--accent)", color: "var(--accent-text)" }
-                      : { backgroundColor: "var(--surface)", color: "var(--text)" }
-                  }
-                >
-                  アップロード
-                </button>
               </div>
               {historyTab === "output" && activeGroup && (
                 <nav aria-label="パンくずリスト" className="mt-1.5 flex items-center gap-1 text-sm">
@@ -15736,6 +15648,7 @@ export function App() {
                   {saveError ?? saveNotice}
                 </p>
               )}
+            
             </div>
 
             {/* --- list region (only this region scrolls) --- */}
@@ -15785,19 +15698,6 @@ export function App() {
                   return (
                   <li key={s.id} className="border-b border-[var(--border)]">
                     <div className="flex w-full items-center gap-2 px-3 py-2" data-preview-row={previewing || undefined} style={previewing ? { backgroundColor: "var(--surface-alt)" } : undefined}>
-                      <button
-                        type="button"
-                        aria-label={`保存画像 ${s.name} の詳細情報`}
-                        onClick={() => openDetail("saved", s.id)}
-                        className="flex shrink-0 items-center justify-center border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] rounded-full"
-                        style={{ width: "2.25rem", height: "2.25rem", minHeight: "2.25rem" }}
-                      >
-                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                          <circle cx="12" cy="12" r="10" />
-                          <path d="M12 16v-4" />
-                          <path d="M12 8h.01" />
-                        </svg>
-                      </button>
                       <label
                         className="flex shrink-0 cursor-pointer items-center gap-2 p-1"
                         onClick={(e) => e.stopPropagation()}
@@ -15882,6 +15782,19 @@ export function App() {
                           </svg>
                         </DownloadButton>
                       )}
+                      <button
+                        type="button"
+                        aria-label={`保存画像 ${s.name} の詳細情報`}
+                        onClick={() => openDetail("saved", s.id)}
+                        className="flex shrink-0 items-center justify-center border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] rounded-full"
+                        style={{ width: "2.25rem", height: "2.25rem", minHeight: "2.25rem" }}
+                      >
+                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                          <circle cx="12" cy="12" r="10" />
+                          <path d="M12 16v-4" />
+                          <path d="M12 8h.01" />
+                        </svg>
+                      </button>
                     </div>
                   </li>
                   );
@@ -15912,19 +15825,6 @@ export function App() {
                   return (
                   <li key={u.id} className="border-b border-[var(--border)]">
                     <div className="flex w-full items-center gap-2 px-3 py-2" data-preview-row={previewing || undefined} style={previewing ? { backgroundColor: "var(--surface-alt)" } : undefined}>
-                      <button
-                        type="button"
-                        aria-label={`アップロード画像 ${u.fileName ?? u.storedName} の詳細情報`}
-                        onClick={() => openDetail("upload", u.id)}
-                        className="flex shrink-0 items-center justify-center border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] rounded-full"
-                        style={{ width: "2.25rem", height: "2.25rem", minHeight: "2.25rem" }}
-                      >
-                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                          <circle cx="12" cy="12" r="10" />
-                          <path d="M12 16v-4" />
-                          <path d="M12 8h.01" />
-                        </svg>
-                      </button>
                       <label
                         className={`flex shrink-0 items-center gap-2 p-1 ${locked ? "" : "cursor-pointer"}`}
                         onClick={(e) => e.stopPropagation()}
@@ -15962,6 +15862,19 @@ export function App() {
                           </span>
                         </span>
                       </button>
+                      <button
+                        type="button"
+                        aria-label={`アップロード画像 ${u.fileName ?? u.storedName} の詳細情報`}
+                        onClick={() => openDetail("upload", u.id)}
+                        className="flex shrink-0 items-center justify-center border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] rounded-full"
+                        style={{ width: "2.25rem", height: "2.25rem", minHeight: "2.25rem" }}
+                      >
+                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                          <circle cx="12" cy="12" r="10" />
+                          <path d="M12 16v-4" />
+                          <path d="M12 8h.01" />
+                        </svg>
+                      </button>
                     </div>
                   </li>
                   );
@@ -15969,6 +15882,139 @@ export function App() {
               </ul>
               </>
               )}
+            </div>
+            {/* --- bottom operation panel (keim 2026-12-08):
+                2 rows x 4 cols. Top row: the pane's tabs —
+                生成 (output) / アップロード / 保存 / blank.
+                Bottom row: 全選択 / blank / blank / 選択削除.
+                The buttons act on the active tab. The back
+                button sits under the panel. --- */}
+            <div className="border-t border-[var(--border)] px-3 py-2">
+              <div className="grid grid-cols-4 gap-1.5" role="group" aria-label="リスト操作パネル">
+                <div role="tablist" aria-label="一覧の切り替え" style={{ display: "contents" }}>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={historyTab === "output"}
+                    onClick={() => setHistoryTab("output")}
+                    className="border border-[var(--border)] px-3 py-2 text-sm font-semibold rounded-[var(--radius)]"
+                    style={
+                      historyTab === "output"
+                        ? { backgroundColor: "var(--accent)", color: "var(--accent-text)" }
+                        : { backgroundColor: "var(--surface)", color: "var(--text)" }
+                    }
+                  >
+                    生成
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={historyTab === "uploads"}
+                    onClick={() => setHistoryTab("uploads")}
+                    className="border border-[var(--border)] px-3 py-2 text-sm font-semibold rounded-[var(--radius)]"
+                    style={
+                      historyTab === "uploads"
+                        ? { backgroundColor: "var(--accent)", color: "var(--accent-text)" }
+                        : { backgroundColor: "var(--surface)", color: "var(--text)" }
+                    }
+                  >
+                    アップロード
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={historyTab === "saved"}
+                    onClick={() => setHistoryTab("saved")}
+                    className="border border-[var(--border)] px-3 py-2 text-sm font-semibold rounded-[var(--radius)]"
+                    style={
+                      historyTab === "saved"
+                        ? { backgroundColor: "var(--accent)", color: "var(--accent-text)" }
+                        : { backgroundColor: "var(--surface)", color: "var(--text)" }
+                    }
+                  >
+                    保存
+                  </button>
+                </div>
+                <span aria-hidden="true" />
+                <button
+                  type="button"
+                  onClick={
+                    historyTab === "output"
+                      ? toggleSelectAllScoped
+                      : historyTab === "saved"
+                        ? toggleSelectAllSaved
+                        : toggleSelectAllUploads
+                  }
+                  disabled={
+                    historyTab === "output"
+                      ? activeGroup
+                        ? (groupDeletable ?? []).length === 0
+                        : deletableJobs.length === 0
+                      : historyTab === "saved"
+                        ? savedImages.length === 0
+                        : uploadImages.length === 0
+                  }
+                  className="border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-sm font-medium disabled:opacity-50 rounded-[var(--radius)]"
+                  aria-label={
+                    (
+                      historyTab === "output"
+                        ? activeGroup
+                          ? allGroupSelected
+                          : allDeletableSelected
+                        : historyTab === "saved"
+                          ? allSavedSelected
+                          : allUploadsSelected
+                    )
+                      ? "全解除"
+                      : "全選択"
+                  }
+                >
+                  {(
+                    historyTab === "output"
+                      ? activeGroup
+                        ? allGroupSelected
+                        : allDeletableSelected
+                      : historyTab === "saved"
+                        ? allSavedSelected
+                        : allUploadsSelected
+                  )
+                    ? "全解除"
+                    : "全選択"}
+                </button>
+                <span aria-hidden="true" />
+                <span aria-hidden="true" />
+                <button
+                  type="button"
+                  onClick={
+                    historyTab === "output"
+                      ? () => { setDeleteError(null); setShowDeleteConfirm(true); }
+                      : historyTab === "saved"
+                        ? () => { setSavedDeleteError(null); setShowSavedDeleteConfirm(true); }
+                        : () => { setUploadDeleteError(null); setShowUploadBulkDeleteConfirm(true); }
+                  }
+                  disabled={
+                    historyTab === "output"
+                      ? checkedIds.length === 0 || deleteJobs.isPending
+                      : historyTab === "saved"
+                        ? checkedSavedIds.length === 0 || deleteSaved.isPending
+                        : checkedUploadIds.length === 0 || deleteUploads.isPending
+                  }
+                  className="border px-3 py-2 text-sm font-medium disabled:opacity-50 rounded-[var(--radius)]"
+                  style={{ color: "var(--err)", borderColor: "var(--border)", backgroundColor: "var(--surface)" }}
+                  aria-label={
+                    historyTab === "output"
+                      ? `選択削除（${checkedIds.length}）`
+                      : historyTab === "saved"
+                        ? `保存画像の選択削除（${checkedSavedIds.length}）`
+                        : `アップロード画像の選択削除（${checkedUploadIds.length}）`
+                  }
+                >
+                  {`選択削除（${historyTab === "output" ? checkedIds.length : historyTab === "saved" ? checkedSavedIds.length : checkedUploadIds.length}）`}
+                </button>
+              </div>
+              <div className="mt-2 flex items-center">
+                {backToEditorButton}
+              </div>
             </div>
           </section>
         )}
@@ -16090,26 +16136,19 @@ export function App() {
               )}
             </button>
             {/* Status display area (keim 2026-12-08): three
-                lines — size, aspect ratio, generation
-                status. */}
+                lines — width x height / aspect ratio (pixel
+                count) / generation status. */}
             <div className="flex min-w-0 flex-col items-center justify-center px-1 text-center">
               <span className={`max-w-full truncate text-sm font-medium leading-tight ${MONO}`}>
-                {`${width}×${height}`}
-                {sizeKey != null ? (
-                  <span className="text-[10px] text-[var(--dim)]">
-                    {` (${pixelSize ?? DEFAULT_PIXEL_SIZE}p)`}
-                  </span>
-                ) : null}
+                {`${width}x${height}`}
               </span>
               <span className={`max-w-full truncate text-[10px] leading-tight text-[var(--dim)] ${MONO}`}>
-                {aspectText}
+                {pixelCountText != null
+                  ? `${aspectText}（${pixelCountText}）`
+                  : aspectText}
               </span>
               <span className="max-w-full truncate text-[10px] leading-tight text-[var(--dim)]">
-                {generateSubLabel != null
-                  ? `${generateLabel} ・ ${generateSubLabel}`
-                  : generateLabel !== "生成"
-                    ? generateLabel
-                    : ""}
+                {statusText}
               </span>
             </div>
             <button
