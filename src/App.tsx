@@ -2281,19 +2281,24 @@ export function App() {
 
   // --- pane state ---
   const [tab, setTab] = useState<PaneKey>("editor");
-  // Where the process pane was entered from (keim 2026-12-07):
-  // leaving the process pane returns to THAT pane — e.g. the
-  // saved-image list when the visit started there — instead of
-  // always landing on the Editor.
-  const processReturnRef = useRef<PaneKey>("editor");
-  // The detail pane's target and where its back button
-  // returns to (the pane that was showing when it opened —
-  // the list pane or the main pane; keim 2026-12-08).
+  // Pane navigation is mirrored into the browser history
+  // (keim 2026-12-08): every pane switch pushes an entry,
+  // and the Android back button (popstate) walks the pane
+  // stack back. In-app back buttons call history.back()
+  // so the two can never disagree. This flag marks a
+  // switch that came FROM popstate (it must not push).
+  const historyPopRef = useRef(false);
+  // The detail pane's target (keim 2026-12-08).
   const [detailSel, setDetailSel] = useState<{
     kind: "job" | "upload" | "saved";
     id: number;
   } | null>(null);
-  const detailReturnRef = useRef<PaneKey>("history");
+  // The same target as a ref, so switchTab can store it
+  // in the history entry synchronously at open time.
+  const detailSelRef = useRef<{
+    kind: "job" | "upload" | "saved";
+    id: number;
+  } | null>(null);
   // Editor side-column (thumbnail area) long-press: a 500ms
   // press that stays within 10px navigates to the list pane.
   // The fired flag swallows the click the press would
@@ -2649,8 +2654,9 @@ export function App() {
         setEditorSel({ kind: "job", id: res.jobId });
       }
       // Panel closing / layer reset on the way out is
-      // onExitProcessPane's job (switchTab dispatches it).
-      switchTab(processReturnRef.current);
+      // onExitProcessPane's job (the popstate restore
+      // dispatches it through switchTab).
+      window.history.back();
     },
     onError: () => setEditError("加工結果を保存できませんでした。通信状態を確認してください。"),
   });
@@ -2715,7 +2721,7 @@ export function App() {
     if (processModifiedRef.current) {
       setExitConfirmOpen(true);
     } else {
-      switchTab(processReturnRef.current);
+      window.history.back();
     }
   }
 
@@ -6380,7 +6386,7 @@ export function App() {
   };
   const finishProcessTap = () => {
     clearProcessTapWait();
-    if (!anyProcessToolOpen()) switchTab(processReturnRef.current);
+    if (!anyProcessToolOpen()) window.history.back();
   };
 
   function onProcessAreaClick(e: React.MouseEvent<HTMLDivElement>) {
@@ -8525,12 +8531,6 @@ export function App() {
   }
 
   function switchTab(key: PaneKey) {
-    if (key === "process" && tab !== "process") {
-      processReturnRef.current = tab;
-    }
-    if (key === "detail" && tab !== "detail") {
-      detailReturnRef.current = tab;
-    }
     if (key !== tab) {
       onExitPane(tab);
       onEnterPane(key);
@@ -8540,7 +8540,42 @@ export function App() {
     setSizePopupOpen(false);
     setEditorPopup(null);
     setTab(key);
+    // Mirror the move into the history stack (unless this
+    // switch IS the popstate restore).
+    if (key !== tab && !historyPopRef.current) {
+      const state: {
+        mpPane: PaneKey;
+        detail?: { kind: "job" | "upload" | "saved"; id: number };
+      } = { mpPane: key };
+      if (key === "detail" && detailSelRef.current) {
+        state.detail = detailSelRef.current;
+      }
+      window.history.pushState(state, "");
+    }
   }
+
+  // popstate: the Android back button (and browser
+  // back/forward) restores the pane stored in the entry.
+  const switchTabRef = useRef(switchTab);
+  switchTabRef.current = switchTab;
+  useEffect(() => {
+    window.history.replaceState({ mpPane: "editor" }, "");
+    const onPopState = (e: PopStateEvent) => {
+      const st = e.state as {
+        mpPane?: PaneKey;
+        detail?: { kind: "job" | "upload" | "saved"; id: number } | null;
+      } | null;
+      historyPopRef.current = true;
+      if (st?.mpPane === "detail" && st.detail) {
+        detailSelRef.current = st.detail;
+        setDetailSel(st.detail);
+      }
+      switchTabRef.current(st?.mpPane ?? "editor");
+      historyPopRef.current = false;
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, []);
 
   // --- word prediction candidates for the prompt textarea ---
   const promptRef = useRef<HTMLTextAreaElement | null>(null);
@@ -10706,7 +10741,7 @@ export function App() {
       <button
         type="button"
         aria-label="Editorに戻る"
-        onClick={() => switchTab("editor")}
+        onClick={() => window.history.back()}
         className="flex shrink-0 items-center justify-center rounded-full border border-[var(--border)] bg-[var(--surface)] text-[var(--text)]"
         style={{ width: size, height: size, minHeight: size }}
       >
@@ -12324,6 +12359,7 @@ export function App() {
     };
   })();
   const openDetail = (kind: "job" | "upload" | "saved", id: number) => {
+    detailSelRef.current = { kind, id };
     setDetailSel({ kind, id });
     switchTab("detail");
   };
@@ -12345,7 +12381,7 @@ export function App() {
           <button
             type="button"
             aria-label="戻る"
-            onClick={() => switchTab(detailReturnRef.current)}
+            onClick={() => window.history.back()}
             className="absolute right-2 top-2 z-10 flex items-center justify-center rounded-full border border-[var(--border)] bg-[var(--surface)] text-[var(--text)]"
             style={{ width: "3.375rem", height: "3.375rem", minHeight: "3.375rem" }}
           >
@@ -13562,7 +13598,7 @@ export function App() {
                               aria-label="保存しないで戻る"
                               onClick={() => {
                                 setExitConfirmOpen(false);
-                                switchTab(processReturnRef.current);
+                                window.history.back();
                               }}
                               className="flex-1 border border-[var(--border)] bg-[var(--surface-alt)] px-4 py-2.5 text-sm font-medium rounded-[var(--radius)]"
                             >
