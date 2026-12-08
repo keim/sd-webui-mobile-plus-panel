@@ -16118,24 +16118,25 @@ export function App() {
         {tab === "detail" && detailPane}
       </main>
 
-      {/* --- footer generate row (the Editor pane's own UI,
-          not shared: generation happens only here — the
-          Inpaint and Parameters panes no longer generate):
-          round buttons at both ends in the process pane's
-          menu form (left = size popup toggle, right =
-          generate), with the size / job-status text between
-          them (the generate label doubles
-          as the job status display) + size popup toggle (about
-          1/3, labelled with the current dimensions as
-          "width×height"; a dot at its top-right corner flags
-          that those dimensions differ from the displayed
-          image's own pixel size). The size popup opens directly above
-          this row and never covers it; the size button itself
-          toggles it, and a tap anywhere outside the popup closes
-          it (the document-level outside-pointer-down handler at
-          the sizePopupOpen state). The row carries the Android
-          safe-area bottom padding itself now that it is the
-          bottom-most element. --- */}
+      {/* --- footer bottom menu (the Editor pane's own
+          UI, not shared: generation happens only here —
+          the Inpaint and Parameters panes no longer
+          generate): four columns at 1:1:2:2 (keim
+          2026-12-09), all with a soft shadow — saved-list
+          jump (white round float button, icon only) /
+          prompt focus toggle (white round float button,
+          icon only) / generate (red capsule: play icon +
+          generation status text) / size (white capsule:
+          "width x height" and aspect (pixel count) side
+          by side; the size popup's toggle, with a dot at
+          its top-right corner when the selected size
+          differs from the displayed image's own). The size
+          popup opens directly above this row and never
+          covers it; a tap anywhere outside the popup
+          closes it (the document-level outside-pointer-down
+          handler at the sizePopupOpen state). The row
+          carries the Android safe-area bottom padding
+          itself now that it is the bottom-most element. --- */}
       {tab === "editor" && (
         <div
           className="relative border-t border-[var(--border)] bg-[var(--surface)]"
@@ -16192,15 +16193,61 @@ export function App() {
           {formError && (
             <p className="px-3 pt-2 text-sm" style={{ color: "var(--err)" }} role="alert">{formError}</p>
           )}
-          {/* The popup opens above this row and never covers it:
-              the size button receives its own taps (it is the
-              popup's toggle), and Generate stays tappable while the
-              popup is open. Both buttons centre their labels
-              vertically with flex alignment. */}
+          {/* The popup opens above this row and never
+              covers it: the size capsule receives its own
+              taps (it is the popup's toggle), and Generate
+              stays tappable while the popup is open. */}
           <div
             className="grid items-center gap-2 px-3 py-2"
-            style={{ position: "relative", zIndex: 50, gridTemplateColumns: "1fr 2fr 2fr" }}
+            style={{ position: "relative", zIndex: 50, gridTemplateColumns: "1fr 1fr 2fr 2fr" }}
           >
+            <button
+              type="button"
+              aria-label="保存リスト表示"
+              onClick={() => {
+                setListGroup(null);
+                setHistoryTab("saved");
+                switchTab("history");
+              }}
+              className="flex shrink-0 items-center justify-center rounded-full border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] shadow-md"
+              style={{ width: "3.2rem", height: "3.2rem", minHeight: "3.2rem", justifySelf: "center" }}
+            >
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z" />
+              </svg>
+            </button>
+            <button
+              type="button"
+              aria-label="テキストエディタのフォーカス切り替え"
+              onClick={() => {
+                const el = promptRef.current;
+                if (!el) return;
+                if (document.activeElement === el) el.blur();
+                else el.focus();
+              }}
+              className="flex shrink-0 items-center justify-center rounded-full border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] shadow-md"
+              style={{ width: "3.2rem", height: "3.2rem", minHeight: "3.2rem", justifySelf: "center" }}
+            >
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <rect x="2" y="6" width="20" height="12" rx="2" />
+                <path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M6 14h.01M18 14h.01M9 14h6" />
+              </svg>
+            </button>
+            <button
+              type="button"
+              aria-label="生成"
+              onClick={submit}
+              disabled={createJob.isPending || prompt.trim() === ""}
+              className="flex min-w-0 items-center justify-center gap-1.5 rounded-full shadow-md disabled:opacity-50"
+              style={{ backgroundColor: "var(--accent2)", color: "var(--on-accent2)", width: "100%", height: "3.2rem", minHeight: "3.2rem", justifySelf: "stretch" }}
+            >
+              <svg className="shrink-0" width="22" height="22" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <path d="M8 5.5v13l11-6.5z" />
+              </svg>
+              {statusText && (
+                <span className="min-w-0 truncate text-xs">{statusText}</span>
+              )}
+            </button>
             <button
               ref={sizeToggleRef}
               type="button"
@@ -16208,15 +16255,17 @@ export function App() {
               aria-haspopup="dialog"
               aria-expanded={sizePopupOpen}
               onClick={() => setSizePopupOpen((v) => !v)}
-              className="relative flex shrink-0 items-center justify-center rounded-full border border-[var(--border)] bg-[var(--surface)] text-[var(--text)]"
-              style={{ width: "3.2rem", height: "3.2rem", minHeight: "3.2rem", justifySelf: "start" }}
+              className="relative flex min-w-0 items-center justify-center gap-2 rounded-full border border-[var(--border)] bg-[var(--surface)] px-3 text-[var(--text)] shadow-md"
+              style={{ width: "100%", height: "3.2rem", minHeight: "3.2rem", justifySelf: "stretch" }}
             >
-              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <path d="M8 3H5a2 2 0 0 0-2 2v3" />
-                <path d="M16 3h3a2 2 0 0 1 2 2v3" />
-                <path d="M8 21H5a2 2 0 0 1-2-2v-3" />
-                <path d="M16 21h3a2 2 0 0 0 2-2v-3" />
-              </svg>
+              <span className={`truncate text-sm font-medium ${MONO}`}>
+                {`${width}x${height}`}
+              </span>
+              <span className={`truncate text-xs text-[var(--dim)] ${MONO}`}>
+                {pixelCountText != null
+                  ? `${aspectText}（${pixelCountText}）`
+                  : aspectText}
+              </span>
               {/* Size-mismatch dot (top-right corner): shown
                   only while a SOURCE image is set whose own
                   pixel size differs from the size selected
@@ -16226,38 +16275,10 @@ export function App() {
               {sizeMismatch && (
                 <span
                   aria-hidden="true"
-                  className="absolute right-0.5 top-0.5 h-2 w-2 rounded-full"
+                  className="absolute right-2 top-1.5 h-2 w-2 rounded-full"
                   style={{ backgroundColor: "var(--accent2)" }}
                 />
               )}
-            </button>
-            {/* Status display area (keim 2026-12-08): three
-                lines — width x height / aspect ratio (pixel
-                count) / generation status. */}
-            <div className="flex min-w-0 flex-col items-center justify-center px-1 text-center">
-              <span className={`max-w-full truncate text-sm font-medium leading-tight ${MONO}`}>
-                {`${width}x${height}`}
-              </span>
-              <span className={`max-w-full truncate text-[10px] leading-tight text-[var(--dim)] ${MONO}`}>
-                {pixelCountText != null
-                  ? `${aspectText}（${pixelCountText}）`
-                  : aspectText}
-              </span>
-              <span className="max-w-full truncate text-[10px] leading-tight text-[var(--dim)]">
-                {statusText}
-              </span>
-            </div>
-            <button
-              type="button"
-              aria-label="生成"
-              onClick={submit}
-              disabled={createJob.isPending || prompt.trim() === ""}
-              className="flex items-center justify-center rounded-full disabled:opacity-50"
-              style={{ backgroundColor: "var(--accent2)", color: "var(--on-accent2)", width: "100%", height: "3.2rem", minHeight: "3.2rem", justifySelf: "stretch" }}
-            >
-              <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                <path d="M8 5.5v13l11-6.5z" />
-              </svg>
             </button>
           </div>
         </div>
