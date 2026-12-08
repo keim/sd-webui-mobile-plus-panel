@@ -10731,12 +10731,12 @@ export function App() {
   // Round 「<」 back button: the return route to the Editor hub,
   // placed at the top-right of the Inpaint image area and at the
   // top-left of the Parameter / History panes' first row. The
-  // Inpaint instance is rendered at 1.5× the standard size (both
-  // the button disc and its glyph); the Parameter / History
-  // instances keep the standard size.
-  const renderBackToEditorButton = (scale: number) => {
-    const size = `${2.25 * scale}rem`;
-    const glyph = 18 * scale;
+  // Instances render at the disc size passed in: standard
+  // 2.25rem (Parameter / History), 3.375rem (Inpaint),
+  // 3.2rem (the list pane's bottom bar).
+  const renderBackToEditorButton = (sizeRem: number) => {
+    const size = `${sizeRem}rem`;
+    const glyph = sizeRem * 8;
     return (
       <button
         type="button"
@@ -10761,8 +10761,11 @@ export function App() {
       </button>
     );
   };
-  const backToEditorButton = renderBackToEditorButton(1);
-  const inpaintBackToEditorButton = renderBackToEditorButton(1.5);
+  const backToEditorButton = renderBackToEditorButton(2.25);
+  const inpaintBackToEditorButton = renderBackToEditorButton(3.375);
+  // The list pane's back button matches the main pane's
+  // size button disc (3.2rem).
+  const listBackButton = renderBackToEditorButton(3.2);
 
   // --- Editor image display ---
   // The Editor pane's image area IS the control surface for the
@@ -12363,6 +12366,56 @@ export function App() {
     setDetailSel({ kind, id });
     switchTab("detail");
   };
+  // Clipboard copy for the detail pane's prompt fields:
+  // the async clipboard API where available, with a
+  // temporary-textarea fallback for plain-http origins.
+  const copyDetailText = async (text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      return;
+    } catch {
+      // fall through to the legacy path
+    }
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand("copy");
+    ta.remove();
+  };
+  const detailPromptField = (
+    label: string,
+    copyLabel: string,
+    value: string | null,
+  ) => (
+    <div>
+      <div className="flex items-center justify-between">
+        <span className="text-sm text-[var(--dim)]">{label}</span>
+        <button
+          type="button"
+          aria-label={copyLabel}
+          disabled={!value}
+          onClick={() => void copyDetailText(value ?? "")}
+          className="flex items-center justify-center rounded-full border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] disabled:opacity-50"
+          style={{ width: "2rem", height: "2rem", minHeight: "2rem" }}
+        >
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <rect x="9" y="9" width="12" height="12" rx="2" />
+            <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+          </svg>
+        </button>
+      </div>
+      <textarea
+        readOnly
+        aria-label={label}
+        value={value || "—"}
+        className={`mt-1 w-full rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] px-2 py-1.5 text-sm ${MONO}`}
+        style={{ height: "6rem" }}
+      />
+    </div>
+  );
   const detailPane = detailInfo && (
     <section aria-label="画像の詳細" className="flex min-h-0 flex-col">
       <div className="relative min-h-0 flex-1 overflow-y-auto">
@@ -12391,7 +12444,7 @@ export function App() {
             </svg>
           </button>
         </div>
-        <dl className={`space-y-0.5 px-3 py-3 text-sm ${MONO}`}>
+        <dl className={`space-y-0.5 px-3 pt-3 pb-1 text-sm ${MONO}`}>
           <div className="flex gap-2"><dt className="w-24 shrink-0 text-[var(--dim)]">ファイル名</dt><dd className="break-all">{detailInfo.fileName}</dd></div>
           <div className="flex gap-2"><dt className="w-24 shrink-0 text-[var(--dim)]">サイズ</dt><dd>{detailInfo.sizeText ?? "—"}</dd></div>
           <div className="flex gap-2"><dt className="w-24 shrink-0 text-[var(--dim)]">登録時刻</dt><dd>{detailInfo.createdAt ? fmtTime(detailInfo.createdAt) : "—"}</dd></div>
@@ -12401,9 +12454,11 @@ export function App() {
           <div className="flex gap-2"><dt className="w-24 shrink-0 text-[var(--dim)]">モード</dt><dd>{detailInfo.mode}</dd></div>
           <div className="flex gap-2"><dt className="w-24 shrink-0 text-[var(--dim)]">元データ</dt><dd>{detailInfo.parentText ?? "—"}</dd></div>
           <div className="flex gap-2"><dt className="w-24 shrink-0 text-[var(--dim)]">ルート</dt><dd>{detailInfo.rootText ?? "—"}</dd></div>
-          <div className="flex gap-2"><dt className="w-24 shrink-0 text-[var(--dim)]">positive prompt</dt><dd className="break-all">{detailInfo.prompt || "—"}</dd></div>
-          <div className="flex gap-2"><dt className="w-24 shrink-0 text-[var(--dim)]">negative prompt</dt><dd className="break-all">{detailInfo.negativePrompt || "—"}</dd></div>
         </dl>
+        <div className="space-y-3 px-3 pb-3">
+          {detailPromptField("positive prompt", "ポジティブプロンプトをコピー", detailInfo.prompt)}
+          {detailPromptField("negative prompt", "ネガティブプロンプトをコピー", detailInfo.negativePrompt)}
+        </div>
       </div>
     </section>
   );
@@ -15632,7 +15687,7 @@ export function App() {
         {/* ============ History pane: rows = heading / list (internal scroll) ============ */}
         {tab === "history" && (
           <section
-            aria-label="生成履歴"
+            aria-label="ファイルリスト"
             className="grid h-full min-h-0 min-w-0"
             style={{
               userSelect: "none",
@@ -15651,7 +15706,7 @@ export function App() {
                 the bottom panel (keim 2026-12-08). --- */}
             <div className="border-b border-[var(--border)] px-3 py-1.5">
               <div className="flex items-center gap-1.5">
-                <h2 className="mr-auto text-sm font-semibold">生成履歴</h2>
+                <h2 className="mr-auto text-sm font-semibold">ファイルリスト</h2>
               </div>
               {historyTab === "output" && activeGroup && (
                 <nav aria-label="パンくずリスト" className="mt-1.5 flex items-center gap-1 text-sm">
@@ -15919,21 +15974,22 @@ export function App() {
               </>
               )}
             </div>
-            {/* --- bottom operation panel (keim 2026-12-08):
-                2 rows x 4 cols. Top row: the pane's tabs —
-                生成 (output) / アップロード / 保存 / blank.
-                Bottom row: 全選択 / blank / blank / 選択削除.
-                The buttons act on the active tab. The back
-                button sits under the panel. --- */}
+            {/* --- bottom bar (keim 2026-12-08, replacing
+                the 2x4 panel): a narrow tab row — 生成 /
+                アップロード / 保存 — above a single row as
+                tall as the main pane's generate row: a round
+                back button (the size button's disc) at the
+                left, and a capsule button group in the
+                process menu's form holding 全選択 / 選択削除.
+                The buttons act on the active tab. --- */}
             <div className="border-t border-[var(--border)] px-3 py-2">
-              <div className="grid grid-cols-4 gap-1.5" role="group" aria-label="リスト操作パネル">
-                <div role="tablist" aria-label="一覧の切り替え" style={{ display: "contents" }}>
+              <div role="tablist" aria-label="一覧の切り替え" className="grid grid-cols-3 gap-1.5">
                   <button
                     type="button"
                     role="tab"
                     aria-selected={historyTab === "output"}
                     onClick={() => setHistoryTab("output")}
-                    className="border border-[var(--border)] px-3 py-2 text-sm font-semibold rounded-[var(--radius)]"
+                    className="border border-[var(--border)] px-3 py-1 text-sm font-semibold rounded-[var(--radius)]"
                     style={
                       historyTab === "output"
                         ? { backgroundColor: "var(--accent)", color: "var(--accent-text)" }
@@ -15947,7 +16003,7 @@ export function App() {
                     role="tab"
                     aria-selected={historyTab === "uploads"}
                     onClick={() => setHistoryTab("uploads")}
-                    className="border border-[var(--border)] px-3 py-2 text-sm font-semibold rounded-[var(--radius)]"
+                    className="border border-[var(--border)] px-3 py-1 text-sm font-semibold rounded-[var(--radius)]"
                     style={
                       historyTab === "uploads"
                         ? { backgroundColor: "var(--accent)", color: "var(--accent-text)" }
@@ -15961,7 +16017,7 @@ export function App() {
                     role="tab"
                     aria-selected={historyTab === "saved"}
                     onClick={() => setHistoryTab("saved")}
-                    className="border border-[var(--border)] px-3 py-2 text-sm font-semibold rounded-[var(--radius)]"
+                    className="border border-[var(--border)] px-3 py-1 text-sm font-semibold rounded-[var(--radius)]"
                     style={
                       historyTab === "saved"
                         ? { backgroundColor: "var(--accent)", color: "var(--accent-text)" }
@@ -15970,8 +16026,15 @@ export function App() {
                   >
                     保存
                   </button>
-                </div>
-                <span aria-hidden="true" />
+              </div>
+              <div className="mt-2 flex items-center gap-2">
+                {listBackButton}
+                <div
+                  role="group"
+                  aria-label="リスト操作パネル"
+                  className="flex flex-1 items-center gap-1 rounded-full border border-[var(--border)] bg-[var(--surface)] p-1 shadow-lg"
+                  style={{ height: "3.2rem" }}
+                >
                 <button
                   type="button"
                   onClick={
@@ -15990,7 +16053,8 @@ export function App() {
                         ? savedImages.length === 0
                         : uploadImages.length === 0
                   }
-                  className="border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-sm font-medium disabled:opacity-50 rounded-[var(--radius)]"
+                  className="h-full flex-1 rounded-full px-3 text-sm font-medium disabled:opacity-50"
+                  style={{ color: "var(--text)" }}
                   aria-label={
                     (
                       historyTab === "output"
@@ -16017,8 +16081,6 @@ export function App() {
                     ? "全解除"
                     : "全選択"}
                 </button>
-                <span aria-hidden="true" />
-                <span aria-hidden="true" />
                 <button
                   type="button"
                   onClick={
@@ -16035,8 +16097,8 @@ export function App() {
                         ? checkedSavedIds.length === 0 || deleteSaved.isPending
                         : checkedUploadIds.length === 0 || deleteUploads.isPending
                   }
-                  className="border px-3 py-2 text-sm font-medium disabled:opacity-50 rounded-[var(--radius)]"
-                  style={{ color: "var(--err)", borderColor: "var(--border)", backgroundColor: "var(--surface)" }}
+                  className="h-full flex-1 rounded-full px-3 text-sm font-medium disabled:opacity-50"
+                  style={{ color: "var(--err)" }}
                   aria-label={
                     historyTab === "output"
                       ? `選択削除（${checkedIds.length}）`
@@ -16047,9 +16109,7 @@ export function App() {
                 >
                   {`選択削除（${historyTab === "output" ? checkedIds.length : historyTab === "saved" ? checkedSavedIds.length : checkedUploadIds.length}）`}
                 </button>
-              </div>
-              <div className="mt-2 flex items-center">
-                {backToEditorButton}
+                </div>
               </div>
             </div>
           </section>
