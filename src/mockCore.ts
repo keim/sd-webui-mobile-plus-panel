@@ -224,6 +224,9 @@ function lineageForEdited(
 }
 function jobView(j: Rec) {
   const completed = j.status === "completed";
+  let up: Rec = {};
+  try { up = j.usedParams ? JSON.parse(j.usedParams) : {}; } catch { up = {}; }
+  if (!up || typeof up !== "object") up = {};
   return {
     id: j.id, kind: j.kind, status: j.status,
     phase: j.phase, phaseUpdatedAt: j.phaseUpdatedAt, model: j.model,
@@ -232,6 +235,8 @@ function jobView(j: Rec) {
     seedMode: j.seedMode, seedInput: j.seedInput, steps: j.steps,
     cfg: j.cfg, sampler: j.sampler, scheduler: j.scheduler,
     mode: j.mode,
+    edited: up.edited === true,
+    hasMask: "mask" in up,
     denoisingStrength: j.denoisingStrength,
     parentRef: j.parentRef ?? null, rootRef: j.rootRef ?? null,
     canSendToEditor: completed && !!j.imageKey,

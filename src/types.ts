@@ -31,6 +31,10 @@ export interface JobView {
   // Generation mode: "txt2img" | "img2img" (null on rows recorded
   // before the column existed; reads as txt2img).
   mode: string | null;
+  // Saved from the process pane (used_params marker).
+  edited: boolean;
+  // The run carried an inpaint mask (used_params payload copy).
+  hasMask: boolean;
   denoisingStrength: number | null;
   // True when this completed job's generated PNG has a recorded
   // host file path, so it can be sent to the Editor as an img2img

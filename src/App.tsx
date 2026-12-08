@@ -14,6 +14,15 @@ import {
 } from "./api";
 import perlinNoiseUrl from "./assets/perlin-256.png";
 import { loadTagDict, searchTagDict, type TagDictIndex } from "./tagdict";
+import {
+  applyPromptTemplate,
+  formatTemplateValue,
+  parseTemplateParams,
+  resolveRandomChoices,
+  styleSummary,
+  templateParamDefaults,
+  type TemplateValue,
+} from "./prompt";
 
 type Job = ApiResponse<"listJobs">["jobs"][number];
 type UploadImage = ApiResponse<"listUploadImages">["uploads"][number];
@@ -60,7 +69,7 @@ const RESIZE_MODES = [
   { value: 3, label: "Latent" },
 ] as const;
 
-type PaneKey = "editor" | "preview" | "inpaint" | "parameters" | "history" | "process";
+type PaneKey = "editor" | "preview" | "inpaint" | "parameters" | "history" | "process" | "detail";
 
 // --- 画像加工 drawing layers -------------------------------------------
 // A painted bounding box in natural pixels (upper bound, tracked
@@ -463,203 +472,6 @@ type TemplateRecord = {
   settings: SettingsSnapshot;
 };
 
-// --- Per-model positive prompt templates (2026-11-23) ---
-// Each template holds a positive prompt template; the final
-// positive prompt is the template with its %...% tokens replaced:
-//   %prompt%                  -> the prompt area's text, as-is.
-//                                When the template has no %prompt%
-//                                token, one is treated as standing
-//                                at the start, followed by a
-//                                newline (2026-11-26).
-//   %label:min:max:step:def%  -> a numeric parameter; one slider
-//                                per parameter appears in the
-//                                style （調整） popup, and the
-//                                token is replaced by its value
-//   %abc/def/ghi%             -> a single-choice parameter
-//                                (2026-11-26): option buttons in
-//                                the style popup; the picked
-//                                option is substituted, or
-//                                nothing when none is picked
-//   %abc,def,ghi%             -> a multi-choice parameter: any
-//                                number of options may be picked,
-//                                substituted comma-separated in
-//                                declaration order
-// Any other %...% token is left in the text untouched.
-type TemplateParam =
-  | { kind: "slider"; label: string; min: number; max: number; step: number; def: number }
-  | { kind: "choice"; key: string; options: string[]; multi: boolean };
-
-// A parameter's current value: a number for sliders, the picked
-// option ("" = none) for single choices, the picked options for
-// multi choices.
-type TemplateValue = number | string | string[];
-
-const TEMPLATE_PARAM_RE =
-  /^([^:]+):(-?\d+(?:\.\d+)?):(-?\d+(?:\.\d+)?):(-?\d+(?:\.\d+)?):(-?\d+(?:\.\d+)?)$/;
-
-function parseTemplateParamToken(token: string): TemplateParam | null {
-  const m = TEMPLATE_PARAM_RE.exec(token);
-  if (m) {
-    const label = m[1]!.trim();
-    const min = Number(m[2]);
-    const max = Number(m[3]);
-    const step = Number(m[4]);
-    const def = Number(m[5]);
-    if (!label || !(min < max) || !(step > 0)) return null;
-    return {
-      kind: "slider",
-      label, min, max, step,
-      def: Math.min(max, Math.max(min, def)),
-    };
-  }
-  const trimmed = token.trim();
-  if (trimmed.includes("/")) {
-    const options = trimmed.split("/").map((o) => o.trim()).filter((o) => o.length > 0);
-    if (options.length >= 2) {
-      return { kind: "choice", key: trimmed, options, multi: false };
-    }
-    return null;
-  }
-  if (trimmed.includes(",")) {
-    const options = trimmed.split(",").map((o) => o.trim()).filter((o) => o.length > 0);
-    if (options.length >= 2) {
-      return { kind: "choice", key: trimmed, options, multi: true };
-    }
-    return null;
-  }
-  return null;
-}
-
-function templateParamKey(p: TemplateParam): string {
-  return p.kind === "slider" ? p.label : p.key;
-}
-
-// The template's parameters, in order of first appearance,
-// deduplicated by label (sliders) or token text (choices).
-function parseTemplateParams(template: string): TemplateParam[] {
-  const out: TemplateParam[] = [];
-  const seen = new Set<string>();
-  for (const match of template.matchAll(/%([^%]+)%/g)) {
-    const p = parseTemplateParamToken(match[1]!);
-    if (p && !seen.has(templateParamKey(p))) {
-      seen.add(templateParamKey(p));
-      out.push(p);
-    }
-  }
-  return out;
-}
-
-// The default value of every parameter in a template: a slider's
-// def from the token syntax; choices start unselected.
-function templateParamDefaults(
-  template: string,
-): Record<string, TemplateValue> {
-  const out: Record<string, TemplateValue> = {};
-  for (const p of parseTemplateParams(template)) {
-    out[templateParamKey(p)] =
-      p.kind === "slider" ? p.def : p.multi ? [] : "";
-  }
-  return out;
-}
-
-// Value formatting for substitution and slider displays: rounded
-// to the step's decimal places, shortest form (1.20 -> "1.2",
-// 1 -> "1").
-function formatTemplateValue(v: number, step: number): string {
-  const stepText = String(step);
-  const decimals = stepText.includes(".")
-    ? stepText.split(".")[1]!.length
-    : 0;
-  return String(parseFloat(v.toFixed(Math.min(decimals, 10))));
-}
-
-// The substitution text of a choice parameter: the picked
-// option for single choice ("" when none or when the stored pick
-// is no longer among the options); for multi choice, the picked
-// options in declaration order, joined with ", ".
-function choiceSubstitution(
-  p: Extract<TemplateParam, { kind: "choice" }>,
-  v: TemplateValue | undefined,
-): string {
-  if (p.multi) {
-    const picked = Array.isArray(v)
-      ? v
-      : typeof v === "string" && v
-        ? [v]
-        : [];
-    const set = new Set(picked);
-    return p.options.filter((o) => set.has(o)).join(", ");
-  }
-  return typeof v === "string" && p.options.includes(v) ? v : "";
-}
-
-function applyPromptTemplate(
-  template: string,
-  content: string,
-  values: Record<string, TemplateValue>,
-): string {
-  // A template without %prompt% is treated as if "%prompt%" and
-  // a newline stood at its start (2026-11-26).
-  const effective = template.includes("%prompt%")
-    ? template
-    : `%prompt%\n${template}`;
-  return effective.replace(/%([^%]+)%/g, (whole, token: string) => {
-    if (token === "prompt") return content;
-    const p = parseTemplateParamToken(token);
-    if (!p) return whole;
-    if (p.kind === "choice") return choiceSubstitution(p, values[p.key]);
-    const raw = values[p.label];
-    const v = typeof raw === "number" ? raw : p.def;
-    const clamped = Math.min(p.max, Math.max(p.min, v));
-    return formatTemplateValue(clamped, p.step);
-  });
-}
-
-// Random choice syntax in the positive prompt, resolved
-// client-side at send time (keim 2026-12-05): "{a/b/c}"
-// adopts one of the "/"-separated options uniformly at
-// random; "{a,b,c}" adopts each ","-separated item with
-// 50% probability and joins the adopted ones with ","
-// (zero adoptions possible); "{word}" adopts the word
-// with 50% probability. When both separators appear, "/"
-// wins and "," is literal text. Empty options are allowed
-// ("{a/}" can adopt nothing). The editor text keeps the
-// syntax; only the payload prompt is resolved.
-function resolveRandomChoices(text: string): string {
-  return text.replace(/\{([^{}]*)\}/g, (_whole, inner: string) => {
-    if (inner.includes("/")) {
-      const options = inner.split("/");
-      return options[Math.floor(Math.random() * options.length)] ?? "";
-    }
-    if (inner.includes(",")) {
-      return inner
-        .split(",")
-        .filter(() => Math.random() < 0.5)
-        .filter((item) => item.trim() !== "")
-        .join(",");
-    }
-    return Math.random() < 0.5 ? inner : "";
-  });
-}
-
-// The style cell's summary text: the slider values only,
-// formatted and joined with commas (2026-11-27 — picked
-// choice texts are not composed into the label).
-function styleSummary(
-  params: TemplateParam[],
-  values: Record<string, TemplateValue>,
-): string {
-  const parts: string[] = [];
-  for (const p of params) {
-    if (p.kind === "slider") {
-      const raw = values[p.label];
-      parts.push(
-        formatTemplateValue(typeof raw === "number" ? raw : p.def, p.step),
-      );
-    }
-  }
-  return parts.join(",");
-}
 
 // Badge shown at the top-left of the image that is
 // currently adopted as the img2img source (元画像) in the
@@ -1127,6 +939,15 @@ function parseAspectPart(part: string): number {
 // Returns null when the block size is empty, non-numeric, or <= 0 —
 // the original's guard in _applyAspectSelection, in which case the
 // caller must not recalculate.
+// The reduced "W:H" text of a pixel size (for the generate
+// row's aspect line when no aspect preset is selected).
+function reduceAspectRatio(w: number, h: number): string {
+  const gcd = (a: number, b: number): number =>
+    b === 0 ? a : gcd(b, a % b);
+  const g = gcd(w, h) || 1;
+  return `${w / g}:${h / g}`;
+}
+
 function calculateAspectSize(
   sizeKey: string,
   pixelSize: number,
@@ -2465,6 +2286,14 @@ export function App() {
   // saved-image list when the visit started there — instead of
   // always landing on the Editor.
   const processReturnRef = useRef<PaneKey>("editor");
+  // The detail pane's target and where its back button
+  // returns to (the pane that was showing when it opened —
+  // the list pane or the main pane; keim 2026-12-08).
+  const [detailSel, setDetailSel] = useState<{
+    kind: "job" | "upload" | "saved";
+    id: number;
+  } | null>(null);
+  const detailReturnRef = useRef<PaneKey>("history");
   // Editor side-column (thumbnail area) long-press: a 500ms
   // press that stays within 10px navigates to the list pane.
   // The fired flag swallows the click the press would
@@ -2474,6 +2303,27 @@ export function App() {
   const sideLongPressTimerRef = useRef<number | null>(null);
   const sideLongPressStartRef = useRef<{ x: number; y: number } | null>(null);
   const sideLongPressFiredRef = useRef(false);
+  // Set when the side column's long-press navigates to the
+  // list pane: the finger is still down, and its eventual
+  // pointerup lands on the list pane, where it could start
+  // a text selection or poke a row (keim 2026-12-08). A
+  // document-level capture listener consumes that one
+  // pointerup.
+  const suppressPointerUpRef = useRef(false);
+  useEffect(() => {
+    const consume = (e: PointerEvent) => {
+      if (!suppressPointerUpRef.current) return;
+      suppressPointerUpRef.current = false;
+      e.preventDefault();
+      e.stopPropagation();
+    };
+    document.addEventListener("pointerup", consume, true);
+    document.addEventListener("pointercancel", consume, true);
+    return () => {
+      document.removeEventListener("pointerup", consume, true);
+      document.removeEventListener("pointercancel", consume, true);
+    };
+  }, []);
   const cancelSideLongPress = () => {
     if (sideLongPressTimerRef.current != null) {
       window.clearTimeout(sideLongPressTimerRef.current);
@@ -2869,17 +2719,6 @@ export function App() {
     }
   }
 
-  // 「Editorへ転送」 (history detail): make the job's generated image
-  // the Editor's current image and switch to the Editor pane.
-  // As a user image-list selection, it changes the image area's
-  // image only — the mode toggle and the img2img source
-  // selection are untouched.
-  function transferToEditor(job: Job) {
-    setUploadError(null);
-    setEditorFromJobId(job.id);
-    switchTab("editor");
-  }
-
   // History-panel preview tap (Editor pane): the same Editor
   // selection as 「Editorへ転送」 — the tapped image becomes the
   // Editor's current image — but WITHOUT moving panes: the user
@@ -2901,11 +2740,6 @@ export function App() {
     setEditorFromUploadId(upload.id);
   }
 
-  function transferUploadToEditor(upload: UploadImage) {
-    setUploadError(null);
-    setEditorFromUploadId(upload.id);
-    switchTab("editor");
-  }
 
   // File picked in the Editor: validate format/size client-side for
   // immediate feedback (the server re-validates), base64-encode,
@@ -2989,7 +2823,6 @@ export function App() {
   const [showTemplateDeleteConfirm, setShowTemplateDeleteConfirm] =
     useState(false);
   const [formError, setFormError] = useState<string | null>(null);
-  const [selectedId, setSelectedId] = useState<number | null>(null);
   const [checkedIds, setCheckedIds] = useState<number[]>([]);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
@@ -3013,12 +2846,9 @@ export function App() {
   useEffect(() => {
     if (historyTab !== "output") setListGroup(null);
   }, [historyTab]);
-  const [selectedUploadId, setSelectedUploadId] = useState<number | null>(null);
-  const [showUploadDeleteConfirm, setShowUploadDeleteConfirm] = useState(false);
   const [uploadDeleteError, setUploadDeleteError] = useState<string | null>(null);
   const [checkedUploadIds, setCheckedUploadIds] = useState<number[]>([]);
   const [showUploadBulkDeleteConfirm, setShowUploadBulkDeleteConfirm] = useState(false);
-  const [selectedSavedId, setSelectedSavedId] = useState<number | null>(null);
   const [checkedSavedIds, setCheckedSavedIds] = useState<number[]>([]);
   const [showSavedDeleteConfirm, setShowSavedDeleteConfirm] = useState(false);
   const [savedDeleteError, setSavedDeleteError] = useState<string | null>(null);
@@ -8698,6 +8528,9 @@ export function App() {
     if (key === "process" && tab !== "process") {
       processReturnRef.current = tab;
     }
+    if (key === "detail" && tab !== "detail") {
+      detailReturnRef.current = tab;
+    }
     if (key !== tab) {
       onExitPane(tab);
       onEnterPane(key);
@@ -9268,11 +9101,6 @@ export function App() {
     });
   }
 
-  const selected = useMemo(
-    () => genJobs.find((j) => j.id === selectedId) ?? null,
-    [genJobs, selectedId],
-  );
-
   const isDeletable = (j: Job) => j.status === "completed" || j.status === "failed";
   const deletableJobs = useMemo(
     () => history.filter((j) => isDeletable(j) && !isSourceJob(j.id)),
@@ -9314,6 +9142,19 @@ export function App() {
                   return (
                   <li key={j.id} className="border-b border-[var(--border)]">
                     <div className="flex w-full items-center gap-2 px-3 py-2" data-preview-row={previewing || undefined} style={previewing ? { backgroundColor: "var(--surface-alt)" } : undefined}>
+                      <button
+                        type="button"
+                        aria-label={`履歴 ${j.id} の詳細情報`}
+                        onClick={() => openDetail("job", j.id)}
+                        className="flex shrink-0 items-center justify-center border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] rounded-full"
+                        style={{ width: "2.25rem", height: "2.25rem", minHeight: "2.25rem" }}
+                      >
+                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                          <circle cx="12" cy="12" r="10" />
+                          <path d="M12 16v-4" />
+                          <path d="M12 8h.01" />
+                        </svg>
+                      </button>
                       {/* The thumbnail is part of the
                           checkbox's tap target (keim
                           2026-12-06): it lives inside the
@@ -9345,7 +9186,7 @@ export function App() {
                       </label>
                       <button
                         type="button"
-                        onClick={() => j.status === "completed" && setSelectedId(j.id === selectedId ? null : j.id)}
+                        onClick={() => j.status === "completed" && setEditorFromJobId(j.id)}
                         className="flex min-w-0 flex-1 items-center gap-2 text-left"
                         aria-label={`履歴 ${j.id}: ${title}（${statusLabel(j)}）`}
                       >
@@ -9925,9 +9766,6 @@ export function App() {
     onSuccess: (res, variables) => {
       setDeleteError(null);
       setCheckedIds([]);
-      if (selectedId != null && variables.includes(selectedId)) {
-        setSelectedId(null);
-      }
       if (
         res.ok &&
         editorSource.kind === "job" &&
@@ -10066,9 +9904,6 @@ export function App() {
       }
       setUploadError(null);
       setCheckedIds((prev) => prev.filter((id) => id !== jobId));
-      if (selectedId === jobId) {
-        setSelectedId(null);
-      }
       if (vars.next != null) {
         // Automatic load: the mode toggle keeps its side, as
         // always. The next image in the merged list may be an
@@ -10130,9 +9965,6 @@ export function App() {
         return;
       }
       setUploadError(null);
-      if (selectedUploadId === vars.uploadId) {
-        setSelectedUploadId(null);
-      }
       if (vars.next != null) {
         // Automatic load (no mode switch), same as the job
         // delete: the next image in the merged list may be a
@@ -10229,12 +10061,9 @@ export function App() {
         window.clearTimeout(timer);
       }
     },
-    onSuccess: (res, variables) => {
+    onSuccess: (res) => {
       setSavedDeleteError(null);
       setCheckedSavedIds([]);
-      if (selectedSavedId != null && variables.includes(selectedSavedId)) {
-        setSelectedSavedId(null);
-      }
       if (!res.ok) {
         setSavedDeleteError("削除できませんでした。");
       }
@@ -10302,51 +10131,6 @@ export function App() {
   // upload was the current source. Same 20s response-timeout
   // discipline as the other deletes; the dialog always closes
   // and the lists always refetch on settle.
-  const deleteUpload = useMutation({
-    mutationFn: async (uploadId: number) => {
-      let timer: number | undefined;
-      const timeout = new Promise<never>((_resolve, reject) => {
-        timer = window.setTimeout(
-          () => reject(new Error("delete-timeout")),
-          20000,
-        );
-      });
-      try {
-        return await Promise.race([api.deleteUploadImage({ uploadId }), timeout]);
-      } finally {
-        window.clearTimeout(timer);
-      }
-    },
-    onSuccess: (res, variables) => {
-      if (!res.ok || res.deleted === 0) {
-        setUploadDeleteError("削除できませんでした。");
-        return;
-      }
-      setUploadDeleteError(null);
-      if (selectedUploadId === variables) {
-        setSelectedUploadId(null);
-      }
-      if (
-        editorSource.kind === "upload" &&
-        editorSource.uploadId === variables
-      ) {
-        // The Editor's current image is gone (the server
-        // cleared the slot as well). The mode toggle is left
-        // as the user set it.
-      }
-    },
-    onError: (error) => {
-      setUploadDeleteError(
-        error instanceof Error && error.message === "delete-timeout"
-          ? "削除の応答がタイムアウトしました。一覧を再読み込みして、削除されたか確認してください。"
-          : "削除できませんでした。通信状態を確認してください。",
-      );
-    },
-    onSettled: () => {
-      setShowUploadDeleteConfirm(false);
-      void queryClient.invalidateQueries({ queryKey: ["uploadImages"] });
-    },
-  });
 
   // Upload-library bulk delete (History 「アップロード」 tab):
   // deleteUploadImage is a single-record action, so the bulk
@@ -10382,11 +10166,8 @@ export function App() {
         window.clearTimeout(timer);
       }
     },
-    onSuccess: (res, variables) => {
+    onSuccess: (res) => {
       setCheckedUploadIds([]);
-      if (selectedUploadId != null && variables.includes(selectedUploadId)) {
-        setSelectedUploadId(null);
-      }
       setUploadDeleteError(
         res.failed > 0
           ? `一部の画像（${res.failed}件）を削除できませんでした。`
@@ -10406,15 +10187,6 @@ export function App() {
     },
   });
 
-  const selectedUpload = useMemo(
-    () => uploadImages.find((u) => u.id === selectedUploadId) ?? null,
-    [uploadImages, selectedUploadId],
-  );
-
-  const selectedSaved = useMemo(
-    () => savedImages.find((s) => s.id === selectedSavedId) ?? null,
-    [savedImages, selectedSavedId],
-  );
   const allSavedSelected =
     savedImages.length > 0 &&
     savedImages.every((s) => checkedSavedIds.includes(s.id));
@@ -10905,6 +10677,14 @@ export function App() {
     const short = latestGen.phase ? PHASE_SHORT[latestGen.phase] : undefined;
     generateLabel = short ? `失敗：${short}` : "失敗";
   }
+
+  // The status area's aspect line: the selected aspect
+  // preset's key, or the reduced ratio of the raw size.
+  const aspectText =
+    sizeKey ??
+    (Number(width) > 0 && Number(height) > 0
+      ? reduceAspectRatio(Number(width), Number(height))
+      : "—");
 
   // Round 「<」 back button: the return route to the Editor hub,
   // placed at the top-right of the Inpaint image area and at the
@@ -11651,7 +11431,7 @@ export function App() {
                 (editorSource.kind === "upload" &&
                   editorSource.uploadId != null);
               const itemCount =
-                2 + (editorSource.imageUrl ? 1 : 0) + (canSaveDelete ? 2 : 0);
+                3 + (editorSource.imageUrl ? 1 : 0) + (canSaveDelete ? 2 : 0);
               const menuRowClass =
                 "flex w-full items-center gap-3 px-3 py-0 text-left text-sm disabled:opacity-50";
               const menuRowStyle = { minHeight: "2.75rem" } as const;
@@ -11744,6 +11524,25 @@ export function App() {
                       <path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21" />
                     </svg>
                     <span>元画像に採用</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    aria-label="詳細情報"
+                    disabled={!editorSel}
+                    onClick={() => {
+                      closeEditorImageMenu();
+                      if (editorSel) openDetail(editorSel.kind, editorSel.id);
+                    }}
+                    className={menuRowClass}
+                    style={menuRowStyle}
+                  >
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="shrink-0">
+                      <circle cx="12" cy="12" r="10" />
+                      <path d="M12 16v-4" />
+                      <path d="M12 8h.01" />
+                    </svg>
+                    <span>詳細情報</span>
                   </button>
                   {editorSource.imageUrl && (
                     <DownloadButton
@@ -12369,6 +12168,174 @@ export function App() {
     </div>
   ) : null;
 
+  // --- detail pane (keim 2026-12-08): one pane for every
+  // image kind, the same fields in the same format under a
+  // preview image. Reached from the list rows' detail
+  // buttons and the Editor context menu; the back button
+  // (top-right, the process pane's form) returns to the
+  // pane it was opened from. ---
+  const formatDetailRef = (ref: string | null | undefined): string | null => {
+    if (!ref) return null;
+    const m = /^(job|upload|saved):(\d+)$/.exec(ref);
+    if (!m) return ref;
+    return `${m[1] === "job" ? "履歴" : m[1] === "upload" ? "アップロード" : "保存"} ${m[2]}`;
+  };
+  type DetailInfo = {
+    imageUrl: string | null;
+    displayUrl: string | null;
+    alt: string;
+    fileName: string;
+    sizeText: string | null;
+    createdAt: string | null;
+    idText: string;
+    seed: number | null;
+    model: string | null;
+    mode: string;
+    parentText: string | null;
+    rootText: string | null;
+    prompt: string | null;
+    negativePrompt: string | null;
+  };
+  const detailInfo: DetailInfo | null = (() => {
+    if (!detailSel) return null;
+    if (detailSel.kind === "job") {
+      const j = history.find((x) => x.id === detailSel.id);
+      if (!j) return null;
+      return {
+        imageUrl: j.imageUrl,
+        displayUrl: j.displayUrl,
+        alt: `生成画像 seed ${j.resultSeed ?? ""}`,
+        fileName: `${j.id}.png`,
+        sizeText: j.width != null && j.height != null ? `${j.width}×${j.height}` : null,
+        createdAt: j.createdAt,
+        idText: String(j.id),
+        seed: j.resultSeed,
+        model: j.model,
+        mode: j.edited ? "edited" : j.mode === "img2img" && j.hasMask ? "inpaint" : (j.mode ?? "txt2img"),
+        parentText: formatDetailRef(j.parentRef),
+        rootText: formatDetailRef(j.rootRef),
+        prompt: j.prompt,
+        negativePrompt: j.negativePrompt,
+      };
+    }
+    if (detailSel.kind === "upload") {
+      const u = uploadImages.find((x) => x.id === detailSel.id);
+      if (!u) return null;
+      return {
+        imageUrl: u.imageUrl,
+        displayUrl: u.displayUrl,
+        alt: `アップロード画像 ${u.fileName ?? u.storedName}`,
+        fileName: u.fileName ?? u.storedName,
+        sizeText: u.width != null && u.height != null ? `${u.width}×${u.height}` : null,
+        createdAt: u.createdAt,
+        idText: String(u.id),
+        seed: u.resultSeed,
+        model: u.model,
+        mode: "uploaded",
+        parentText: null,
+        rootText: `アップロード ${u.id}`,
+        prompt: u.prompt,
+        negativePrompt: u.negativePrompt,
+      };
+    }
+    const s = savedImages.find((x) => x.id === detailSel.id);
+    if (!s) return null;
+    const originJob =
+      s.sourceKind === "job" && s.sourceJobId != null
+        ? history.find((x) => x.id === s.sourceJobId) ?? null
+        : null;
+    const originUpload =
+      s.sourceKind === "upload" && s.sourceUploadId != null
+        ? uploadImages.find((x) => x.id === s.sourceUploadId) ?? null
+        : null;
+    return {
+      imageUrl: s.imageUrl,
+      displayUrl: s.displayUrl,
+      alt: `保存画像 ${s.name}`,
+      fileName: `${s.name}.${s.fileExt}`,
+      sizeText:
+        originJob?.width != null && originJob?.height != null
+          ? `${originJob.width}×${originJob.height}`
+          : originUpload?.width != null && originUpload?.height != null
+            ? `${originUpload.width}×${originUpload.height}`
+            : null,
+      createdAt: s.createdAt,
+      idText: String(s.id),
+      seed: s.seed,
+      model: originJob ? originJob.model : (originUpload?.model ?? null),
+      mode: originJob
+        ? originJob.edited
+          ? "edited"
+          : originJob.mode === "img2img" && originJob.hasMask
+            ? "inpaint"
+            : (originJob.mode ?? "txt2img")
+        : originUpload
+          ? "uploaded"
+          : "—",
+      parentText:
+        s.sourceKind === "job" && s.sourceJobId != null
+          ? `履歴 ${s.sourceJobId}`
+          : s.sourceKind === "upload" && s.sourceUploadId != null
+            ? `アップロード ${s.sourceUploadId}`
+            : null,
+      rootText: originJob
+        ? formatDetailRef(originJob.rootRef)
+        : originUpload
+          ? `アップロード ${originUpload.id}`
+          : `保存 ${s.id}`,
+      prompt: originJob?.prompt ?? originUpload?.prompt ?? null,
+      negativePrompt: originJob?.negativePrompt ?? originUpload?.negativePrompt ?? null,
+    };
+  })();
+  const openDetail = (kind: "job" | "upload" | "saved", id: number) => {
+    setDetailSel({ kind, id });
+    switchTab("detail");
+  };
+  const detailPane = detailInfo && (
+    <section aria-label="画像の詳細" className="flex min-h-0 flex-col">
+      <div className="relative min-h-0 flex-1 overflow-y-auto">
+        <div className="relative">
+          {detailInfo.displayUrl ?? detailInfo.imageUrl ? (
+            <img
+              src={detailInfo.displayUrl ?? detailInfo.imageUrl ?? undefined}
+              alt={detailInfo.alt}
+              className="block w-full"
+            />
+          ) : (
+            <div className="flex h-48 items-center justify-center bg-[var(--surface-alt)] text-sm text-[var(--dim)]">
+              画像なし
+            </div>
+          )}
+          <button
+            type="button"
+            aria-label="戻る"
+            onClick={() => switchTab(detailReturnRef.current)}
+            className="absolute right-2 top-2 z-10 flex items-center justify-center rounded-full border border-[var(--border)] bg-[var(--surface)] text-[var(--text)]"
+            style={{ width: "3.375rem", height: "3.375rem", minHeight: "3.375rem" }}
+          >
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" aria-hidden="true">
+              <path d="M6 6l12 12" />
+              <path d="M18 6L6 18" />
+            </svg>
+          </button>
+        </div>
+        <dl className={`space-y-0.5 px-3 py-3 text-sm ${MONO}`}>
+          <div className="flex gap-2"><dt className="w-24 shrink-0 text-[var(--dim)]">ファイル名</dt><dd className="break-all">{detailInfo.fileName}</dd></div>
+          <div className="flex gap-2"><dt className="w-24 shrink-0 text-[var(--dim)]">サイズ</dt><dd>{detailInfo.sizeText ?? "—"}</dd></div>
+          <div className="flex gap-2"><dt className="w-24 shrink-0 text-[var(--dim)]">登録時刻</dt><dd>{detailInfo.createdAt ? fmtTime(detailInfo.createdAt) : "—"}</dd></div>
+          <div className="flex gap-2"><dt className="w-24 shrink-0 text-[var(--dim)]">jobid</dt><dd>{detailInfo.idText}</dd></div>
+          <div className="flex gap-2"><dt className="w-24 shrink-0 text-[var(--dim)]">seed</dt><dd>{detailInfo.seed ?? "—"}</dd></div>
+          <div className="flex gap-2"><dt className="w-24 shrink-0 text-[var(--dim)]">モデル</dt><dd className="break-all">{detailInfo.model ?? "—"}</dd></div>
+          <div className="flex gap-2"><dt className="w-24 shrink-0 text-[var(--dim)]">モード</dt><dd>{detailInfo.mode}</dd></div>
+          <div className="flex gap-2"><dt className="w-24 shrink-0 text-[var(--dim)]">元データ</dt><dd>{detailInfo.parentText ?? "—"}</dd></div>
+          <div className="flex gap-2"><dt className="w-24 shrink-0 text-[var(--dim)]">ルート</dt><dd>{detailInfo.rootText ?? "—"}</dd></div>
+          <div className="flex gap-2"><dt className="w-24 shrink-0 text-[var(--dim)]">positive prompt</dt><dd className="break-all">{detailInfo.prompt || "—"}</dd></div>
+          <div className="flex gap-2"><dt className="w-24 shrink-0 text-[var(--dim)]">negative prompt</dt><dd className="break-all">{detailInfo.negativePrompt || "—"}</dd></div>
+        </dl>
+      </div>
+    </section>
+  );
+
   return (
     <div
       className="grid overflow-hidden bg-[var(--bg)] text-[var(--text)]"
@@ -12793,6 +12760,10 @@ export function App() {
                       window.setTimeout(() => {
                         sideLongPressFiredRef.current = false;
                       }, 800);
+                      suppressPointerUpRef.current = true;
+                      window.setTimeout(() => {
+                        suppressPointerUpRef.current = false;
+                      }, 1500);
                       switchTab("history");
                     }, 500);
                   }}
@@ -15592,6 +15563,9 @@ export function App() {
             aria-label="生成履歴"
             className="grid h-full min-h-0 min-w-0"
             style={{
+              userSelect: "none",
+              WebkitUserSelect: "none",
+              WebkitTouchCallout: "none",
               gridTemplateRows: "auto 1fr",
               gridTemplateColumns: "minmax(0, 1fr)",
               // The generate row is hidden on this pane, so the
@@ -15768,123 +15742,6 @@ export function App() {
             <div className="min-h-0 overflow-y-auto">
               {historyTab === "output" && (
               <>
-              {/* selected job detail */}
-              {selected != null && selected.status === "completed" && (
-                <div className="border-b border-[var(--border)] px-3 py-2" aria-label="生成結果の詳細">
-                  <div className="flex items-center justify-between gap-3">
-                    <h3 className="text-base font-semibold">生成結果</h3>
-                    <button
-                      type="button"
-                      onClick={() => setSelectedId(null)}
-                      className="border border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 text-sm rounded-[var(--radius)]"
-                    >
-                      閉じる
-                    </button>
-                  </div>
-                  {selected.imageUrl && (
-                    <img
-                      src={selected.displayUrl ?? selected.imageUrl}
-                      alt={`生成画像 seed ${selected.resultSeed ?? ""}`}
-                      className="mt-2 w-full border border-[var(--border)]"
-                    />
-                  )}
-                  <dl className={`mt-2 space-y-0.5 text-sm ${MONO}`}>
-                    <div className="flex gap-2"><dt className="text-[var(--dim)] shrink-0">seed</dt><dd>{selected.resultSeed ?? "—"}</dd></div>
-                    <div className="flex gap-2"><dt className="text-[var(--dim)] shrink-0">テンプレート</dt><dd>{jobModelLabel(selected.model)}</dd></div>
-                    <div className="flex gap-2"><dt className="text-[var(--dim)] shrink-0">サイズ</dt><dd>{selected.width}×{selected.height}</dd></div>
-                    {selected.mode === "img2img" && (
-                      <div className="flex gap-2">
-                        <dt className="text-[var(--dim)] shrink-0">処理</dt>
-                        <dd>{`img2img（denoise ${selected.denoisingStrength ?? "—"}）`}</dd>
-                      </div>
-                    )}
-                    {selected.negativePrompt != null && (
-                      <div className="flex gap-2">
-                        <dt className="text-[var(--dim)] shrink-0">ネガティブ</dt>
-                        <dd className="break-all">{selected.negativePrompt || "（空）"}</dd>
-                      </div>
-                    )}
-                    {selected.loraHashes && (
-                      <div className="flex gap-2"><dt className="text-[var(--dim)] shrink-0">LoRA</dt><dd className="break-all">{selected.loraHashes}</dd></div>
-                    )}
-                    <div className="flex gap-2"><dt className="text-[var(--dim)] shrink-0">時刻</dt><dd>{fmtTime(selected.createdAt)}</dd></div>
-                  </dl>
-                  {selected.prompt != null && (
-                    <div
-                      className="mt-2 border border-[var(--border)] bg-[var(--surface-alt)] p-3"
-                      aria-label="Positive Prompt"
-                    >
-                      <div className="text-sm font-medium">Positive Prompt</div>
-                      <p className={`mt-1 break-all text-xs ${MONO}`}>
-                        {selected.prompt || "（空）"}
-                      </p>
-                    </div>
-                  )}
-                  {selected.canSendToEditor ? (
-                    <button
-                      type="button"
-                      onClick={() => transferToEditor(selected)}
-                      className="mt-2 block w-full border border-[var(--border)] bg-[var(--surface)] px-4 py-3 text-center text-base font-semibold rounded-[var(--radius)]"
-                      style={{ minHeight: "3rem" }}
-                    >
-                      Editorへ転送
-                    </button>
-                  ) : (
-                    selected.imageUrl && (
-                      <p className="mt-2 text-xs text-[var(--dim)]">
-                        この画像は Editor へ転送できません（ホスト側の元ファイルパスが記録されていない生成です）。
-                      </p>
-                    )
-                  )}
-                  {selected.imageUrl && (
-                    <div className="mt-2 flex gap-2">
-                      <DownloadButton
-                        url={selected.imageUrl}
-                        fileName={`sd-job${selected.id}-seed${selected.resultSeed ?? "x"}.png`}
-                        onSettled={reconcileAfterDownload}
-                        className="flex flex-1 items-center justify-center px-4 py-3 text-center text-base font-semibold rounded-[var(--radius)] disabled:opacity-50"
-                        style={{ backgroundColor: "var(--accent2)", color: "var(--on-accent2)", minHeight: "3rem" }}
-                      >
-                        PNGをダウンロード
-                      </DownloadButton>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setSaveNotice(null);
-                          setSaveError(null);
-                          saveImage.mutate(selected.id);
-                        }}
-                        disabled={
-                          saveImage.isPending ||
-                          !selected.canSendToEditor ||
-                          selected.resultSeed == null
-                        }
-                        className="flex flex-1 items-center justify-center gap-2 border border-[var(--border)] bg-[var(--surface)] px-4 py-3 text-center text-base font-semibold disabled:opacity-50 rounded-[var(--radius)]"
-                        style={{ minHeight: "3rem" }}
-                        aria-label={`生成結果 ${selected.id} を保存`}
-                      >
-                        <svg
-                          width="18"
-                          height="18"
-                          viewBox="0 0 24 24"
-                          fill="none"
-                          stroke="currentColor"
-                          strokeWidth="2"
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
-                          aria-hidden="true"
-                        >
-                          <path d="M15.2 3a2 2 0 0 1 1.4.6l3.8 3.8a2 2 0 0 1 .6 1.4V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z" />
-                          <path d="M17 21v-7a1 1 0 0 0-1-1H8a1 1 0 0 0-1 1v7" />
-                          <path d="M7 3v4a1 1 0 0 0 1 1h7" />
-                        </svg>
-                        {saveImage.isPending ? "保存中…" : "保存"}
-                      </button>
-                    </div>
-                  )}
-                </div>
-              )}
-
               {jobsQuery.isPending && <p className="px-3 py-2 text-sm text-[var(--dim)]">読み込み中…</p>}
               {jobsQuery.error && (
                 <p className="px-3 py-2 text-sm" style={{ color: "var(--err)" }}>
@@ -15909,51 +15766,6 @@ export function App() {
 
               {historyTab === "saved" && (
               <>
-              {/* selected saved-image detail */}
-              {selectedSaved != null && (
-                <div className="border-b border-[var(--border)] px-3 py-2" aria-label="保存画像の詳細">
-                  <div className="flex items-center justify-between gap-3">
-                    <h3 className="text-base font-semibold">保存画像</h3>
-                    <button
-                      type="button"
-                      onClick={() => setSelectedSavedId(null)}
-                      className="border border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 text-sm rounded-[var(--radius)]"
-                    >
-                      閉じる
-                    </button>
-                  </div>
-                  {selectedSaved.imageUrl && (
-                    <img
-                      src={selectedSaved.displayUrl ?? selectedSaved.imageUrl}
-                      alt={`保存画像 ${selectedSaved.name}`}
-                      className="mt-2 w-full border border-[var(--border)]"
-                    />
-                  )}
-                  <dl className={`mt-2 space-y-0.5 text-sm ${MONO}`}>
-                    <div className="flex gap-2"><dt className="text-[var(--dim)] shrink-0">名前</dt><dd>{selectedSaved.name}</dd></div>
-                    <div className="flex gap-2"><dt className="text-[var(--dim)] shrink-0">seed</dt><dd>{selectedSaved.seed}</dd></div>
-                    {selectedSaved.sourceJobId != null && (
-                      <div className="flex gap-2"><dt className="text-[var(--dim)] shrink-0">元ジョブ</dt><dd>{selectedSaved.sourceJobId}</dd></div>
-                    )}
-                    {selectedSaved.sourceKind === "upload" && (
-                      <div className="flex gap-2"><dt className="text-[var(--dim)] shrink-0">元画像</dt><dd>{`アップロード${selectedSaved.sourceUploadId != null ? ` #${selectedSaved.sourceUploadId}` : ""}`}</dd></div>
-                    )}
-                    <div className="flex gap-2"><dt className="text-[var(--dim)] shrink-0">時刻</dt><dd>{fmtTime(selectedSaved.createdAt)}</dd></div>
-                  </dl>
-                  {selectedSaved.imageUrl && (
-                    <DownloadButton
-                      url={selectedSaved.imageUrl}
-                      fileName={`${selectedSaved.name}.${selectedSaved.fileExt}`}
-                      onSettled={reconcileAfterDownload}
-                      className="mt-2 block w-full px-4 py-3 text-center text-base font-semibold rounded-[var(--radius)] disabled:opacity-50"
-                      style={{ backgroundColor: "var(--accent2)", color: "var(--on-accent2)", minHeight: "3rem" }}
-                    >
-                      {selectedSaved.fileExt === "jpg" ? "JPEGをダウンロード" : "PNGをダウンロード"}
-                    </DownloadButton>
-                  )}
-                </div>
-              )}
-
               {savedQuery.isPending && <p className="px-3 py-2 text-sm text-[var(--dim)]">読み込み中…</p>}
               {savedQuery.error && (
                 <p className="px-3 py-2 text-sm" style={{ color: "var(--err)" }}>
@@ -15973,6 +15785,19 @@ export function App() {
                   return (
                   <li key={s.id} className="border-b border-[var(--border)]">
                     <div className="flex w-full items-center gap-2 px-3 py-2" data-preview-row={previewing || undefined} style={previewing ? { backgroundColor: "var(--surface-alt)" } : undefined}>
+                      <button
+                        type="button"
+                        aria-label={`保存画像 ${s.name} の詳細情報`}
+                        onClick={() => openDetail("saved", s.id)}
+                        className="flex shrink-0 items-center justify-center border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] rounded-full"
+                        style={{ width: "2.25rem", height: "2.25rem", minHeight: "2.25rem" }}
+                      >
+                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                          <circle cx="12" cy="12" r="10" />
+                          <path d="M12 16v-4" />
+                          <path d="M12 8h.01" />
+                        </svg>
+                      </button>
                       <label
                         className="flex shrink-0 cursor-pointer items-center gap-2 p-1"
                         onClick={(e) => e.stopPropagation()}
@@ -15995,7 +15820,7 @@ export function App() {
                       </label>
                       <button
                         type="button"
-                        onClick={() => setSelectedSavedId(s.id === selectedSavedId ? null : s.id)}
+                        onClick={() => setEditorFromSavedId(s.id)}
                         className="flex min-w-0 flex-1 items-center gap-2 text-left"
                         aria-label={`保存画像 ${s.name}`}
                       >
@@ -16067,124 +15892,6 @@ export function App() {
 
               {historyTab === "uploads" && (
               <>
-              {/* selected upload detail: file facts only (name /
-                  format / size / upload time) — uploads have no
-                  generation parameters to show. Actions: set as
-                  the Editor source (no mode change), download
-                  under the original file name, save into the
-                  saved-image area as "{counter}-0", and delete
-                  (record + blobs + host file, one action). */}
-              {selectedUpload != null && (
-                <div className="border-b border-[var(--border)] px-3 py-2" aria-label="アップロード画像の詳細">
-                  <div className="flex items-center justify-between gap-3">
-                    <h3 className="text-base font-semibold">アップロード画像</h3>
-                    <button
-                      type="button"
-                      onClick={() => setSelectedUploadId(null)}
-                      className="border border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 text-sm rounded-[var(--radius)]"
-                    >
-                      閉じる
-                    </button>
-                  </div>
-                  {selectedUpload.imageUrl && (
-                    <img
-                      src={selectedUpload.displayUrl ?? selectedUpload.imageUrl}
-                      alt={`アップロード画像 ${selectedUpload.fileName ?? selectedUpload.storedName}`}
-                      className="mt-2 w-full border border-[var(--border)]"
-                    />
-                  )}
-                  <dl className={`mt-2 space-y-0.5 text-sm ${MONO}`}>
-                    <div className="flex gap-2"><dt className="text-[var(--dim)] shrink-0">ファイル名</dt><dd className="break-all">{selectedUpload.fileName ?? selectedUpload.storedName}</dd></div>
-                    <div className="flex gap-2"><dt className="text-[var(--dim)] shrink-0">形式</dt><dd>{selectedUpload.mimeType === "image/png" ? "PNG" : selectedUpload.mimeType === "image/jpeg" ? "JPEG" : selectedUpload.mimeType}</dd></div>
-                    <div className="flex gap-2"><dt className="text-[var(--dim)] shrink-0">サイズ</dt><dd>{fmtBytes(selectedUpload.byteSize)}</dd></div>
-                    {selectedUpload.width != null && selectedUpload.height != null && (
-                      <div className="flex gap-2"><dt className="text-[var(--dim)] shrink-0">寸法</dt><dd>{selectedUpload.width}×{selectedUpload.height}</dd></div>
-                    )}
-                    {selectedUpload.model && (
-                      <div className="flex gap-2"><dt className="text-[var(--dim)] shrink-0">モデル</dt><dd className="break-all">{selectedUpload.model}</dd></div>
-                    )}
-                    {selectedUpload.resultSeed != null && (
-                      <div className="flex gap-2"><dt className="text-[var(--dim)] shrink-0">seed</dt><dd>{selectedUpload.resultSeed}</dd></div>
-                    )}
-                    {selectedUpload.steps != null && (
-                      <div className="flex gap-2"><dt className="text-[var(--dim)] shrink-0">Steps/CFG</dt><dd>{selectedUpload.steps} / {selectedUpload.cfg ?? "—"}</dd></div>
-                    )}
-                    {selectedUpload.sampler && (
-                      <div className="flex gap-2"><dt className="text-[var(--dim)] shrink-0">サンプラー</dt><dd>{selectedUpload.sampler}{selectedUpload.scheduler ? ` / ${selectedUpload.scheduler}` : ""}</dd></div>
-                    )}
-                    {selectedUpload.mode === "img2img" && (
-                      <div className="flex gap-2"><dt className="text-[var(--dim)] shrink-0">処理</dt><dd>{`img2img（denoise ${selectedUpload.denoisingStrength ?? "—"}）`}</dd></div>
-                    )}
-                    {selectedUpload.loraHashes && (
-                      <div className="flex gap-2"><dt className="text-[var(--dim)] shrink-0">LoRA</dt><dd className="break-all">{selectedUpload.loraHashes}</dd></div>
-                    )}
-                    <div className="flex gap-2"><dt className="text-[var(--dim)] shrink-0">アップ時刻</dt><dd>{fmtTime(selectedUpload.createdAt)}</dd></div>
-                  </dl>
-                  {selectedUpload.prompt && (
-                    <div className="mt-2">
-                      <div className="text-sm text-[var(--dim)]">ポジティブプロンプト</div>
-                      <p className="mt-0.5 whitespace-pre-wrap break-words text-sm">{selectedUpload.prompt}</p>
-                    </div>
-                  )}
-                  {selectedUpload.negativePrompt && (
-                    <div className="mt-2">
-                      <div className="text-sm text-[var(--dim)]">ネガティブプロンプト</div>
-                      <p className="mt-0.5 whitespace-pre-wrap break-words text-sm">{selectedUpload.negativePrompt}</p>
-                    </div>
-                  )}
-                  {selectedUpload.infotext && (
-                    <details className="mt-2">
-                      <summary className="cursor-pointer text-sm font-medium py-1">生成情報（infotext）</summary>
-                      <pre className={`mt-2 overflow-x-auto bg-[var(--surface-alt)] p-3 text-xs ${MONO}`}>{selectedUpload.infotext}</pre>
-                    </details>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => transferUploadToEditor(selectedUpload)}
-                    className="mt-2 block w-full border border-[var(--border)] bg-[var(--surface)] px-4 py-3 text-center text-base font-semibold rounded-[var(--radius)]"
-                    style={{ minHeight: "3rem" }}
-                  >
-                    Editorへセット
-                  </button>
-                  {selectedUpload.imageUrl && (
-                    <div className="mt-2 flex gap-2">
-                      <DownloadButton
-                        url={selectedUpload.imageUrl}
-                        fileName={selectedUpload.fileName ?? selectedUpload.storedName}
-                        onSettled={reconcileAfterDownload}
-                        className="flex flex-1 items-center justify-center px-4 py-3 text-center text-base font-semibold rounded-[var(--radius)] disabled:opacity-50"
-                        style={{ backgroundColor: "var(--accent2)", color: "var(--on-accent2)", minHeight: "3rem" }}
-                      >
-                        ダウンロード
-                      </DownloadButton>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setSaveNotice(null);
-                          setSaveError(null);
-                          saveUpload.mutate(selectedUpload.id);
-                        }}
-                        disabled={saveUpload.isPending}
-                        className="flex flex-1 items-center justify-center gap-2 border border-[var(--border)] bg-[var(--surface)] px-4 py-3 text-center text-base font-semibold disabled:opacity-50 rounded-[var(--radius)]"
-                        style={{ minHeight: "3rem" }}
-                        aria-label={`アップロード画像 ${selectedUpload.fileName ?? selectedUpload.storedName} を保存`}
-                      >
-                        {saveUpload.isPending ? "保存中…" : "保存"}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => { setUploadDeleteError(null); setShowUploadDeleteConfirm(true); }}
-                        className="flex flex-1 items-center justify-center border px-4 py-3 text-center text-base font-semibold rounded-[var(--radius)]"
-                        style={{ color: "var(--err)", borderColor: "var(--border)", backgroundColor: "var(--surface)", minHeight: "3rem" }}
-                        aria-label={`アップロード画像 ${selectedUpload.fileName ?? selectedUpload.storedName} を削除`}
-                      >
-                        削除
-                      </button>
-                    </div>
-                  )}
-                </div>
-              )}
-
               {uploadsQuery.isPending && <p className="px-3 py-2 text-sm text-[var(--dim)]">読み込み中…</p>}
               {uploadsQuery.error && (
                 <p className="px-3 py-2 text-sm" style={{ color: "var(--err)" }}>
@@ -16205,6 +15912,19 @@ export function App() {
                   return (
                   <li key={u.id} className="border-b border-[var(--border)]">
                     <div className="flex w-full items-center gap-2 px-3 py-2" data-preview-row={previewing || undefined} style={previewing ? { backgroundColor: "var(--surface-alt)" } : undefined}>
+                      <button
+                        type="button"
+                        aria-label={`アップロード画像 ${u.fileName ?? u.storedName} の詳細情報`}
+                        onClick={() => openDetail("upload", u.id)}
+                        className="flex shrink-0 items-center justify-center border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] rounded-full"
+                        style={{ width: "2.25rem", height: "2.25rem", minHeight: "2.25rem" }}
+                      >
+                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                          <circle cx="12" cy="12" r="10" />
+                          <path d="M12 16v-4" />
+                          <path d="M12 8h.01" />
+                        </svg>
+                      </button>
                       <label
                         className={`flex shrink-0 items-center gap-2 p-1 ${locked ? "" : "cursor-pointer"}`}
                         onClick={(e) => e.stopPropagation()}
@@ -16231,7 +15951,7 @@ export function App() {
                       </label>
                       <button
                         type="button"
-                        onClick={() => setSelectedUploadId(u.id === selectedUploadId ? null : u.id)}
+                        onClick={() => setEditorFromUploadId(u.id)}
                         className="flex min-w-0 flex-1 items-center gap-2 text-left"
                         aria-label={`アップロード画像 ${u.fileName ?? u.storedName}`}
                       >
@@ -16252,6 +15972,8 @@ export function App() {
             </div>
           </section>
         )}
+
+        {tab === "detail" && detailPane}
       </main>
 
       {/* --- footer generate row (the Editor pane's own UI,
@@ -16367,30 +16089,36 @@ export function App() {
                 />
               )}
             </button>
+            {/* Status display area (keim 2026-12-08): three
+                lines — size, aspect ratio, generation
+                status. */}
             <div className="flex min-w-0 flex-col items-center justify-center px-1 text-center">
               <span className={`max-w-full truncate text-sm font-medium leading-tight ${MONO}`}>
                 {`${width}×${height}`}
                 {sizeKey != null ? (
                   <span className="text-[10px] text-[var(--dim)]">
-                    {` ・ ${sizeKey} (${pixelSize ?? DEFAULT_PIXEL_SIZE}p)`}
+                    {` (${pixelSize ?? DEFAULT_PIXEL_SIZE}p)`}
                   </span>
                 ) : null}
               </span>
-              {(generateSubLabel != null || generateLabel !== "生成") && (
-                <span className="max-w-full truncate text-[10px] leading-tight text-[var(--dim)]">
-                  {generateSubLabel != null
-                    ? `${generateLabel} ・ ${generateSubLabel}`
-                    : generateLabel}
-                </span>
-              )}
+              <span className={`max-w-full truncate text-[10px] leading-tight text-[var(--dim)] ${MONO}`}>
+                {aspectText}
+              </span>
+              <span className="max-w-full truncate text-[10px] leading-tight text-[var(--dim)]">
+                {generateSubLabel != null
+                  ? `${generateLabel} ・ ${generateSubLabel}`
+                  : generateLabel !== "生成"
+                    ? generateLabel
+                    : ""}
+              </span>
             </div>
             <button
               type="button"
               aria-label="生成"
               onClick={submit}
               disabled={createJob.isPending || prompt.trim() === ""}
-              className="flex shrink-0 items-center justify-center rounded-full disabled:opacity-50"
-              style={{ backgroundColor: "var(--accent2)", color: "var(--on-accent2)", width: "3.2rem", height: "3.2rem", minHeight: "3.2rem", justifySelf: "end" }}
+              className="flex items-center justify-center rounded-full disabled:opacity-50"
+              style={{ backgroundColor: "var(--accent2)", color: "var(--on-accent2)", width: "100%", height: "3.2rem", minHeight: "3.2rem", justifySelf: "stretch" }}
             >
               <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
                 <path d="M8 5.5v13l11-6.5z" />
@@ -16751,44 +16479,6 @@ export function App() {
         </div>
       )}
 
-      {showUploadDeleteConfirm && selectedUpload != null && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4"
-          style={{ backgroundColor: "rgba(38,24,58,0.55)" }}
-          role="dialog"
-          aria-modal="true"
-          aria-label="アップロード画像削除の確認"
-          onClick={() => setShowUploadDeleteConfirm(false)}
-        >
-          <div
-            className="w-full max-w-sm border border-[var(--border)] bg-[var(--surface)] p-5 rounded-[var(--radius)]"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <h3 className="text-base font-semibold">アップロード画像を削除しますか？</h3>
-            <p className="mt-2 text-sm text-[var(--text)]">
-              {`「${selectedUpload.fileName ?? selectedUpload.storedName}」を削除します。保存したコピーは削除されません。`}
-            </p>
-            <div className="mt-4 flex gap-2">
-              <button
-                type="button"
-                onClick={() => setShowUploadDeleteConfirm(false)}
-                className="flex-1 border border-[var(--border)] bg-[var(--surface-alt)] px-4 py-2.5 text-sm font-medium rounded-[var(--radius)]"
-              >
-                キャンセル
-              </button>
-              <button
-                type="button"
-                onClick={() => deleteUpload.mutate(selectedUpload.id)}
-                disabled={deleteUpload.isPending}
-                className="flex-1 px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-50 rounded-[var(--radius)]"
-                style={{ backgroundColor: "var(--err)" }}
-              >
-                {deleteUpload.isPending ? "削除中…" : "削除する"}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
 
       {/* --- saved-image delete confirmation dialog --- */}
       {showSavedDeleteConfirm && (

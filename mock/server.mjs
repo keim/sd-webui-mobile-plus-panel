@@ -63,7 +63,7 @@ const MOCK_MASK_PNG_B64 =
   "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";
 
 const MODEL_STEPS = { "Template A": 20, "Template B": 20, "Template C": 10 };
-const GEN_MS = 7000; // simulated generation duration
+const GEN_MS = Number(process.env.MOCK_GEN_MS ?? 1000); // simulated generation duration (env-overridable; was a fixed 7000 until 2026-12-08)
 
 async function putFile(key, bytes) {
   const path = join(FILES, key);
@@ -171,6 +171,9 @@ function lineageForEdited(srcJob, srcUpload, srcSaved) {
 }
 function jobView(j) {
   const completed = j.status === "completed";
+  let up = {};
+  try { up = j.usedParams ? JSON.parse(j.usedParams) : {}; } catch { up = {}; }
+  if (!up || typeof up !== "object") up = {};
   return {
     id: j.id, kind: j.kind, status: j.status,
     phase: j.phase, phaseUpdatedAt: j.phaseUpdatedAt, model: j.model,
@@ -179,6 +182,8 @@ function jobView(j) {
     seedMode: j.seedMode, seedInput: j.seedInput, steps: j.steps,
     cfg: j.cfg, sampler: j.sampler, scheduler: j.scheduler,
     mode: j.mode,
+    edited: up.edited === true,
+    hasMask: "mask" in up,
     denoisingStrength: j.denoisingStrength,
     resizeMode: j.resizeMode ?? null,
     canSendToEditor: completed && !!j.imageKey,
@@ -398,7 +403,7 @@ function learnPromptWords(dictionary, prompt) {
 async function tick() {
   const now = Date.now();
   for (const job of state.jobs.values()) {
-    if (job.status !== "running") continue;
+    if (job.status !== "running" || job._completing) continue;
     const elapsed = now - job.startedAt;
     const phase =
       elapsed < 800 ? "agent_starting"
@@ -412,7 +417,13 @@ async function tick() {
       }
       continue;
     }
-    // Complete the job.
+    // Complete the job. The block below awaits file copies
+    // while status is still "running": guard against a
+    // concurrent tick() (any other API read) re-entering and
+    // re-assigning resultSeed a second time — the app and a
+    // test could then read different seeds (seedtest flake,
+    // diagnosed 2026-12-08).
+    job._completing = true;
     const sample = SAMPLES[job.id % SAMPLES.length];
     job.imageKey = `jobs/${job.id}.png`;
     job.displayKey = `jobs/${job.id}.display.jpg`;
