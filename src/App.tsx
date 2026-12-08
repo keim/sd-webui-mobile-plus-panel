@@ -2307,6 +2307,11 @@ export function App() {
   // click at all, the flag must not eat the next real tap).
   const sideLongPressTimerRef = useRef<number | null>(null);
   const sideLongPressStartRef = useRef<{ x: number; y: number } | null>(null);
+  // The kind of file under the side-column long-press
+  // (null = blank space): the list pane opens on the
+  // matching tab for a file, and keeps its current tab
+  // for blank space.
+  const sideLongPressKindRef = useRef<"job" | "upload" | null>(null);
   const sideLongPressFiredRef = useRef(false);
   // Set when the side column's long-press navigates to the
   // list pane: the finger is still down, and its eventual
@@ -2335,6 +2340,7 @@ export function App() {
       sideLongPressTimerRef.current = null;
     }
     sideLongPressStartRef.current = null;
+    sideLongPressKindRef.current = null;
   };
   const [promptFocused, setPromptFocused] = useState(false);
   // Whether the software keyboard is actually up while the
@@ -11797,7 +11803,7 @@ export function App() {
                 }}
               >
                 <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <path d="M15.2 3a2 2 0 0 1 1.4.6l3.8 3.8a2 2 0 0 1 .6 1.4V19a2 2 0 0 1-2 2H5a2 2 0 0 1 2-2z" />
+                  <path d="M15.2 3a2 2 0 0 1 1.4.6l3.8 3.8a2 2 0 0 1 .6 1.4V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z" />
                   <path d="M17 21v-7a1 1 0 0 0-1-1H8a1 1 0 0 0-1 1v7" />
                   <path d="M7 3v4a1 1 0 0 0 1 1h7" />
                 </svg>
@@ -12891,6 +12897,15 @@ export function App() {
                     if (!e.isPrimary || (e.pointerType === "mouse" && e.button !== 0)) return;
                     cancelSideLongPress();
                     sideLongPressStartRef.current = { x: e.clientX, y: e.clientY };
+                    const pressLabel = (e.target as HTMLElement)
+                      .closest("button")
+                      ?.getAttribute("aria-label");
+                    sideLongPressKindRef.current =
+                      pressLabel?.startsWith("履歴 ")
+                        ? "job"
+                        : pressLabel?.startsWith("アップロード")
+                          ? "upload"
+                          : null;
                     sideLongPressTimerRef.current = window.setTimeout(() => {
                       sideLongPressTimerRef.current = null;
                       sideLongPressFiredRef.current = true;
@@ -12901,6 +12916,13 @@ export function App() {
                       window.setTimeout(() => {
                         suppressPointerUpRef.current = false;
                       }, 1500);
+                      if (sideLongPressKindRef.current === "job") {
+                        setListGroup(null);
+                        setHistoryTab("output");
+                      } else if (sideLongPressKindRef.current === "upload") {
+                        setListGroup(null);
+                        setHistoryTab("uploads");
+                      }
                       switchTab("history");
                     }, 500);
                   }}
@@ -16268,18 +16290,16 @@ export function App() {
               aria-label="生成"
               onClick={submit}
               disabled={createJob.isPending || prompt.trim() === ""}
-              className="flex min-w-0 items-center justify-center gap-1.5 rounded-full shadow-md disabled:opacity-50"
+              className="flex min-w-0 flex-col items-center justify-center gap-0.5 rounded-full shadow-md disabled:opacity-50"
               style={{ backgroundColor: "var(--accent2)", color: "var(--on-accent2)", width: "100%", height: "3.2rem", minHeight: "3.2rem", justifySelf: "stretch" }}
             >
               <svg className="shrink-0" width="22" height="22" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
                 <path d="M8 5.5v13l11-6.5z" />
               </svg>
-              {(statusMain || statusSub) && (
-                <span className="flex min-w-0 flex-col items-start leading-tight">
-                  <span className="max-w-full truncate text-sm">{statusMain}</span>
-                  {statusSub && (
-                    <span className="max-w-full truncate text-[10px] opacity-80">{statusSub}</span>
-                  )}
+              {statusMain && (
+                <span className="max-w-full truncate text-[10px] leading-tight">
+                  {statusMain}
+                  {statusSub}
                 </span>
               )}
             </button>
