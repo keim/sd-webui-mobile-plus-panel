@@ -5705,11 +5705,17 @@ export function App() {
     return inside;
   }
 
-  // Size-specified selection (keim 2026-12-09): the
-  // largest rectangle of the chosen aspect ratio that
-  // fits inside the current image, centered, becomes
-  // the crop selection.
-  function applyCropAspectSelection(key: string) {
+  // Size-specified selection (keim 2026-12-09):
+  // a rectangle of the chosen aspect ratio, sized
+  // Crop-style (the smallest rectangle of the aspect
+  // that covers the whole image; it may extend
+  // outside) and placed by the anchor (top-right /
+  // center / bottom-left). The popup stays open:
+  // every press applies at once.
+  function applyCropAspectSelection(
+    key: string,
+    anchor: "topRight" | "center" | "bottomLeft",
+  ) {
     const canvas = drawCurrentRef.current;
     if (!canvas || canvas.width <= 0 || canvas.height <= 0) return;
     const [ws, hs] = key.split(":");
@@ -5718,37 +5724,22 @@ export function App() {
     if (!Number.isFinite(aw) || !Number.isFinite(ah) || aw <= 0 || ah <= 0) return;
     const W = canvas.width;
     const H = canvas.height;
-    let w = 0;
-    let h = 0;
-    if (cropSizeMode === "crop") {
-      // Crop: the smallest rectangle of this aspect
-      // that covers the whole image (it may extend
-      // outside the image; selection points may live
-      // outside, extraction clamps).
-      w = W;
-      h = Math.ceil((W * ah) / aw);
-      if (h < H) {
-        h = H;
-        w = Math.ceil((H * aw) / ah);
-      }
-    } else if (cropSizeMode === "same") {
-      // Same Size: keep the image's pixel count.
-      const area = W * H;
-      w = Math.round(Math.sqrt((area * aw) / ah));
-      h = Math.round(area / Math.max(1, w));
-    } else {
-      // Contain: the largest rectangle that fits
-      // inside the image.
-      w = W;
-      h = Math.floor((W * ah) / aw);
-      if (h > H) {
-        h = H;
-        w = Math.floor((H * aw) / ah);
-      }
+    let w = W;
+    let h = Math.ceil((W * ah) / aw);
+    if (h < H) {
+      h = H;
+      w = Math.ceil((H * aw) / ah);
     }
     if (w <= 0 || h <= 0) return;
-    const x0 = Math.floor((W - w) / 2);
-    const y0 = Math.floor((H - h) / 2);
+    let x0 = Math.floor((W - w) / 2);
+    let y0 = Math.floor((H - h) / 2);
+    if (anchor === "topRight") {
+      x0 = W - w;
+      y0 = 0;
+    } else if (anchor === "bottomLeft") {
+      x0 = 0;
+      y0 = H - h;
+    }
     cropMaskRef.current = null;
     cropRectDragRef.current = null;
     cropPointsRef.current = rectSelectionPoints(
@@ -5759,8 +5750,18 @@ export function App() {
     setCropClosed(true);
     updateCropUsable();
     renderCropOverlay();
-    setCropSizeOpen(false);
-    setAutoSelectOpen(false);
+  }
+
+  function chooseCropAspect(key: string) {
+    cropAspectRef.current = key;
+    applyCropAspectSelection(key, cropAnchor);
+  }
+
+  function chooseCropAnchor(anchor: "topRight" | "center" | "bottomLeft") {
+    setCropAnchor(anchor);
+    if (cropAspectRef.current) {
+      applyCropAspectSelection(cropAspectRef.current, anchor);
+    }
   }
 
   function registerCropTap(point: { x: number; y: number; scale: number }) {
@@ -7042,7 +7043,8 @@ export function App() {
   ];
   const [autoSelectOpen, setAutoSelectOpen] = useState(false);
   const [cropSizeOpen, setCropSizeOpen] = useState(false);
-  const [cropSizeMode, setCropSizeMode] = useState<"crop" | "same" | "contain">("contain");
+  const [cropAnchor, setCropAnchor] = useState<"topRight" | "center" | "bottomLeft">("center");
+  const cropAspectRef = useRef<string | null>(null);
   const [cropNotice, setCropNotice] = useState<string | null>(null);
   const cropNoticeTimerRef = useRef<number | undefined>(undefined);
   const showCropNotice = (text: string) => {
@@ -10852,7 +10854,7 @@ export function App() {
     <button
       key={item.key}
       type="button"
-      onClick={() => applyCropAspectSelection(item.key)}
+      onClick={() => chooseCropAspect(item.key)}
       className="flex flex-col items-center justify-center border border-[var(--border)] bg-[var(--surface)] px-0.5 py-2"
       style={{ minHeight: "2.75rem" }}
     >
@@ -10863,15 +10865,18 @@ export function App() {
     </button>
   );
 
-  const cropModeButton = (mode: "crop" | "same" | "contain", label: string) => {
-    const selected = cropSizeMode === mode;
+  const cropAnchorButton = (
+    anchor: "topRight" | "center" | "bottomLeft",
+    label: string,
+  ) => {
+    const selected = cropAnchor === anchor;
     return (
       <button
-        key={mode}
+        key={anchor}
         type="button"
         aria-pressed={selected}
-        onClick={() => setCropSizeMode(mode)}
-        className="border border-[var(--border)] px-1 py-2 text-sm font-semibold"
+        onClick={() => chooseCropAnchor(anchor)}
+        className="border border-[var(--border)] px-0.5 py-2 text-[13px] font-semibold"
         style={
           selected
             ? { backgroundColor: "var(--accent)", color: "var(--accent-text)" }
@@ -14855,42 +14860,23 @@ export function App() {
                     </div>
                   )}
                   {cropOpen && cropSizeOpen && (
-                    <>
-                      {/* Modal (keim 2026-12-09): a dim
-                          backdrop covers the pane; a tap
-                          on it closes without applying. */}
-                      <div
-                        data-size-spec-backdrop
-                        className="absolute inset-0 z-40"
-                        style={{ background: "rgba(0, 0, 0, 0.45)" }}
-                        onPointerDown={() => setCropSizeOpen(false)}
-                      />
-                      <div
-                        className="absolute inset-x-3 top-1/2 z-50 -translate-y-1/2 border border-[var(--border)] bg-[var(--surface)] p-3 shadow-lg"
-                        role="dialog"
-                        aria-modal="true"
-                        aria-label="サイズ指定"
-                      >
-                        <div
-                          className="grid grid-cols-7 gap-1"
-                          role="group"
-                          aria-label="アスペクト比の選択"
-                        >
-                          {SIZE_LANDSCAPE_ROW.map((item) => cropRatioButton(item))}
-                          <div />
-                          {SIZE_PORTRAIT_COL.map((item) => cropRatioButton(item))}
-                        </div>
-                        <div
-                          className="mt-2 grid grid-cols-3 gap-1"
-                          role="group"
-                          aria-label="サイズの合わせ方"
-                        >
-                          {cropModeButton("crop", "Crop")}
-                          {cropModeButton("same", "Same Size")}
-                          {cropModeButton("contain", "Contain")}
-                        </div>
+                    <div
+                      className="absolute inset-x-0 z-20 border-t border-[var(--border)] bg-[var(--surface)] px-2 py-2"
+                      role="group"
+                      aria-label="サイズ指定"
+                      style={{ bottom: "7.75rem" }}
+                    >
+                      <div className="grid grid-cols-6 gap-1">
+                        {SIZE_LANDSCAPE_ROW.slice(1).map((item) => cropRatioButton(item))}
+                        {SIZE_PORTRAIT_COL.map((item) => cropRatioButton(item))}
+                        {cropRatioButton({ key: "1:1" })}
+                        <div />
+                        <div />
+                        {cropAnchorButton("topRight", "右上")}
+                        {cropAnchorButton("center", "中央")}
+                        {cropAnchorButton("bottomLeft", "左下")}
                       </div>
-                    </>
+                    </div>
                   )}
                   {cropOpen && autoSelectOpen && (
                     <div
@@ -15206,6 +15192,22 @@ export function App() {
                         </button>
                         <button
                           type="button"
+                          aria-label="レイヤ切抜"
+                          disabled={!activePainted}
+                          onClick={() => cropCanvasToActiveLayer()}
+                          className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 text-[10px] font-semibold whitespace-nowrap disabled:opacity-50"
+                          style={{ minHeight: "3.25rem" }}
+                        >
+                          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                            <path d="M8 3H5a2 2 0 0 0-2 2v3" />
+                            <path d="M16 3h3a2 2 0 0 1 2 2v3" />
+                            <path d="M16 21h3a2 2 0 0 0 2-2v-3" />
+                            <path d="M8 21H5a2 2 0 0 1-2-2v-3" />
+                          </svg>
+                          <span className="whitespace-nowrap">レイヤ切抜</span>
+                        </button>
+                        <button
+                          type="button"
                           aria-label="マスク統合"
                           disabled={
                             (drawLayers.findIndex((l) => l.id === activeDrawLayerId) ?? 0) <= 0 ||
@@ -15221,22 +15223,6 @@ export function App() {
                             <path d="m9.5 12.5 2.5 2.5 2.5-2.5" />
                           </svg>
                           マスク統合
-                        </button>
-                        <button
-                          type="button"
-                          aria-label="レイヤ切抜"
-                          disabled={!activePainted}
-                          onClick={() => cropCanvasToActiveLayer()}
-                          className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 text-[10px] font-semibold whitespace-nowrap disabled:opacity-50"
-                          style={{ minHeight: "3.25rem" }}
-                        >
-                          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                            <path d="M8 3H5a2 2 0 0 0-2 2v3" />
-                            <path d="M16 3h3a2 2 0 0 1 2 2v3" />
-                            <path d="M16 21h3a2 2 0 0 0 2-2v-3" />
-                            <path d="M8 21H5a2 2 0 0 1-2-2v-3" />
-                          </svg>
-                          <span className="whitespace-nowrap">レイヤ切抜</span>
                         </button>
                         <button
                           type="button"
