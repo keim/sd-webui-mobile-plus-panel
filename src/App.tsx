@@ -2995,6 +2995,7 @@ export function App() {
     cropRectDragRef.current = null;
     clearCropSelection();
     setAutoSelectOpen(false);
+    setCropSizeOpen(false);
   }
 
   function onExitProcessTool(tool: ProcessTool | null) {
@@ -5754,14 +5755,14 @@ export function App() {
   }
 
   function chooseCropAspect(key: string) {
-    cropAspectRef.current = key;
+    setCropAspectKey(key);
     applyCropAspectSelection(key, cropAnchor);
   }
 
   function chooseCropAnchor(anchor: "topRight" | "center" | "bottomLeft") {
     setCropAnchor(anchor);
-    if (cropAspectRef.current) {
-      applyCropAspectSelection(cropAspectRef.current, anchor);
+    if (cropAspectKey) {
+      applyCropAspectSelection(cropAspectKey, anchor);
     }
   }
 
@@ -7044,8 +7045,46 @@ export function App() {
   ];
   const [autoSelectOpen, setAutoSelectOpen] = useState(false);
   const [cropSizeOpen, setCropSizeOpen] = useState(false);
+  // Size-spec display area (keim 2026-12-09): like
+  // the filter popups, opening the size popup makes
+  // the region up to its top edge the display area
+  // and refits the view; closing restores the full
+  // area and refits again.
+  const sizeFitPrevRef = useRef(false);
+  useEffect(() => {
+    if (tab !== "process") return;
+    const open = cropOpen && cropSizeOpen;
+    const changed = sizeFitPrevRef.current !== open;
+    sizeFitPrevRef.current = open;
+    if (!open) {
+      setSizeAreaInsetPx(null);
+      if (changed) processZoom.resetView();
+      return;
+    }
+    const area = processBoxRef.current;
+    const popup = document.querySelector<HTMLElement>("[data-size-spec-popup]");
+    if (!area || !popup || !area.offsetParent) return;
+    const parent = area.offsetParent as HTMLElement;
+    const update = () => {
+      const px = Math.max(
+        0,
+        Math.round(
+          parent.getBoundingClientRect().bottom -
+            popup.getBoundingClientRect().top,
+        ),
+      );
+      setSizeAreaInsetPx(px);
+    };
+    update();
+    if (changed) processZoom.resetView();
+    const observer = new ResizeObserver(update);
+    observer.observe(popup);
+    return () => observer.disconnect();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab, cropOpen, cropSizeOpen]);
   const [cropAnchor, setCropAnchor] = useState<"topRight" | "center" | "bottomLeft">("center");
-  const cropAspectRef = useRef<string | null>(null);
+  const [cropAspectKey, setCropAspectKey] = useState<string | null>(null);
+  const [sizeAreaInsetPx, setSizeAreaInsetPx] = useState<number | null>(null);
   const [cropNotice, setCropNotice] = useState<string | null>(null);
   const cropNoticeTimerRef = useRef<number | undefined>(undefined);
   const showCropNotice = (text: string) => {
@@ -10851,20 +10890,26 @@ export function App() {
   // (keim 2026-12-09): two rows mirroring the size
   // popup's grid order, plus a mode row. Choosing a
   // ratio applies the selection immediately.
-  const cropRatioButton = (item: { key: string; sub?: string }) => (
-    <button
-      key={item.key}
-      type="button"
-      onClick={() => chooseCropAspect(item.key)}
-      className="flex flex-col items-center justify-center border border-[var(--border)] bg-[var(--surface)] px-0.5 py-2"
-      style={{ minHeight: "2.75rem" }}
-    >
-      <span className={`text-[13px] font-semibold leading-tight ${MONO}`}>{item.key}</span>
-      {item.sub && (
-        <span className="text-[9px] leading-tight opacity-80">{item.sub}</span>
-      )}
-    </button>
-  );
+  const cropRatioButton = (item: { key: string; sub?: string }) => {
+    const selected = cropAspectKey === item.key;
+    return (
+      <button
+        key={item.key}
+        type="button"
+        aria-pressed={selected}
+        onClick={() => chooseCropAspect(item.key)}
+        className="flex flex-col items-center justify-center px-0.5 py-1"
+        style={
+          selected
+            ? { backgroundColor: "var(--accent)", color: "var(--accent-text)" }
+            : { backgroundColor: "var(--surface)" }
+        }
+      >
+        <span className="font-mono text-xs leading-tight">{item.key}</span>
+        {item.sub ? <span className="text-[8px] leading-tight opacity-70">{item.sub}</span> : null}
+      </button>
+    );
+  };
 
   const cropAnchorButton = (
     anchor: "topRight" | "center" | "bottomLeft",
@@ -10877,7 +10922,7 @@ export function App() {
         type="button"
         aria-pressed={selected}
         onClick={() => chooseCropAnchor(anchor)}
-        className="border border-[var(--border)] px-0.5 py-2 text-[13px] font-semibold"
+        className="px-0.5 py-1 text-xs font-semibold"
         style={
           selected
             ? { backgroundColor: "var(--accent)", color: "var(--accent-text)" }
@@ -13535,7 +13580,9 @@ export function App() {
                       bottom:
                         filterAreaInsetPx != null
                           ? `${filterAreaInsetPx}px`
-                          : "calc(3.875rem + env(safe-area-inset-bottom))",
+                          : sizeAreaInsetPx != null
+                            ? `${sizeAreaInsetPx}px`
+                            : "calc(3.875rem + env(safe-area-inset-bottom))",
                     }}
                   >
                     {drawRect && (
@@ -14862,12 +14909,13 @@ export function App() {
                   )}
                   {cropOpen && cropSizeOpen && (
                     <div
-                      className="absolute inset-x-0 z-20 border-t border-[var(--border)] bg-[var(--surface)] px-2 py-2"
+                      data-size-spec-popup="true"
+                      className="absolute inset-x-0 z-20 border-t border-[var(--border)] bg-[var(--surface)] py-1"
                       role="group"
                       aria-label="サイズ指定"
                       style={{ bottom: "7.75rem" }}
                     >
-                      <div className="grid grid-cols-6 gap-1">
+                      <div className="grid grid-cols-6">
                         {SIZE_LANDSCAPE_ROW.slice(1).map((item) => cropRatioButton(item))}
                         {SIZE_PORTRAIT_COL.map((item) => cropRatioButton(item))}
                         {cropRatioButton({ key: "1:1" })}
@@ -14957,7 +15005,10 @@ export function App() {
                           type="button"
                           aria-label="選択範囲を切り取り"
                           disabled={!cropClosed || !cropUsable}
-                          onClick={doCropCut}
+                          onClick={() => {
+                            setCropSizeOpen(false);
+                            doCropCut();
+                          }}
                           className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 text-[10px] font-semibold whitespace-nowrap disabled:opacity-50"
                           style={{ minHeight: "3.25rem" }}
                         >
@@ -14974,7 +15025,10 @@ export function App() {
                           type="button"
                           aria-label="選択範囲をコピー"
                           disabled={!cropClosed || !cropUsable}
-                          onClick={doCropCopy}
+                          onClick={() => {
+                            setCropSizeOpen(false);
+                            doCropCopy();
+                          }}
                           className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 text-[10px] font-semibold whitespace-nowrap disabled:opacity-50"
                           style={{ minHeight: "3.25rem" }}
                         >
@@ -14987,7 +15041,10 @@ export function App() {
                           type="button"
                           aria-label="マスク分離"
                           disabled={!cropClosed || !cropUsable || drawLayers.length >= DRAW_LAYER_MAX}
-                          onClick={doMaskSeparate}
+                          onClick={() => {
+                            setCropSizeOpen(false);
+                            doMaskSeparate();
+                          }}
                           className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 text-[10px] font-semibold whitespace-nowrap disabled:opacity-50"
                           style={{ minHeight: "3.25rem" }}
                         >
@@ -15004,6 +15061,7 @@ export function App() {
                           aria-label="貼り付け"
                           disabled={!hasDrawClipboard || drawLayers.length >= DRAW_LAYER_MAX}
                           onClick={() => {
+                            setCropSizeOpen(false);
                             if (doCropPaste()) selectProcessTool("layer");
                           }}
                           className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 text-[10px] font-semibold whitespace-nowrap disabled:opacity-50"
