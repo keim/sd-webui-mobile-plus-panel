@@ -4468,6 +4468,17 @@ export function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab, drawNatural, processBox]);
 
+  // After a canvas resize (layer cutout), the canvas
+  // elements come back cleared at the new size: repaint
+  // the active layer and the composites.
+  useEffect(() => {
+    if (tab !== "process" || !drawReloadPendingRef.current) return;
+    drawReloadPendingRef.current = false;
+    loadDrawLayerToCanvas(drawActiveLayerRef.current);
+    rebuildDrawComposites();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab, drawNatural]);
+
   // Expand the painted bounding box by a committed pen path
   // (points ± brush radius). Called only on commit — a discarded
   // preview stroke never expands it, and the eraser never does.
@@ -4747,6 +4758,84 @@ export function App() {
     setDrawPainted(anyDrawLayerPainted());
     syncDrawLayerUI();
     rebuildDrawComposites();
+  }
+
+  // Layer cutout (keim 2026-12-09): resize the working
+  // image to the active layer's size. Every layer is
+  // baked into the new frame (content outside is
+  // clipped; cutout layers lose their parametric form,
+  // like a merge). The canvas elements resize through
+  // drawNatural; the reload effect below then repaints
+  // the active layer.
+  const drawReloadPendingRef = useRef(false);
+  function cropCanvasToActiveLayer() {
+    if (drawDrawingRef.current) cancelDrawStrokeForPinch();
+    stashActiveDrawLayer();
+    const activeId = drawActiveLayerRef.current;
+    const active = drawLayerDataRef.current.get(activeId);
+    const canvas = drawCurrentRef.current;
+    if (!active || !canvas || !active.bbox) return;
+    const W = canvas.width;
+    const H = canvas.height;
+    const bb = active.bbox;
+    const rx = Math.max(0, Math.min(W - 1, Math.floor(bb.minX)));
+    const ry = Math.max(0, Math.min(H - 1, Math.floor(bb.minY)));
+    const rx2 = Math.max(rx + 1, Math.min(W, Math.ceil(bb.maxX) + 1));
+    const ry2 = Math.max(ry + 1, Math.min(H, Math.ceil(bb.maxY) + 1));
+    const w = rx2 - rx;
+    const h = ry2 - ry;
+    if (w <= 0 || h <= 0) return;
+    if (rx === 0 && ry === 0 && w === W && h === H) return;
+    for (const [id, data] of drawLayerDataRef.current) {
+      if (!data.stored && !data.cutout) {
+        data.bbox = null;
+        drawThumbsRef.current.set(id, null);
+        continue;
+      }
+      const full = document.createElement("canvas");
+      full.width = W;
+      full.height = H;
+      const fctx = full.getContext("2d");
+      if (!fctx) continue;
+      drawInactiveLayerData(fctx, data);
+      const shifted = document.createElement("canvas");
+      shifted.width = w;
+      shifted.height = h;
+      const sctx = shifted.getContext("2d");
+      if (!sctx) continue;
+      sctx.drawImage(full, rx, ry, w, h, 0, 0, w, h);
+      const nb = data.bbox
+        ? {
+            minX: data.bbox.minX - rx,
+            minY: data.bbox.minY - ry,
+            maxX: data.bbox.maxX - rx,
+            maxY: data.bbox.maxY - ry,
+          }
+        : null;
+      data.stored = cropLayerImage(shifted, nb);
+      data.cutout = null;
+      data.bbox = nb;
+      data.painted = data.stored != null;
+      if (data.painted) {
+        const tscale = Math.min(56 / w, 56 / h, 1);
+        const tc = document.createElement("canvas");
+        tc.width = Math.max(1, Math.round(w * tscale));
+        tc.height = Math.max(1, Math.round(h * tscale));
+        tc.getContext("2d")?.drawImage(shifted, 0, 0, tc.width, tc.height);
+        drawThumbsRef.current.set(id, tc.toDataURL("image/png"));
+      } else {
+        drawThumbsRef.current.set(id, null);
+      }
+    }
+    drawBBoxRef.current =
+      drawLayerDataRef.current.get(activeId)?.bbox ?? null;
+    clearCropSelection();
+    markProcessModified();
+    drawReloadPendingRef.current = true;
+    setDrawNatural({ w, h });
+    processZoom.resetView();
+    setDrawPainted(anyDrawLayerPainted());
+    syncDrawLayerUI();
   }
 
   // Add a new empty layer directly above the active one and
@@ -5603,6 +5692,42 @@ export function App() {
       }
     }
     return inside;
+  }
+
+  // Size-specified selection (keim 2026-12-09): the
+  // largest rectangle of the chosen aspect ratio that
+  // fits inside the current image, centered, becomes
+  // the crop selection.
+  function applyCropAspectSelection(key: string) {
+    const canvas = drawCurrentRef.current;
+    if (!canvas || canvas.width <= 0 || canvas.height <= 0) return;
+    const [ws, hs] = key.split(":");
+    const aw = parseAspectPart(ws ?? "");
+    const ah = parseAspectPart(hs ?? "");
+    if (!Number.isFinite(aw) || !Number.isFinite(ah) || aw <= 0 || ah <= 0) return;
+    const W = canvas.width;
+    const H = canvas.height;
+    let w = W;
+    let h = Math.floor((W * ah) / aw);
+    if (h > H) {
+      h = H;
+      w = Math.floor((H * aw) / ah);
+    }
+    if (w <= 0 || h <= 0) return;
+    const x0 = Math.floor((W - w) / 2);
+    const y0 = Math.floor((H - h) / 2);
+    cropMaskRef.current = null;
+    cropRectDragRef.current = null;
+    cropPointsRef.current = rectSelectionPoints(
+      { x: x0, y: y0 },
+      { x: x0 + w, y: y0 + h },
+    );
+    cropClosedRef.current = true;
+    setCropClosed(true);
+    updateCropUsable();
+    renderCropOverlay();
+    setCropSizeOpen(false);
+    setAutoSelectOpen(false);
   }
 
   function registerCropTap(point: { x: number; y: number; scale: number }) {
@@ -6883,6 +7008,7 @@ export function App() {
     { id: "isnet-anime", label: "アニメ特化" },
   ];
   const [autoSelectOpen, setAutoSelectOpen] = useState(false);
+  const [cropSizeOpen, setCropSizeOpen] = useState(false);
   const [cropNotice, setCropNotice] = useState<string | null>(null);
   const cropNoticeTimerRef = useRef<number | undefined>(undefined);
   const showCropNotice = (text: string) => {
@@ -10683,6 +10809,33 @@ export function App() {
       </button>
     );
   };
+
+  // One aspect-ratio button of the crop size-spec grid:
+  // same cells as the size popup's grid, but choosing one
+  // applies the selection immediately.
+  const cropAspectButton = (
+    item: { key: string; sub?: string },
+    col: number,
+    row: number,
+  ) => (
+    <button
+      key={item.key}
+      type="button"
+      onClick={() => applyCropAspectSelection(item.key)}
+      className="flex aspect-square flex-col items-center justify-center overflow-hidden bg-[var(--surface)] px-0.5 py-1 text-center"
+      style={{
+        gridColumn: col,
+        gridRow: row,
+        borderRight: col < 7 ? "1px solid var(--border)" : undefined,
+        borderBottom: "1px solid var(--border)",
+      }}
+    >
+      <span className={`text-sm font-semibold leading-tight ${MONO}`}>{item.key}</span>
+      {item.sub && (
+        <span className="text-[10px] leading-tight opacity-80">{item.sub}</span>
+      )}
+    </button>
+  );
 
   // Step for the width/height inputs: aligned with the block size,
   // so the number-input steppers move in block units.
@@ -14655,6 +14808,36 @@ export function App() {
                       </p>
                     </div>
                   )}
+                  {cropOpen && cropSizeOpen && (
+                    <div
+                      className="absolute inset-x-0 z-20 border-t border-[var(--border)] bg-[var(--surface)] px-3 py-3"
+                      role="group"
+                      aria-label="サイズ指定"
+                      style={{ bottom: "7.75rem" }}
+                    >
+                      <div
+                        className="grid border border-[var(--border)]"
+                        style={{
+                          gridTemplateColumns: "repeat(7, minmax(0, 1fr))",
+                          width: "min(100%, 20rem)",
+                          marginInline: "auto",
+                        }}
+                        role="group"
+                        aria-label="アスペクト比の選択"
+                      >
+                        {SIZE_LANDSCAPE_ROW.map((item, i) => cropAspectButton(item, i + 1, 1))}
+                        {SIZE_PORTRAIT_COL.map((item, i) => cropAspectButton(item, 1, i + 2))}
+                        <div
+                          className="relative min-h-0 min-w-0 overflow-hidden"
+                          style={{ gridColumn: "2 / 8", gridRow: "2 / 8" }}
+                        >
+                          <div className="flex h-full items-center justify-center text-xs text-[var(--dim)]">
+                            {drawNatural ? `${drawNatural.w} × ${drawNatural.h}` : ""}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  )}
                   {cropOpen && autoSelectOpen && (
                     <div
                       className="absolute inset-x-0 z-20 border-t border-[var(--border)] bg-[var(--surface)]"
@@ -14687,7 +14870,26 @@ export function App() {
                       aria-label="切り抜きパネル"
                       style={{ bottom: "4.25rem" }}
                     >
-                      <div className="grid grid-cols-5">
+                      <div className="grid grid-cols-6">
+                        <button
+                          type="button"
+                          aria-label="サイズ指定"
+                          aria-expanded={cropSizeOpen}
+                          onClick={() => {
+                            setCropSizeOpen((v) => !v);
+                            setAutoSelectOpen(false);
+                          }}
+                          className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 text-[11px] font-semibold disabled:opacity-50"
+                          style={{ minHeight: "3.25rem" }}
+                        >
+                          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                            <path d="M15 3h6v6" />
+                            <path d="M9 21H3v-6" />
+                            <path d="M21 3l-7 7" />
+                            <path d="M3 21l7-7" />
+                          </svg>
+                          <span className="whitespace-nowrap">サイズ指定</span>
+                        </button>
                         <button
                           type="button"
                           aria-label="自動選択"
@@ -14696,8 +14898,11 @@ export function App() {
                             removeBg.isPending ||
                             !(drawLayers.find((l) => l.id === activeDrawLayerId)?.painted ?? false)
                           }
-                          onClick={() => setAutoSelectOpen((v) => !v)}
-                          className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 text-xs font-semibold disabled:opacity-50"
+                          onClick={() => {
+                            setAutoSelectOpen((v) => !v);
+                            setCropSizeOpen(false);
+                          }}
+                          className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 text-[11px] font-semibold disabled:opacity-50"
                           style={{ minHeight: "3.25rem" }}
                         >
                           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -14712,7 +14917,7 @@ export function App() {
                           aria-label="選択範囲を切り取り"
                           disabled={!cropClosed || !cropUsable}
                           onClick={doCropCut}
-                          className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 text-xs font-semibold disabled:opacity-50"
+                          className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 text-[11px] font-semibold disabled:opacity-50"
                           style={{ minHeight: "3.25rem" }}
                         >
                           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -14729,7 +14934,7 @@ export function App() {
                           aria-label="選択範囲をコピー"
                           disabled={!cropClosed || !cropUsable}
                           onClick={doCropCopy}
-                          className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 text-xs font-semibold disabled:opacity-50"
+                          className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 text-[11px] font-semibold disabled:opacity-50"
                           style={{ minHeight: "3.25rem" }}
                         >
                           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -14742,7 +14947,7 @@ export function App() {
                           aria-label="マスク分離"
                           disabled={!cropClosed || !cropUsable || drawLayers.length >= DRAW_LAYER_MAX}
                           onClick={doMaskSeparate}
-                          className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 text-xs font-semibold disabled:opacity-50"
+                          className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 text-[11px] font-semibold disabled:opacity-50"
                           style={{ minHeight: "3.25rem" }}
                         >
                           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -14760,7 +14965,7 @@ export function App() {
                           onClick={() => {
                             if (doCropPaste()) selectProcessTool("layer");
                           }}
-                          className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 text-xs font-semibold disabled:opacity-50"
+                          className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 text-[11px] font-semibold disabled:opacity-50"
                           style={{ minHeight: "3.25rem" }}
                         >
                           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -14900,14 +15105,14 @@ export function App() {
                     >
                       <div
                         className="grid"
-                        style={{ gridTemplateColumns: "repeat(5, minmax(0, 1fr))" }}
+                        style={{ gridTemplateColumns: "repeat(6, minmax(0, 1fr))" }}
                       >
                         <button
                           type="button"
                           aria-label="レイヤーを追加"
                           disabled={drawLayers.length >= DRAW_LAYER_MAX}
                           onClick={() => addDrawLayer()}
-                          className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 text-xs font-semibold disabled:opacity-50"
+                          className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 text-[11px] font-semibold disabled:opacity-50"
                           style={{ minHeight: "3.25rem" }}
                         >
                           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" aria-hidden="true">
@@ -14921,7 +15126,7 @@ export function App() {
                           aria-label="レイヤーを複製"
                           disabled={drawLayers.length >= DRAW_LAYER_MAX}
                           onClick={() => duplicateDrawLayer()}
-                          className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 text-xs font-semibold disabled:opacity-50"
+                          className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 text-[11px] font-semibold disabled:opacity-50"
                           style={{ minHeight: "3.25rem" }}
                         >
                           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -14935,7 +15140,7 @@ export function App() {
                           aria-label="レイヤーを下と統合"
                           disabled={(drawLayers.findIndex((l) => l.id === activeDrawLayerId) ?? 0) <= 0}
                           onClick={() => mergeDrawLayerDown()}
-                          className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 text-xs font-semibold disabled:opacity-50"
+                          className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 text-[11px] font-semibold disabled:opacity-50"
                           style={{ minHeight: "3.25rem" }}
                         >
                           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -14953,7 +15158,7 @@ export function App() {
                             !activePainted
                           }
                           onClick={() => doMaskMerge()}
-                          className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 text-xs font-semibold disabled:opacity-50"
+                          className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 text-[11px] font-semibold disabled:opacity-50"
                           style={{ minHeight: "3.25rem" }}
                         >
                           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -14965,10 +15170,26 @@ export function App() {
                         </button>
                         <button
                           type="button"
+                          aria-label="レイヤー切抜"
+                          disabled={!activePainted}
+                          onClick={() => cropCanvasToActiveLayer()}
+                          className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 text-[11px] font-semibold disabled:opacity-50"
+                          style={{ minHeight: "3.25rem" }}
+                        >
+                          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                            <path d="M8 3H5a2 2 0 0 0-2 2v3" />
+                            <path d="M16 3h3a2 2 0 0 1 2 2v3" />
+                            <path d="M16 21h3a2 2 0 0 0 2-2v-3" />
+                            <path d="M8 21H5a2 2 0 0 1-2-2v-3" />
+                          </svg>
+                          <span className="whitespace-nowrap">レイヤー切抜</span>
+                        </button>
+                        <button
+                          type="button"
                           aria-label="レイヤーを削除"
                           disabled={drawLayers.length <= 1}
                           onClick={() => deleteDrawLayer(activeDrawLayerId)}
-                          className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 text-xs font-semibold disabled:opacity-50"
+                          className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 text-[11px] font-semibold disabled:opacity-50"
                           style={{ minHeight: "3.25rem" }}
                         >
                           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -16213,7 +16434,7 @@ export function App() {
                     role="tab"
                     aria-selected={historyTab === "output"}
                     onClick={() => setHistoryTab("output")}
-                    className="border border-[var(--border)] px-3 py-1 text-sm font-semibold rounded-[var(--radius)]"
+                    className="border border-[var(--border)] px-1.5 py-1 text-xs font-semibold whitespace-nowrap rounded-[var(--radius)]"
                     style={
                       historyTab === "output"
                         ? { backgroundColor: "var(--accent)", color: "var(--accent-text)" }
@@ -16227,7 +16448,7 @@ export function App() {
                     role="tab"
                     aria-selected={historyTab === "uploads"}
                     onClick={() => setHistoryTab("uploads")}
-                    className="border border-[var(--border)] px-3 py-1 text-sm font-semibold rounded-[var(--radius)]"
+                    className="border border-[var(--border)] px-1.5 py-1 text-xs font-semibold whitespace-nowrap rounded-[var(--radius)]"
                     style={
                       historyTab === "uploads"
                         ? { backgroundColor: "var(--accent)", color: "var(--accent-text)" }
@@ -16241,7 +16462,7 @@ export function App() {
                     role="tab"
                     aria-selected={historyTab === "saved"}
                     onClick={() => setHistoryTab("saved")}
-                    className="border border-[var(--border)] px-3 py-1 text-sm font-semibold rounded-[var(--radius)]"
+                    className="border border-[var(--border)] px-1.5 py-1 text-xs font-semibold whitespace-nowrap rounded-[var(--radius)]"
                     style={
                       historyTab === "saved"
                         ? { backgroundColor: "var(--accent)", color: "var(--accent-text)" }
@@ -16255,7 +16476,7 @@ export function App() {
                     role="tab"
                     aria-selected={historyTab === "downloaded"}
                     onClick={() => setHistoryTab("downloaded")}
-                    className="border border-[var(--border)] px-3 py-1 text-sm font-semibold rounded-[var(--radius)]"
+                    className="border border-[var(--border)] px-1.5 py-1 text-xs font-semibold whitespace-nowrap rounded-[var(--radius)]"
                     style={
                       historyTab === "downloaded"
                         ? { backgroundColor: "var(--accent)", color: "var(--accent-text)" }
