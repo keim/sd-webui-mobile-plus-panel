@@ -5927,6 +5927,37 @@ export function App() {
     return t;
   }
 
+  // The detent's single-coordinate plateaus, for drags
+  // whose judged position is one coordinate against one
+  // image edge (a selection vertex, a bbox handle):
+  // crossing the line parks the coordinate ON it while
+  // the pointer's overshoot (up to the band) is absorbed;
+  // past the band it follows again, trailing by the band.
+  function detentMaxCoord(v: number, line: number, band: number): number {
+    return v > line + band ? v - band : v >= line ? line : v;
+  }
+
+  function detentMinCoord(v: number, line: number, band: number): number {
+    return v < line - band ? v + band : v <= line ? line : v;
+  }
+
+  // A point coordinate against BOTH image edges of one
+  // axis, each armed only when the point starts inside
+  // that edge (the same start-beyond guard as
+  // detentTranslation; the max edge resolves first and
+  // the min edge wins a conflict).
+  function detentPointAxis(
+    v: number,
+    v0: number,
+    size: number,
+    band: number,
+  ): number {
+    let r = v;
+    if (v0 <= size) r = detentMaxCoord(r, size, band);
+    if (v0 >= 0) r = detentMinCoord(r, 0, band);
+    return r;
+  }
+
   function cropDragQuad(
     drag: CropDragState,
     point: { x: number; y: number; scale?: number },
@@ -5973,27 +6004,71 @@ export function App() {
               ? { x: b.minX, y: b.maxY }
               : { x: b.maxX, y: b.maxY };
       const d0 = Math.hypot(corner.x - anchor.x, corner.y - anchor.y);
-      const d1 = Math.hypot(point.x - anchor.x, point.y - anchor.y);
+      // The dragged corner catches on the image edges
+      // (keim, 2026-12-09): the pointer is mapped per axis
+      // through the detent plateau of the corner's own
+      // edges before the scale is derived from it.
+      let px = point.x;
+      let py = point.y;
+      const cvsC = drawCurrentRef.current;
+      if (cvsC) {
+        const band = 20 * (point.scale ?? 1);
+        const maxX = drag.kind === "ne" || drag.kind === "se";
+        const maxY = drag.kind === "sw" || drag.kind === "se";
+        if (maxX ? corner.x <= cvsC.width : corner.x >= 0) {
+          px = maxX
+            ? detentMaxCoord(px, cvsC.width, band)
+            : detentMinCoord(px, 0, band);
+        }
+        if (maxY ? corner.y <= cvsC.height : corner.y >= 0) {
+          py = maxY
+            ? detentMaxCoord(py, cvsC.height, band)
+            : detentMinCoord(py, 0, band);
+        }
+      }
+      const d1 = Math.hypot(px - anchor.x, py - anchor.y);
       const sc = d0 > 0 ? Math.max(0.02, d1 / d0) : 1;
       return scaleQuad(q0, anchor, sc, sc);
     }
     if (drag.kind === "e" || drag.kind === "w") {
       const w0 = b.maxX - b.minX;
       if (w0 <= 0) return q0;
+      // The dragged edge catches on the image edge
+      // (keim, 2026-12-09).
+      let px = point.x;
+      const cvsE = drawCurrentRef.current;
+      if (cvsE) {
+        const band = 20 * (point.scale ?? 1);
+        if (drag.kind === "e" && b.maxX <= cvsE.width) {
+          px = detentMaxCoord(px, cvsE.width, band);
+        } else if (drag.kind === "w" && b.minX >= 0) {
+          px = detentMinCoord(px, 0, band);
+        }
+      }
       const kx =
         drag.kind === "e"
-          ? Math.max(0.02, (point.x - b.minX) / w0)
-          : Math.max(0.02, (b.maxX - point.x) / w0);
+          ? Math.max(0.02, (px - b.minX) / w0)
+          : Math.max(0.02, (b.maxX - px) / w0);
       const anchor: QuadPoint =
         drag.kind === "e" ? { x: b.minX, y: b.minY } : { x: b.maxX, y: b.minY };
       return scaleQuad(q0, anchor, kx, 1);
     }
     const h0 = b.maxY - b.minY;
     if (h0 <= 0) return q0;
+    let py = point.y;
+    const cvsN = drawCurrentRef.current;
+    if (cvsN) {
+      const band = 20 * (point.scale ?? 1);
+      if (drag.kind === "s" && b.maxY <= cvsN.height) {
+        py = detentMaxCoord(py, cvsN.height, band);
+      } else if (drag.kind === "n" && b.minY >= 0) {
+        py = detentMinCoord(py, 0, band);
+      }
+    }
     const ky =
       drag.kind === "s"
-        ? Math.max(0.02, (point.y - b.minY) / h0)
-        : Math.max(0.02, (b.maxY - point.y) / h0);
+        ? Math.max(0.02, (py - b.minY) / h0)
+        : Math.max(0.02, (b.maxY - py) / h0);
     const anchor: QuadPoint =
       drag.kind === "s" ? { x: b.minX, y: b.minY } : { x: b.minX, y: b.maxY };
     return scaleQuad(q0, anchor, 1, ky);
@@ -6382,10 +6457,19 @@ export function App() {
       }
       const pts = cropPointsRef.current;
       if (pd.index < pts.length) {
-        pts[pd.index] = {
+        const rawPt = {
           x: point.x + (pd.grab.x - pd.start.x),
           y: point.y + (pd.grab.y - pd.start.y),
         };
+        // The dragged vertex itself catches on the image
+        // edges (keim, 2026-12-09), judged by the vertex.
+        const cvsP = drawCurrentRef.current;
+        if (cvsP) {
+          const band = 20 * (point.scale || 1);
+          rawPt.x = detentPointAxis(rawPt.x, pd.grab.x, cvsP.width, band);
+          rawPt.y = detentPointAxis(rawPt.y, pd.grab.y, cvsP.height, band);
+        }
+        pts[pd.index] = rawPt;
         if (cropClosedRef.current) updateCropUsable();
         renderCropOverlay();
       }
@@ -6404,8 +6488,28 @@ export function App() {
         cropTapRef.current = null;
         cropRectDragRef.current = null;
       }
-      const dx = point.x - md.start.x;
-      const dy = point.y - md.start.y;
+      let dx = point.x - md.start.x;
+      let dy = point.y - md.start.y;
+      // The whole selection catches on the image edges,
+      // judged by its bounding box — the same mapping as
+      // a layer move drag (keim, 2026-12-09).
+      const cvsM = drawCurrentRef.current;
+      if (cvsM && md.snapshotPoints.length > 0) {
+        const band = 20 * (point.scale || 1);
+        const fitTol = 4 * (point.scale || 1);
+        let minX = Infinity;
+        let minY = Infinity;
+        let maxX = -Infinity;
+        let maxY = -Infinity;
+        for (const p of md.snapshotPoints) {
+          if (p.x < minX) minX = p.x;
+          if (p.y < minY) minY = p.y;
+          if (p.x > maxX) maxX = p.x;
+          if (p.y > maxY) maxY = p.y;
+        }
+        dx = detentTranslation(dx, minX, maxX, cvsM.width, band, fitTol);
+        dy = detentTranslation(dy, minY, maxY, cvsM.height, band, fitTol);
+      }
       cropPointsRef.current = md.snapshotPoints.map((p) => ({
         x: p.x + dx,
         y: p.y + dy,
