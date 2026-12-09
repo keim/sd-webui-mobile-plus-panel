@@ -228,6 +228,19 @@ export interface SavedImageView {
   imageUrl: string | null;
   displayUrl: string | null;
   createdAt: string;
+  // Parameter snapshot taken at save time (keim
+  // 2026-12-09): the origin's prompts / model /
+  // generation parameters, kept on the saved record
+  // itself so they survive the origin's deletion.
+  // Null on rows saved before snapshots existed.
+  prompt?: string | null;
+  negativePrompt?: string | null;
+  model?: string | null;
+  mode?: string | null;
+  edited?: boolean;
+  hasMask?: boolean;
+  width?: number | null;
+  height?: number | null;
 }
 
 export interface SaveImageResponse {

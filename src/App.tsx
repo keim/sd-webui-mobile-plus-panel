@@ -12717,15 +12717,17 @@ export function App() {
       alt: `保存画像 ${s.name}`,
       fileName: `${s.name}.${s.fileExt}`,
       sizeText:
-        originJob?.width != null && originJob?.height != null
-          ? `${originJob.width}×${originJob.height}`
-          : originUpload?.width != null && originUpload?.height != null
-            ? `${originUpload.width}×${originUpload.height}`
-            : null,
+        s.width != null && s.height != null
+          ? `${s.width}×${s.height}`
+          : originJob?.width != null && originJob?.height != null
+            ? `${originJob.width}×${originJob.height}`
+            : originUpload?.width != null && originUpload?.height != null
+              ? `${originUpload.width}×${originUpload.height}`
+              : null,
       createdAt: s.createdAt,
       idText: String(s.id),
       seed: s.seed,
-      model: originJob ? originJob.model : (originUpload?.model ?? null),
+      model: s.model ?? (originJob ? originJob.model : (originUpload?.model ?? null)),
       mode: originJob
         ? originJob.edited
           ? "edited"
@@ -12734,7 +12736,15 @@ export function App() {
             : (originJob.mode ?? "txt2img")
         : originUpload
           ? "uploaded"
-          : "—",
+          : s.sourceKind === "upload"
+            ? "uploaded"
+            : s.mode
+              ? s.edited
+                ? "edited"
+                : s.mode === "img2img" && s.hasMask
+                  ? "inpaint"
+                  : s.mode
+              : "—",
       parentText:
         s.sourceKind === "job" && s.sourceJobId != null
           ? `履歴 ${s.sourceJobId}`
@@ -12746,8 +12756,8 @@ export function App() {
         : originUpload
           ? `アップロード ${originUpload.id}`
           : `保存 ${s.id}`,
-      prompt: originJob?.prompt ?? originUpload?.prompt ?? null,
-      negativePrompt: originJob?.negativePrompt ?? originUpload?.negativePrompt ?? null,
+      prompt: s.prompt ?? originJob?.prompt ?? originUpload?.prompt ?? null,
+      negativePrompt: s.negativePrompt ?? originJob?.negativePrompt ?? originUpload?.negativePrompt ?? null,
     };
   })();
   const openDetail = (kind: "job" | "upload" | "saved", id: number) => {
@@ -12806,7 +12816,7 @@ export function App() {
     </div>
   );
   const detailPane = detailInfo && (
-    <section aria-label="画像の詳細" className="flex min-h-0 flex-col">
+    <section aria-label="画像の詳細" className="flex h-full min-h-0 flex-col">
       <div className="relative min-h-0 flex-1 overflow-y-auto">
         <div className="relative">
           {detailInfo.displayUrl ?? detailInfo.imageUrl ? (
@@ -15236,21 +15246,6 @@ export function App() {
                         </button>
                         <button
                           type="button"
-                          aria-label="レイヤーを下と統合"
-                          disabled={(drawLayers.findIndex((l) => l.id === activeDrawLayerId) ?? 0) <= 0}
-                          onClick={() => mergeDrawLayerDown()}
-                          className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 text-[10px] font-semibold whitespace-nowrap disabled:opacity-50"
-                          style={{ minHeight: "3.25rem" }}
-                        >
-                          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                            <path d="m7 4 5 5 5-5" />
-                            <path d="m7 11 5 5 5-5" />
-                            <path d="M5 21h14" />
-                          </svg>
-                          統合
-                        </button>
-                        <button
-                          type="button"
                           aria-label="レイヤ切抜"
                           disabled={!activePainted}
                           onClick={() => cropCanvasToActiveLayer()}
@@ -15264,6 +15259,21 @@ export function App() {
                             <path d="M8 21H5a2 2 0 0 1-2-2v-3" />
                           </svg>
                           <span className="whitespace-nowrap">レイヤ切抜</span>
+                        </button>
+                        <button
+                          type="button"
+                          aria-label="レイヤーを下と統合"
+                          disabled={(drawLayers.findIndex((l) => l.id === activeDrawLayerId) ?? 0) <= 0}
+                          onClick={() => mergeDrawLayerDown()}
+                          className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 text-[10px] font-semibold whitespace-nowrap disabled:opacity-50"
+                          style={{ minHeight: "3.25rem" }}
+                        >
+                          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                            <path d="m7 4 5 5 5-5" />
+                            <path d="m7 11 5 5 5-5" />
+                            <path d="M5 21h14" />
+                          </svg>
+                          統合
                         </button>
                         <button
                           type="button"

@@ -123,6 +123,7 @@ async function seed() {
   await copyFixtureTo("sample-2.png", "saved/12719-0.png");
   state.saved.set(1, {
     id: 1, counter: 12713, seed: 3035825825, sourceJobId: 1,
+    params: paramsSnapshotOf(state.jobs.get(1), true),
     sourceKind: "job", sourceUploadId: null, fileExt: "png",
     imageKey: "saved/12713-3035825825.png",
     displayKey: "saved/12713-3035825825.display.jpg",
@@ -355,7 +356,26 @@ function downloadedView(d) {
     createdAt: d.createdAt,
   };
 }
+function jobFlagsOf(j) {
+  let up = {};
+  try { up = JSON.parse(j.usedParams ?? "{}") ?? {}; } catch { up = {}; }
+  return { edited: up.edited === true, hasMask: "mask" in up };
+}
+function paramsSnapshotOf(r, isJob) {
+  if (!r) return null;
+  const flags = isJob ? jobFlagsOf(r) : { edited: false, hasMask: false };
+  return {
+    prompt: r.prompt ?? null, negativePrompt: r.negativePrompt ?? null,
+    model: r.model ?? null, steps: r.steps ?? null, cfg: r.cfg ?? null,
+    sampler: r.sampler ?? null, scheduler: r.scheduler ?? null,
+    mode: r.mode ?? null, denoisingStrength: r.denoisingStrength ?? null,
+    width: r.width ?? null, height: r.height ?? null,
+    loraHashes: r.loraHashes ?? null,
+    edited: flags.edited, hasMask: flags.hasMask,
+  };
+}
 function savedView(s) {
+  const snap = s.params ?? {};
   return {
     id: s.id, counter: s.counter, seed: s.seed,
     name: `${s.counter}-${s.seed}`, sourceJobId: s.sourceJobId,
@@ -363,6 +383,11 @@ function savedView(s) {
     fileExt: s.fileExt, imageUrl: fileUrl(s.imageKey),
     displayUrl: fileUrl(s.displayKey || s.imageKey),
     createdAt: s.createdAt,
+    prompt: snap.prompt ?? null,
+    negativePrompt: snap.negativePrompt ?? null,
+    model: snap.model ?? null, mode: snap.mode ?? null,
+    edited: snap.edited === true, hasMask: snap.hasMask === true,
+    width: snap.width ?? null, height: snap.height ?? null,
   };
 }
 // --- dictionary learning (port of _learn_prompt_words) -------------------
@@ -698,6 +723,7 @@ const ACTIONS = {
     state.saved.set(id, {
       id, counter, seed, sourceJobId: null, sourceKind: "upload",
       sourceUploadId: upload.id, fileExt: ext, imageKey, displayKey,
+      params: paramsSnapshotOf(upload, false),
       createdAt: nowIso(),
     });
     return { ok: true, error: null, name: `${counter}-${seed}`, counter, seed };
@@ -772,21 +798,24 @@ const ACTIONS = {
     const job = {
       id, kind: "generate", status: "completed", phase: null,
       phaseUpdatedAt: nowIso(),
-      model: srcJob?.model ?? null,
-      prompt: srcJob?.prompt ?? srcUpload?.prompt ?? null,
-      negativePrompt: srcJob?.negativePrompt ?? null,
-      width: srcJob?.width ?? 768, height: srcJob?.height ?? 1024,
+      model: srcJob?.model ?? srcUpload?.model ?? srcSaved?.params?.model ?? null,
+      prompt: srcJob?.prompt ?? srcUpload?.prompt ?? srcSaved?.params?.prompt ?? null,
+      negativePrompt: srcJob?.negativePrompt ?? srcUpload?.negativePrompt ?? srcSaved?.params?.negativePrompt ?? null,
+      width: srcJob?.width ?? srcUpload?.width ?? 768, height: srcJob?.height ?? srcUpload?.height ?? 1024,
       seedMode: srcJob?.seedMode ?? "random",
       seedInput: srcJob?.seedInput ?? null,
-      steps: srcJob?.steps ?? null, cfg: srcJob?.cfg ?? null,
-      sampler: srcJob?.sampler ?? null,
-      scheduler: srcJob?.scheduler ?? null,
-      mode: srcJob?.mode ?? "txt2img",
+      steps: srcJob?.steps ?? srcUpload?.steps ?? srcSaved?.params?.steps ?? null,
+      cfg: srcJob?.cfg ?? srcUpload?.cfg ?? srcSaved?.params?.cfg ?? null,
+      sampler: srcJob?.sampler ?? srcUpload?.sampler ?? srcSaved?.params?.sampler ?? null,
+      scheduler: srcJob?.scheduler ?? srcUpload?.scheduler ?? srcSaved?.params?.scheduler ?? null,
+      mode: srcJob?.mode ?? srcUpload?.mode ?? srcSaved?.params?.mode ?? "txt2img",
       sourceJobId: null, initSource: null,
       ...lineageForEdited(srcJob, srcUpload, srcSaved),
-      denoisingStrength: null, resizeMode: null,
+      denoisingStrength: srcJob?.denoisingStrength ?? srcUpload?.denoisingStrength ?? srcSaved?.params?.denoisingStrength ?? null,
+      resizeMode: srcJob?.resizeMode ?? null,
+      loraHashes: srcJob?.loraHashes ?? srcUpload?.loraHashes ?? srcSaved?.params?.loraHashes ?? null,
       payload: null, maskSent: false,
-      resultSeed: srcJob?.resultSeed ?? srcSaved?.seed ?? null,
+      resultSeed: srcJob?.resultSeed ?? srcUpload?.resultSeed ?? srcSaved?.seed ?? null,
       imageKey: `jobs/${id}.png`, displayKey: `jobs/${id}.display.jpg`,
       usedParams: JSON.stringify({
         edited: true,
@@ -799,7 +828,7 @@ const ACTIONS = {
         drawingFull: args.drawingFull === true,
         mock: true,
       }),
-      loraHashes: null, error: null,
+      error: null,
       createdAt: nowIso(), updatedAt: nowIso(),
       startedAt: Date.now(), sample: null,
     };
@@ -855,6 +884,7 @@ const ACTIONS = {
     state.saved.set(id, {
       id, counter, seed, sourceJobId: job.id, sourceKind: "job",
       sourceUploadId: null, fileExt: "png", imageKey, displayKey,
+      params: paramsSnapshotOf(job, true),
       createdAt: nowIso(),
     });
     return { ok: true, error: null, name: `${counter}-${seed}`, counter, seed };
