@@ -426,6 +426,7 @@ function DownloadButton(props: {
   children: ReactNode;
 }) {
   const [busy, setBusy] = useState(false);
+  const queryClient = useQueryClient();
   return (
     <button
       type="button"
@@ -438,6 +439,32 @@ function DownloadButton(props: {
         if (props.stopPropagation) e.stopPropagation();
         if (busy) return;
         setBusy(true);
+        void (async () => {
+          const key = props.url.includes("/files/")
+            ? props.url.split("/files/").pop()
+            : undefined;
+          if (key) {
+            if (key.startsWith("downloaded/")) return;
+            await api.recordDownload({
+              sourceKey: key,
+              fileName: props.fileName,
+            });
+          } else if (props.url.startsWith("blob:")) {
+            const blob = await (await fetch(props.url)).blob();
+            const dataBase64 = bytesToBase64(
+              new Uint8Array(await blob.arrayBuffer()),
+            );
+            await api.recordDownload({
+              dataBase64,
+              fileName: props.fileName,
+            });
+          } else {
+            return;
+          }
+          await queryClient.invalidateQueries({
+            queryKey: ["downloaded"],
+          });
+        })().catch(() => undefined);
         void fetchBlobDownload(props.url, props.fileName).finally(() => {
           setBusy(false);
           props.onSettled?.();
@@ -1277,6 +1304,17 @@ function statusLabel(job: Job): string {
 
 // Short phase names for the generate button's status label (the
 // history rows keep the long PHASE_LABELS wording).
+// The generate button's own phase wording (keim
+// 2026-12-09): shorter than PHASE_LABELS, which the file
+// list rows keep.
+const BUTTON_PHASE_LABELS: Record<string, string> = {
+  agent_starting: "起動中",
+  connecting: "接続中",
+  preparing: "準備中",
+  generating: "生成中",
+  saving: "保存中",
+};
+
 const PHASE_SHORT: Record<string, string> = {
   agent_starting: "起動",
   connecting: "接続",
@@ -1827,6 +1865,17 @@ export function App() {
   const savedImages = useMemo(
     () => savedQuery.data?.saved ?? [],
     [savedQuery.data],
+  );
+  // Downloaded copies (the History pane's 「ダウンロード」
+  // tab): a temporary store of everything the user has
+  // downloaded, pruned server-side after a week.
+  const downloadedQuery = useQuery({
+    queryKey: ["downloaded"],
+    queryFn: () => api.listDownloaded({}),
+  });
+  const downloadedItems = useMemo(
+    () => downloadedQuery.data?.items ?? [],
+    [downloadedQuery.data],
   );
   // Upload library (the History pane's 「アップロード」 tab, and
   // half of the Editor side preview column's merged list): one
@@ -2848,7 +2897,7 @@ export function App() {
   // The History pane's top tabs switch its list between the normal
   // output history ("output") and the saved-image list ("saved").
   // Pane-local state only — not part of the hub navigation.
-  const [historyTab, setHistoryTab] = useState<"output" | "saved" | "uploads">("output");
+  const [historyTab, setHistoryTab] = useState<"output" | "saved" | "uploads" | "downloaded">("output");
   // Output-tab grouping (2026-12-05): consecutive jobs in
   // the list sharing a rootRef fold into one folder row;
   // opening it shows only that run's members (captured at
@@ -2858,12 +2907,23 @@ export function App() {
   useEffect(() => {
     if (historyTab !== "output") setListGroup(null);
   }, [historyTab]);
+  // Opening the downloaded tab always refetches: copies
+  // recorded since the last fetch must show up.
+  useEffect(() => {
+    if (tab === "history" && historyTab === "downloaded") {
+      void downloadedQuery.refetch();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab, historyTab]);
   const [uploadDeleteError, setUploadDeleteError] = useState<string | null>(null);
   const [checkedUploadIds, setCheckedUploadIds] = useState<number[]>([]);
   const [showUploadBulkDeleteConfirm, setShowUploadBulkDeleteConfirm] = useState(false);
   const [checkedSavedIds, setCheckedSavedIds] = useState<number[]>([]);
   const [showSavedDeleteConfirm, setShowSavedDeleteConfirm] = useState(false);
   const [savedDeleteError, setSavedDeleteError] = useState<string | null>(null);
+  const [checkedDownloadedIds, setCheckedDownloadedIds] = useState<number[]>([]);
+  const [showDownloadedDeleteConfirm, setShowDownloadedDeleteConfirm] = useState(false);
+  const [downloadedDeleteError, setDownloadedDeleteError] = useState<string | null>(null);
   // Save feedback: after a successful save, the assigned
   // "{counter}-{seed}" name is shown briefly (auto-dismissed);
   // a failure keeps its message until the next save attempt.
@@ -8447,6 +8507,18 @@ export function App() {
         a.click();
         a.remove();
         window.setTimeout(() => URL.revokeObjectURL(url), 60000);
+        void blob
+          .arrayBuffer()
+          .then((buf) =>
+            api.recordDownload({
+              dataBase64: bytesToBase64(new Uint8Array(buf)),
+              fileName: `${base}.${format}`,
+            }),
+          )
+          .then(() =>
+            queryClient.invalidateQueries({ queryKey: ["downloaded"] }),
+          )
+          .catch(() => undefined);
       },
       format === "jpg" ? "image/jpeg" : "image/png",
       format === "jpg" ? 0.95 : undefined,
@@ -10228,6 +10300,55 @@ export function App() {
     },
   });
 
+  const deleteDownloaded = useMutation({
+    mutationFn: async (ids: number[]) => {
+      let timer: number | undefined;
+      const timeout = new Promise<never>((_resolve, reject) => {
+        timer = window.setTimeout(
+          () => reject(new Error("delete-timeout")),
+          20000,
+        );
+      });
+      try {
+        return await Promise.race([api.deleteDownloaded({ ids }), timeout]);
+      } finally {
+        window.clearTimeout(timer);
+      }
+    },
+    onSuccess: (res) => {
+      setDownloadedDeleteError(null);
+      setCheckedDownloadedIds([]);
+      if (!res.ok) {
+        setDownloadedDeleteError("削除できませんでした。");
+      }
+    },
+    onError: (error) => {
+      setDownloadedDeleteError(
+        error instanceof Error && error.message === "delete-timeout"
+          ? "削除の応答がタイムアウトしました。一覧を再読み込みして、削除されたか確認してください。"
+          : "削除できませんでした。通信状態を確認してください。",
+      );
+    },
+    onSettled: () => {
+      setShowDownloadedDeleteConfirm(false);
+      void queryClient.invalidateQueries({ queryKey: ["downloaded"] });
+    },
+  });
+
+  const allDownloadedSelected =
+    downloadedItems.length > 0 &&
+    downloadedItems.every((d) => checkedDownloadedIds.includes(d.id));
+  function toggleCheckedDownloaded(id: number, checked: boolean) {
+    setCheckedDownloadedIds((prev) =>
+      checked ? [...prev, id] : prev.filter((x) => x !== id),
+    );
+  }
+  function toggleSelectAllDownloaded() {
+    setCheckedDownloadedIds(
+      allDownloadedSelected ? [] : downloadedItems.map((d) => d.id),
+    );
+  }
+
   const allSavedSelected =
     savedImages.length > 0 &&
     savedImages.every((s) => checkedSavedIds.includes(s.id));
@@ -10705,7 +10826,9 @@ export function App() {
   let statusMain = "";
   let statusSub = "";
   if (activeJob) {
-    let phaseName = phaseLabel(activeJob) ?? statusLabel(activeJob);
+    let phaseName =
+      (activeJob.phase ? BUTTON_PHASE_LABELS[activeJob.phase] : undefined) ??
+      "待機中";
     const live = liveProgress[activeJob.id];
     if (activeJob.phase === "generating" && live?.started) {
       const total = live.total ?? activeJob.steps ?? 0;
@@ -10713,7 +10836,7 @@ export function App() {
         const step = live.done
           ? total
           : Math.min(Math.max(live.step, 0), total);
-        phaseName = `画像生成中（${step}/${total}）`;
+        phaseName = `生成中 ${step}/${total}`;
       }
     }
     statusMain = phaseName;
@@ -10721,7 +10844,7 @@ export function App() {
       0,
       Math.floor((now - new Date(activeJob.createdAt).getTime()) / 1000),
     );
-    statusSub = `（${sec}）`;
+    statusSub = ` (${sec})`;
   } else if (latestGen?.status === "failed") {
     const short = latestGen.phase ? PHASE_SHORT[latestGen.phase] : undefined;
     statusMain = short ? `失敗：${short}` : "失敗";
@@ -15762,6 +15885,9 @@ export function App() {
               {historyTab === "uploads" && uploadDeleteError && (
                 <p className="mt-1 text-sm" style={{ color: "var(--err)" }} role="alert">{uploadDeleteError}</p>
               )}
+              {historyTab === "downloaded" && downloadedDeleteError && (
+                <p className="mt-1 text-sm" style={{ color: "var(--err)" }} role="alert">{downloadedDeleteError}</p>
+              )}
               {(saveNotice || saveError) && (
                 <p
                   className="mt-1 text-sm"
@@ -15926,6 +16052,72 @@ export function App() {
               </>
               )}
 
+              {historyTab === "downloaded" && (
+              <>
+              {downloadedQuery.isPending && <p className="px-3 py-2 text-sm text-[var(--dim)]">読み込み中…</p>}
+              {downloadedQuery.error && (
+                <p className="px-3 py-2 text-sm" style={{ color: "var(--err)" }}>
+                  ダウンロード一覧を読み込めませんでした。
+                  <button type="button" onClick={() => void downloadedQuery.refetch()} className="ml-2 underline">再読み込み</button>
+                </p>
+              )}
+              {downloadedQuery.data && downloadedItems.length === 0 && (
+                <p className="px-3 py-2 text-sm text-[var(--dim)]">まだダウンロード履歴がありません。</p>
+              )}
+              <ul>
+                {downloadedItems.map((d) => {
+                  const isChecked = checkedDownloadedIds.includes(d.id);
+                  const thumb = d.thumbUrl ?? d.imageUrl;
+                  return (
+                  <li
+                    key={d.id}
+                    className="flex items-center gap-2 border-b border-[var(--border)] px-3 py-2"
+                  >
+                    <label className="flex shrink-0 cursor-pointer items-center gap-2">
+                      <input
+                        type="checkbox"
+                        checked={isChecked}
+                        onChange={(e) => toggleCheckedDownloaded(d.id, e.target.checked)}
+                        className="h-5 w-5"
+                        style={{ accentColor: "var(--accent)" }}
+                        aria-label={`ダウンロードファイル ${d.fileName} を選択`}
+                      />
+                      {thumb ? (
+                        <img src={thumb} loading="lazy" alt="" className="h-16 w-16 shrink-0 object-cover" />
+                      ) : (
+                        <span className="flex h-16 w-16 shrink-0 items-center justify-center bg-[var(--surface-alt)] text-xs text-[var(--dim)]">
+                          画像なし
+                        </span>
+                      )}
+                    </label>
+                    <span className="min-w-0 flex-1">
+                      <span className={`block truncate text-sm font-medium ${MONO}`}>{d.fileName}</span>
+                      <span className={`mt-0.5 block text-xs text-[var(--dim)] ${MONO}`}>
+                        {`${(d.byteSize / 1024).toFixed(0)} KB ・ ${fmtTime(d.createdAt)}`}
+                      </span>
+                    </span>
+                    {d.imageUrl && (
+                      <DownloadButton
+                        url={d.imageUrl}
+                        fileName={d.fileName}
+                        ariaLabel={`ダウンロードファイル ${d.fileName} をダウンロード`}
+                        className="flex shrink-0 items-center justify-center border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] rounded-[var(--radius)]"
+                        style={{ width: "2.25rem", height: "2.25rem", minHeight: "2.25rem" }}
+                      >
+                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                          <path d="M12 4v11" />
+                          <path d="M7 11l5 5 5-5" />
+                          <path d="M4 20h16" />
+                        </svg>
+                      </DownloadButton>
+                    )}
+                  </li>
+                  );
+                })}
+              </ul>
+              </>
+              )}
+
               {historyTab === "uploads" && (
               <>
               {uploadsQuery.isPending && <p className="px-3 py-2 text-sm text-[var(--dim)]">読み込み中…</p>}
@@ -16015,7 +16207,7 @@ export function App() {
                 process menu's form holding 全選択 / 選択削除.
                 The buttons act on the active tab. --- */}
             <div className="border-t border-[var(--border)] px-3 py-2">
-              <div role="tablist" aria-label="一覧の切り替え" className="grid grid-cols-3 gap-1.5">
+              <div role="tablist" aria-label="一覧の切り替え" className="grid grid-cols-4 gap-1.5">
                   <button
                     type="button"
                     role="tab"
@@ -16058,6 +16250,20 @@ export function App() {
                   >
                     保存
                   </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={historyTab === "downloaded"}
+                    onClick={() => setHistoryTab("downloaded")}
+                    className="border border-[var(--border)] px-3 py-1 text-sm font-semibold rounded-[var(--radius)]"
+                    style={
+                      historyTab === "downloaded"
+                        ? { backgroundColor: "var(--accent)", color: "var(--accent-text)" }
+                        : { backgroundColor: "var(--surface)", color: "var(--text)" }
+                    }
+                  >
+                    ダウンロード
+                  </button>
               </div>
               <div className="mt-2 flex items-center gap-2">
                 {listBackButton}
@@ -16074,7 +16280,9 @@ export function App() {
                       ? toggleSelectAllScoped
                       : historyTab === "saved"
                         ? toggleSelectAllSaved
-                        : toggleSelectAllUploads
+                        : historyTab === "uploads"
+                          ? toggleSelectAllUploads
+                          : toggleSelectAllDownloaded
                   }
                   disabled={
                     historyTab === "output"
@@ -16083,7 +16291,9 @@ export function App() {
                         : deletableJobs.length === 0
                       : historyTab === "saved"
                         ? savedImages.length === 0
-                        : uploadImages.length === 0
+                        : historyTab === "uploads"
+                          ? uploadImages.length === 0
+                          : downloadedItems.length === 0
                   }
                   className="h-full flex-1 rounded-full px-3 text-sm font-medium disabled:opacity-50"
                   style={{ color: "var(--text)" }}
@@ -16095,7 +16305,9 @@ export function App() {
                           : allDeletableSelected
                         : historyTab === "saved"
                           ? allSavedSelected
-                          : allUploadsSelected
+                          : historyTab === "uploads"
+                            ? allUploadsSelected
+                            : allDownloadedSelected
                     )
                       ? "全解除"
                       : "全選択"
@@ -16108,7 +16320,9 @@ export function App() {
                         : allDeletableSelected
                       : historyTab === "saved"
                         ? allSavedSelected
-                        : allUploadsSelected
+                        : historyTab === "uploads"
+                          ? allUploadsSelected
+                          : allDownloadedSelected
                   )
                     ? "全解除"
                     : "全選択"}
@@ -16120,14 +16334,18 @@ export function App() {
                       ? () => { setDeleteError(null); setShowDeleteConfirm(true); }
                       : historyTab === "saved"
                         ? () => { setSavedDeleteError(null); setShowSavedDeleteConfirm(true); }
-                        : () => { setUploadDeleteError(null); setShowUploadBulkDeleteConfirm(true); }
+                        : historyTab === "uploads"
+                          ? () => { setUploadDeleteError(null); setShowUploadBulkDeleteConfirm(true); }
+                          : () => { setDownloadedDeleteError(null); setShowDownloadedDeleteConfirm(true); }
                   }
                   disabled={
                     historyTab === "output"
                       ? checkedIds.length === 0 || deleteJobs.isPending
                       : historyTab === "saved"
                         ? checkedSavedIds.length === 0 || deleteSaved.isPending
-                        : checkedUploadIds.length === 0 || deleteUploads.isPending
+                        : historyTab === "uploads"
+                          ? checkedUploadIds.length === 0 || deleteUploads.isPending
+                          : checkedDownloadedIds.length === 0 || deleteDownloaded.isPending
                   }
                   className="h-full flex-1 rounded-full px-3 text-sm font-medium disabled:opacity-50"
                   style={{ color: "var(--err)" }}
@@ -16136,10 +16354,12 @@ export function App() {
                       ? `選択削除（${checkedIds.length}）`
                       : historyTab === "saved"
                         ? `保存画像の選択削除（${checkedSavedIds.length}）`
-                        : `アップロード画像の選択削除（${checkedUploadIds.length}）`
+                        : historyTab === "uploads"
+                          ? `アップロード画像の選択削除（${checkedUploadIds.length}）`
+                          : `ダウンロードファイルの選択削除（${checkedDownloadedIds.length}）`
                   }
                 >
-                  {`選択削除（${historyTab === "output" ? checkedIds.length : historyTab === "saved" ? checkedSavedIds.length : checkedUploadIds.length}）`}
+                  {`選択削除（${historyTab === "output" ? checkedIds.length : historyTab === "saved" ? checkedSavedIds.length : historyTab === "uploads" ? checkedUploadIds.length : checkedDownloadedIds.length}）`}
                 </button>
                 </div>
               </div>
@@ -16727,6 +16947,44 @@ export function App() {
                 style={{ backgroundColor: "var(--err)" }}
               >
                 {deleteSaved.isPending ? "削除中…" : "削除する"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {showDownloadedDeleteConfirm && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4"
+          style={{ backgroundColor: "rgba(38,24,58,0.55)" }}
+          role="dialog"
+          aria-modal="true"
+          aria-label="ダウンロードファイル削除の確認"
+          onClick={() => setShowDownloadedDeleteConfirm(false)}
+        >
+          <div
+            className="w-full max-w-sm border border-[var(--border)] bg-[var(--surface)] p-5 rounded-[var(--radius)]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h3 className="text-base font-semibold">ダウンロードファイルを削除しますか？</h3>
+            <p className="mt-2 text-sm text-[var(--text)]">
+              {`選択した ${checkedDownloadedIds.length} 件のダウンロードファイルを削除します。元のファイルは削除されません。`}
+            </p>
+            <div className="mt-4 flex gap-2">
+              <button
+                type="button"
+                onClick={() => setShowDownloadedDeleteConfirm(false)}
+                className="flex-1 border border-[var(--border)] bg-[var(--surface-alt)] px-4 py-2.5 text-sm font-medium rounded-[var(--radius)]"
+              >
+                キャンセル
+              </button>
+              <button
+                type="button"
+                onClick={() => deleteDownloaded.mutate([...checkedDownloadedIds])}
+                disabled={deleteDownloaded.isPending || checkedDownloadedIds.length === 0}
+                className="flex-1 px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-50 rounded-[var(--radius)]"
+                style={{ backgroundColor: "var(--err)" }}
+              >
+                {deleteDownloaded.isPending ? "削除中…" : "削除する"}
               </button>
             </div>
           </div>

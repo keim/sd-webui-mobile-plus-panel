@@ -197,6 +197,19 @@ export interface UploadImageView {
   createdAt: string;
 }
 
+export interface DownloadedFileView {
+  id: number;
+  // The name the file was downloaded as.
+  fileName: string;
+  // Workbench file key it was copied from (null for raw
+  // client-side exports, e.g. the process pane's).
+  sourceKey: string | null;
+  byteSize: number;
+  imageUrl: string | null;
+  thumbUrl: string | null;
+  createdAt: string;
+}
+
 export interface SavedImageView {
   id: number;
   counter: number;
@@ -389,6 +402,18 @@ export interface Actions {
     response: { saved: SavedImageView[] };
   };
   deleteSavedImages: {
+    request: { ids: number[] };
+    response: { ok: boolean; deleted: number };
+  };
+  recordDownload: {
+    request: { sourceKey?: string; fileName?: string; dataBase64?: string };
+    response: { ok: boolean; item?: DownloadedFileView };
+  };
+  listDownloaded: {
+    request: { limit?: number };
+    response: { items: DownloadedFileView[] };
+  };
+  deleteDownloaded: {
     request: { ids: number[] };
     response: { ok: boolean; deleted: number };
   };

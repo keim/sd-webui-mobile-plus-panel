@@ -107,9 +107,11 @@ const state: Rec = {
   jobs: new Map<number, Rec>(),
   uploads: new Map<number, Rec>(),
   saved: new Map<number, Rec>(),
+  downloaded: new Map<number, Rec>(),
   nextJobId: 1,
   nextUploadId: 1,
   nextSavedId: 1,
+  nextDownloadedId: 1,
   editor: null as Rec | null,
   source: null as Rec | null,
   dictionary: structuredClone(seedDictionaryJson) as Rec,
@@ -319,6 +321,15 @@ function uploadView(u: Rec) {
     displayUrl: fileUrl(u.displayKey || u.imageKey),
     prompt: u.prompt ?? null,
     createdAt: u.createdAt,
+  };
+}
+
+function downloadedView(d: Rec) {
+  return {
+    id: d.id, fileName: d.fileName, sourceKey: d.sourceKey,
+    byteSize: d.byteSize, imageUrl: fileUrl(d.imageKey),
+    thumbUrl: fileUrl(d.imageKey),
+    createdAt: d.createdAt,
   };
 }
 
@@ -832,6 +843,54 @@ const ACTIONS: Record<string, (args: Rec) => Promise<unknown>> = {
       state.saved.delete(id);
       deleteFile(row.imageKey);
       deleteFile(row.displayKey);
+      deleted++;
+    }
+    return { ok: true, deleted };
+  },
+  recordDownload: async (args) => {
+    let fileName = String(args.fileName ?? "").trim();
+    let bytes: Uint8Array | null = null;
+    if (args.sourceKey) {
+      const key = String(args.sourceKey);
+      if (key.startsWith("downloaded/") || !/^(jobs|uploads|saved)\//.test(key)) {
+        return { ok: false };
+      }
+      bytes = files.get(key) ?? null;
+      if (!bytes) return { ok: false };
+      if (!fileName) fileName = key.split("/").pop() ?? "download.png";
+    } else if (args.dataBase64) {
+      const bin = atob(String(args.dataBase64));
+      bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      if (!fileName) fileName = "download.png";
+    }
+    if (!bytes) return { ok: false };
+    const ext = (fileName.split(".").pop() ?? "png").toLowerCase();
+    const id = state.nextDownloadedId++;
+    const imageKey = `downloaded/${id}.${ext}`;
+    putFile(imageKey, bytes);
+    const row: Rec = {
+      id, fileName, sourceKey: (args.sourceKey as string) ?? null,
+      imageKey, byteSize: bytes.length, createdAt: nowIso(),
+    };
+    state.downloaded.set(id, row);
+    return { ok: true, item: downloadedView(row) };
+  },
+  listDownloaded: async (args) => {
+    const limit = args.limit ?? 100;
+    const items = [...state.downloaded.values()]
+      .sort((a, b) => b.id - a.id)
+      .slice(0, limit)
+      .map(downloadedView);
+    return { items };
+  },
+  deleteDownloaded: async (args) => {
+    let deleted = 0;
+    for (const id of args.ids ?? []) {
+      const row = state.downloaded.get(id);
+      if (!row) continue;
+      state.downloaded.delete(id);
+      deleteFile(row.imageKey);
       deleted++;
     }
     return { ok: true, deleted };
