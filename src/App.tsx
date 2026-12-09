@@ -5707,11 +5707,12 @@ export function App() {
 
   // Size-specified selection (keim 2026-12-09):
   // a rectangle of the chosen aspect ratio, sized
-  // Crop-style (the smallest rectangle of the aspect
-  // that covers the whole image; it may extend
-  // outside) and placed by the anchor (top-right /
-  // center / bottom-left). The popup stays open:
-  // every press applies at once.
+  // Contain-style (the largest rectangle of the
+  // aspect that fits inside the image; keim
+  // corrected an earlier Crop instruction) and
+  // placed by the anchor (top-right / center /
+  // bottom-left). The popup stays open: every
+  // press applies at once.
   function applyCropAspectSelection(
     key: string,
     anchor: "topRight" | "center" | "bottomLeft",
@@ -5725,10 +5726,10 @@ export function App() {
     const W = canvas.width;
     const H = canvas.height;
     let w = W;
-    let h = Math.ceil((W * ah) / aw);
-    if (h < H) {
+    let h = Math.floor((W * ah) / aw);
+    if (h > H) {
       h = H;
-      w = Math.ceil((H * aw) / ah);
+      w = Math.floor((H * aw) / ah);
     }
     if (w <= 0 || h <= 0) return;
     let x0 = Math.floor((W - w) / 2);
