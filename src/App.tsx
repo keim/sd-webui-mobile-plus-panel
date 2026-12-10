@@ -2999,12 +2999,14 @@ export function App() {
   }
 
   function onExitCropTool() {
-    // Leaving the crop tool discards the in-progress selection
-    // and any drag in flight.
+    // Leaving the crop tool cancels any drag in flight, but
+    // the selection itself is maintained (keim 2026-12-10):
+    // it is shared with the filter tool and merely hidden
+    // while the draw / layer / download tools are open. Its
+    // lifetime matches the layers (pane entry resets it).
     cancelCropDrag();
     cropPointDragRef.current = null;
     cropRectDragRef.current = null;
-    clearCropSelection();
     setAutoSelectOpen(false);
     setCropSizeOpen(false);
   }
@@ -3068,16 +3070,6 @@ export function App() {
                 ? "download"
                 : null;
     if (current !== next) {
-      if (current === "crop" && next === "filter" && cropClosedRef.current) {
-        // Switching from the crop tool with an active
-        // selection to the filter tool (keim 2026-12-06):
-        // copy + paste first, so the filter session runs
-        // on the layer the paste creates. (doCropCopy
-        // clears the selection; the paste guards the
-        // clipboard and the layer cap itself.)
-        doCropCopy();
-        doCropPaste();
-      }
       onExitProcessTool(current);
       onEnterProcessTool(next);
     }
@@ -3432,8 +3424,8 @@ export function App() {
   // process view change (pinch, wheel, double-tap reset) so
   // its boundary and points keep their screen size.
   useEffect(() => {
-    if (cropOpen) renderCropOverlay();
-  }, [processZoom.transform, cropOpen, processBox]);
+    if (cropOpen || filterOpen) renderCropOverlay();
+  }, [processZoom.transform, cropOpen, filterOpen, processBox]);
   // The focus-depth focal circle is screen-sized like the
   // crop overlay: redraw it on every view change and whenever
   // the focal point moves.
@@ -5071,14 +5063,6 @@ export function App() {
 
   // Set a layer's visibility outright (the filter confirm
   // path rewrites the source layer's state).
-  function setDrawLayerVisible(id: number, visible: boolean) {
-    const data = drawLayerDataRef.current.get(id);
-    if (!data || data.visible === visible) return;
-    data.visible = visible;
-    syncDrawLayerUI();
-    rebuildDrawComposites();
-  }
-
   // A layer's blend mode / opacity, edited from its row in
   // the layer panel (keim 2026-12-06). The record is written
   // directly and the UI mirror re-renders; the active canvas
@@ -6240,7 +6224,13 @@ export function App() {
   }
 
   function onCropPointerDown(e: ReactPointerEvent<HTMLElement>) {
-    if (!cropOpen && !layerOpen) return;
+    // The selection gestures are shared: crop tool, layer
+    // tool (transform branch), and the filter tool while no
+    // filter function is selected (keim 2026-12-10). During
+    // a filter session the pointer belongs to the function
+    // (e.g. focus depth's focal drag), never to the
+    // selection.
+    if (!cropOpen && !layerOpen && !(filterOpen && !filterFunc)) return;
     cropPointersRef.current.add(e.pointerId);
     // A second finger is a pinch, never a tap — and it
     // cancels any drag in progress (restoring what it held).
@@ -6793,7 +6783,7 @@ export function App() {
       onDofPointerDown(e);
       return;
     }
-    if (cropOpen || layerOpen) onCropPointerDown(e);
+    if (cropOpen || layerOpen || (filterOpen && !filterFunc)) onCropPointerDown(e);
     else onDrawPointerDown(e);
   }
 
@@ -6812,7 +6802,7 @@ export function App() {
       onDofPointerMove(e);
       return;
     }
-    if (cropOpen || layerOpen) onCropPointerMove(e);
+    if (cropOpen || layerOpen || (filterOpen && !filterFunc)) onCropPointerMove(e);
     else onDrawPointerMove(e);
   }
 
@@ -6843,7 +6833,7 @@ export function App() {
       onDofPointerUp(e);
       return;
     }
-    if (cropOpen || layerOpen) onCropPointerUp(e);
+    if (cropOpen || layerOpen || (filterOpen && !filterFunc)) onCropPointerUp(e);
     else onDrawPointerUp(e);
   }
 
@@ -6857,7 +6847,7 @@ export function App() {
       onDofPointerCancel();
       return;
     }
-    if (cropOpen || layerOpen) onCropPointerCancel(e);
+    if (cropOpen || layerOpen || (filterOpen && !filterFunc)) onCropPointerCancel(e);
     else onDrawPointerCancel(e);
   }
 
@@ -7617,6 +7607,9 @@ export function App() {
     const scale = Math.min(1, 2048 / Math.max(src.width, src.height));
     const result = buildDofResultCanvas(scale);
     if (!result) return;
+    // Depth is computed on the whole layer; the preview is
+    // masked by the selection (keim 2026-12-10).
+    applySelectionMask(result, src.width, src.height);
     dofPreviewResultRef.current = result;
     setDofPreviewDims({ w: result.width, h: result.height });
     setDofPreviewVersion((v) => v + 1);
@@ -7692,6 +7685,7 @@ export function App() {
         const octx = out.getContext("2d");
         if (!octx) return;
         octx.drawImage(img, 0, 0, out.width, out.height);
+        applySelectionMask(out, cur.width, cur.height);
         if (!insertResultLayerAboveActive(out)) {
           showCropNotice("消しゴムの結果が空でした");
           return;
@@ -7791,6 +7785,14 @@ export function App() {
   const [inpaintBlurOpen, setInpaintBlurOpen] = useState(false);
   const [inpaintHasResult, setInpaintHasResult] = useState(false);
   const inpaintResultRef = useRef<HTMLCanvasElement | null>(null);
+  // Where the running inpaint's payload was cropped from,
+  // and whether it targets the outside of the selection:
+  // the result is placed back at the rect and masked
+  // accordingly.
+  const inpaintRunRef = useRef<{
+    rect: { x: number; y: number; w: number; h: number };
+    invert: boolean;
+  } | null>(null);
   const sdInpaint = useMutation({
     mutationFn: (args: ApiRequest<"sdInpaint">) => api.sdInpaint(args),
     onSuccess: (res) => {
@@ -7807,7 +7809,19 @@ export function App() {
         out.height = cur.height;
         const octx = out.getContext("2d");
         if (!octx) return;
-        octx.drawImage(img, 0, 0, out.width, out.height);
+        const run = inpaintRunRef.current;
+        if (run) {
+          octx.drawImage(
+            img,
+            run.rect.x,
+            run.rect.y,
+            run.rect.w,
+            run.rect.h,
+          );
+          applySelectionMask(out, cur.width, cur.height, run.invert);
+        } else {
+          octx.drawImage(img, 0, 0, out.width, out.height);
+        }
         inpaintResultRef.current = out;
         const disp = drawPreviewRef.current;
         if (disp) {
@@ -8132,6 +8146,167 @@ export function App() {
     return work;
   }
 
+  // A usable selection exists: a closed polygon with area
+  // inside the frame, or a mask selection.
+  function hasUsableSelection(): boolean {
+    if (cropMaskRef.current && cropPointsRef.current.length === 0) {
+      return true;
+    }
+    if (!cropClosedRef.current || cropPointsRef.current.length < 3) {
+      return false;
+    }
+    const bb = cropPolygonBBox(cropPointsRef.current);
+    return bb.maxX - bb.minX > 0 && bb.maxY - bb.minY > 0;
+  }
+
+  // Selecting a filter function with no selection selects
+  // the whole layer FOR REAL (keim 2026-12-10): an actual
+  // selection is created, shown, and shared with the crop
+  // tool like any other.
+  function ensureFilterSelection() {
+    if (hasUsableSelection()) return;
+    const cur = drawCurrentRef.current;
+    if (!cur) return;
+    cropMaskRef.current = null;
+    cropPointsRef.current = rectSelectionPoints(
+      { x: 0, y: 0 },
+      { x: cur.width, y: cur.height },
+    );
+    cropClosedRef.current = true;
+    setCropClosed(true);
+    updateCropUsable();
+    renderCropOverlay();
+  }
+
+  // Apply the selection as an alpha mask to a full-frame
+  // canvas (the canvas may be a scaled copy of the frame).
+  // invert=true keeps the OUTSIDE of the selection.
+  function applySelectionMask(
+    canvas: HTMLCanvasElement,
+    frameW: number,
+    frameH: number,
+    invert = false,
+  ): boolean {
+    const stored = extractSelectionMaskStored();
+    if (!stored) return false;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return false;
+    const kx = canvas.width / frameW;
+    const ky = canvas.height / frameH;
+    const mask = document.createElement("canvas");
+    mask.width = canvas.width;
+    mask.height = canvas.height;
+    const mctx = mask.getContext("2d");
+    if (!mctx) return false;
+    if (invert) {
+      mctx.fillStyle = "#ffffff";
+      mctx.fillRect(0, 0, mask.width, mask.height);
+      mctx.globalCompositeOperation = "destination-out";
+    }
+    mctx.drawImage(
+      stored.image,
+      stored.x * kx,
+      stored.y * ky,
+      stored.w * kx,
+      stored.h * ky,
+    );
+    ctx.globalCompositeOperation = "destination-in";
+    ctx.drawImage(mask, 0, 0);
+    ctx.globalCompositeOperation = "source-over";
+    return true;
+  }
+
+  // Selection-scoped tone / blur / mosaic (keim
+  // 2026-12-10): crop the session source to the selection
+  // bbox — expanded by the filter's influence range for
+  // blur (the blur length, all directions) and mosaic (the
+  // block size; the grid is box-based) — filter the crop,
+  // place it back into a full-frame canvas, and mask it by
+  // the selection. The result is a patch: transparent
+  // outside the selection.
+  function buildSelectionFilterCanvas(
+    fn: "tone" | "blur" | "mosaic",
+    scale: number,
+    toneValues?: {
+      brightness: number;
+      saturation: number;
+      contrast: number;
+      temperature: number;
+    },
+    blurParams?: { hIdx: number; vIdx: number; angle: number },
+    mosaicIdx?: number,
+  ): HTMLCanvasElement | null {
+    const src = filterSourceRef.current;
+    if (!src) return null;
+    const stored = extractSelectionMaskStored();
+    if (!stored) return null;
+    const expand =
+      fn === "tone"
+        ? 0
+        : fn === "blur"
+          ? Math.max(
+              BLUR_PX_LIST[blurParams?.hIdx ?? blurHIdx] ?? 0,
+              BLUR_PX_LIST[blurParams?.vIdx ?? blurVIdx] ?? 0,
+            )
+          : (MOSAIC_BLOCK_LIST[mosaicIdx ?? mosaicBlockIdx] ?? 16);
+    const rx = Math.max(0, Math.floor(stored.x - expand));
+    const ry = Math.max(0, Math.floor(stored.y - expand));
+    const rx2 = Math.min(
+      src.width,
+      Math.ceil(stored.x + stored.w + expand),
+    );
+    const ry2 = Math.min(
+      src.height,
+      Math.ceil(stored.y + stored.h + expand),
+    );
+    if (rx2 <= rx || ry2 <= ry) return null;
+    const crop = document.createElement("canvas");
+    crop.width = rx2 - rx;
+    crop.height = ry2 - ry;
+    const cctx = crop.getContext("2d");
+    if (!cctx) return null;
+    cctx.drawImage(
+      src,
+      rx,
+      ry,
+      crop.width,
+      crop.height,
+      0,
+      0,
+      crop.width,
+      crop.height,
+    );
+    const filtered =
+      fn === "tone"
+        ? buildToneResultCanvas(crop, scale, toneValues ?? filterTone)
+        : fn === "blur"
+          ? buildBlurResultCanvas(
+              crop,
+              scale,
+              blurParams?.angle ?? blurAngle,
+              BLUR_PX_LIST[blurParams?.hIdx ?? blurHIdx] ?? 0,
+              BLUR_PX_LIST[blurParams?.vIdx ?? blurVIdx] ?? 0,
+            )
+          : buildMosaicResultCanvas(
+              crop,
+              scale,
+              MOSAIC_BLOCK_LIST[mosaicIdx ?? mosaicBlockIdx] ?? 16,
+            );
+    if (!filtered) return null;
+    const out = document.createElement("canvas");
+    out.width = Math.max(1, Math.round(src.width * scale));
+    out.height = Math.max(1, Math.round(src.height * scale));
+    const octx = out.getContext("2d");
+    if (!octx) return null;
+    octx.drawImage(
+      filtered,
+      Math.round(rx * scale),
+      Math.round(ry * scale),
+    );
+    if (!applySelectionMask(out, src.width, src.height)) return null;
+    return out;
+  }
+
   function updateFilterPreview(
     fn: "tone" | "blur" | "mosaic",
     tv?: {
@@ -8146,7 +8321,7 @@ export function App() {
     let result: HTMLCanvasElement | null;
     if (fn === "tone") {
       const scale = Math.min(1, 1024 / Math.max(src.width, src.height));
-      result = buildToneResultCanvas(src, scale, tv ?? filterTone);
+      result = buildSelectionFilterCanvas("tone", scale, tv);
     } else if (fn === "blur") {
       publishBlurPreview(blurHIdx, blurVIdx, blurAngle);
       return;
@@ -8168,13 +8343,11 @@ export function App() {
     const src = filterSourceRef.current;
     if (!src) return;
     const scale = Math.min(1, 2048 / Math.max(src.width, src.height));
-    const result = buildBlurResultCanvas(
-      src,
-      scale,
+    const result = buildSelectionFilterCanvas("blur", scale, undefined, {
+      hIdx,
+      vIdx,
       angle,
-      BLUR_PX_LIST[hIdx] ?? 0,
-      BLUR_PX_LIST[vIdx] ?? 0,
-    );
+    });
     if (!result) return;
     filterPreviewResultRef.current = result;
     setFilterPreviewDims({ w: result.width, h: result.height });
@@ -8188,10 +8361,12 @@ export function App() {
     const src = filterSourceRef.current;
     if (!src) return;
     const scale = Math.min(1, 2048 / Math.max(src.width, src.height));
-    const result = buildMosaicResultCanvas(
-      src,
+    const result = buildSelectionFilterCanvas(
+      "mosaic",
       scale,
-      MOSAIC_BLOCK_LIST[idx] ?? 16,
+      undefined,
+      undefined,
+      idx,
     );
     if (!result) return;
     filterPreviewResultRef.current = result;
@@ -8226,6 +8401,7 @@ export function App() {
       return;
     }
     closeFilterSession();
+    ensureFilterSelection();
     const src = renderActiveLayerCanvas();
     if (!src) return;
     filterSourceRef.current = src;
@@ -8240,33 +8416,14 @@ export function App() {
       showCropNotice("レイヤーが上限に達しています");
       return;
     }
-    const out =
-      fn === "tone"
-        ? buildToneResultCanvas(src, 1, filterTone)
-        : fn === "blur"
-          ? buildBlurResultCanvas(
-              src,
-              1,
-              blurAngle,
-              BLUR_PX_LIST[blurHIdx] ?? 0,
-              BLUR_PX_LIST[blurVIdx] ?? 0,
-            )
-          : buildMosaicResultCanvas(
-              src,
-              1,
-              MOSAIC_BLOCK_LIST[mosaicBlockIdx] ?? 16,
-            );
-    // The layer the filter was applied to (still the active
-    // one until the result is inserted above it).
-    const sourceId = drawActiveLayerRef.current;
+    const out = buildSelectionFilterCanvas(fn, 1);
     if (!out || !insertResultLayerAboveActive(out)) {
       showCropNotice("フィルターの結果が空でした");
       return;
     }
-    // The confirm also rewrites the source layer's own
-    // visibility state (keim 2026-12-03): 色補正 /
-    // ブラー / モザイク all hide it.
-    setDrawLayerVisible(sourceId, false);
+    // The result is a selection-masked patch layer; the
+    // source layer stays visible underneath (keim
+    // 2026-12-10 — the old hide-on-confirm rule is gone).
     markProcessModified();
     closeFilterSession();
     selectProcessTool("layer");
@@ -8276,6 +8433,7 @@ export function App() {
     const cur = drawCurrentRef.current;
     if (!cur || estimateDepth.isPending) return;
     if (drawLayerOrderRef.current.length >= DRAW_LAYER_MAX) return;
+    ensureFilterSelection();
     // Selecting focus depth discards any tone/blur session.
     filterSourceRef.current = null;
     filterPreviewResultRef.current = null;
@@ -8334,10 +8492,12 @@ export function App() {
       return;
     }
     // Full-resolution composite (the preview uses the same
-    // builder at a reduced scale). The result becomes a new
-    // layer directly above the active one.
+    // builder at a reduced scale), masked by the selection.
+    // The result becomes a new layer directly above the
+    // active one.
     const out = buildDofResultCanvas(1);
     if (!out) return;
+    applySelectionMask(out, src.width, src.height);
     if (!insertResultLayerAboveActive(out)) {
       showCropNotice("焦点深度の結果が空でした");
       return;
@@ -8351,40 +8511,88 @@ export function App() {
   // snapshot or live preview (the model runs on confirm),
   // so the session is just the function flag — the shared
   // display-area refit still applies via the popup.
+  // Composite of the visible layers up to and including the
+  // active one (blend / alpha honored): the eraser and
+  // inpaint target under the selection-mask model (keim
+  // 2026-12-10).
+  function renderCompositeThroughActive(): HTMLCanvasElement | null {
+    const cur = drawCurrentRef.current;
+    if (!cur) return null;
+    const order = drawLayerOrderRef.current;
+    const ai = order.indexOf(drawActiveLayerRef.current);
+    if (ai < 0) return null;
+    const out = document.createElement("canvas");
+    out.width = cur.width;
+    out.height = cur.height;
+    const ctx = out.getContext("2d");
+    if (!ctx) return null;
+    for (let i = 0; i <= ai; i++) {
+      const d = drawLayerDataRef.current.get(order[i] as number);
+      if (!d || !d.visible) continue;
+      ctx.globalAlpha = Math.max(0, Math.min(100, d.alpha)) / 100;
+      ctx.globalCompositeOperation =
+        d.blend as GlobalCompositeOperation;
+      if (i === ai) ctx.drawImage(cur, 0, 0);
+      else drawInactiveLayerData(ctx, d);
+      ctx.globalAlpha = 1;
+      ctx.globalCompositeOperation = "source-over";
+    }
+    return out;
+  }
+
+  // The selection as a grayscale mask canvas over a rect of
+  // the frame, scaled to (sw, sh): white = selected.
+  function buildSelectionMaskCanvas(
+    rect: { x: number; y: number; w: number; h: number },
+    sw: number,
+    sh: number,
+  ): HTMLCanvasElement | null {
+    const stored = extractSelectionMaskStored();
+    if (!stored) return null;
+    const out = document.createElement("canvas");
+    out.width = sw;
+    out.height = sh;
+    const ctx = out.getContext("2d");
+    if (!ctx) return null;
+    ctx.fillStyle = "#000000";
+    ctx.fillRect(0, 0, sw, sh);
+    const kx = sw / rect.w;
+    const ky = sh / rect.h;
+    ctx.drawImage(
+      stored.image,
+      (stored.x - rect.x) * kx,
+      (stored.y - rect.y) * ky,
+      stored.w * kx,
+      stored.h * ky,
+    );
+    return out;
+  }
+
   function startEraser() {
     if (filterFunc === "eraser") {
       closeFilterSession();
       return;
     }
     closeFilterSession();
+    ensureFilterSelection();
     setFilterFunc("eraser");
   }
 
-  // 消しゴムの確定： build the payloads — the layer below
-  // rendered over white as JPEG, the active layer's alpha
-  // as a grayscale mask PNG, both capped at a 2048px long
-  // edge like face detection — and run LaMa. The result
-  // lands through the mutation's onSuccess.
+  // 消しゴムの確定： build the payloads — the composite
+  // through the active layer over white as JPEG, the
+  // selection as a grayscale mask PNG, both capped at a
+  // 2048px long edge — and run LaMa. The result lands
+  // through the mutation's onSuccess, masked by the
+  // selection into a patch layer.
   function confirmEraser() {
     if (lamaInpaint.isPending) return;
-    const order = drawLayerOrderRef.current;
-    const ai = order.indexOf(drawActiveLayerRef.current);
-    if (ai <= 0) return;
-    if (order.length >= DRAW_LAYER_MAX) {
+    if (drawLayerOrderRef.current.length >= DRAW_LAYER_MAX) {
       showCropNotice("レイヤーが上限に達しています");
       return;
     }
-    const belowData = drawLayerDataRef.current.get(order[ai - 1] as number);
     const cur = drawCurrentRef.current;
-    if (!belowData || !cur) return;
-    const maskSrc = renderActiveLayerCanvas();
-    if (!maskSrc) return;
-    const target = document.createElement("canvas");
-    target.width = cur.width;
-    target.height = cur.height;
-    const tctx = target.getContext("2d");
-    if (!tctx) return;
-    drawInactiveLayerData(tctx, belowData);
+    const target = renderCompositeThroughActive();
+    if (!cur || !target) return;
     const scale = Math.min(1, 2048 / Math.max(cur.width, cur.height));
     const sw = Math.max(1, Math.round(cur.width * scale));
     const sh = Math.max(1, Math.round(cur.height * scale));
@@ -8397,27 +8605,12 @@ export function App() {
     ictx.fillRect(0, 0, sw, sh);
     ictx.drawImage(target, 0, 0, sw, sh);
     const imageUrl = sendImage.toDataURL("image/jpeg", 0.85);
-    // The mask: the active layer's alpha as luminance —
-    // whiten the layer (source-in), then lay it over black
-    // so its alpha becomes gray values.
-    const white = document.createElement("canvas");
-    white.width = maskSrc.width;
-    white.height = maskSrc.height;
-    const wctx = white.getContext("2d");
-    if (!wctx) return;
-    wctx.drawImage(maskSrc, 0, 0);
-    wctx.globalCompositeOperation = "source-in";
-    wctx.fillStyle = "#ffffff";
-    wctx.fillRect(0, 0, white.width, white.height);
-    wctx.globalCompositeOperation = "source-over";
-    const sendMask = document.createElement("canvas");
-    sendMask.width = sw;
-    sendMask.height = sh;
-    const mctx = sendMask.getContext("2d");
-    if (!mctx) return;
-    mctx.fillStyle = "#000000";
-    mctx.fillRect(0, 0, sw, sh);
-    mctx.drawImage(white, 0, 0, sw, sh);
+    const sendMask = buildSelectionMaskCanvas(
+      { x: 0, y: 0, w: cur.width, h: cur.height },
+      sw,
+      sh,
+    );
+    if (!sendMask) return;
     const maskUrl = sendMask.toDataURL("image/png");
     lamaInpaint.mutate({
       imageBase64: imageUrl.slice(imageUrl.indexOf(",") + 1),
@@ -8431,49 +8624,55 @@ export function App() {
       return;
     }
     closeFilterSession();
+    ensureFilterSelection();
     // The text area starts from the current positive
     // prompt; the user edits it for this run.
     setInpaintPrompt(prompt);
     setFilterFunc("inpaint");
   }
 
-  // 生成： build the payloads — the composite of the layers
-  // BELOW the current one over white as JPEG, the current
-  // layer's alpha as a grayscale mask PNG (both capped at a
-  // 2048px long edge, like 消しゴム） — and run SD
-  // inpainting. 選択範囲/ブラー are the Inpaint pane's
-  // shared values; the negative prompt is the common one.
+  // 生成： build the payloads — the composite through the
+  // active layer over white as JPEG, the selection as a
+  // grayscale mask PNG — and run SD inpainting. Inside
+  // mode crops the payload to the selection bbox expanded
+  // by the mask blur (so the blurred mask edge and its
+  // context fit); outside mode targets the rest of the
+  // frame and sends it whole. 選択範囲/ブラー are the
+  // Inpaint pane's shared values; the negative prompt is
+  // the common one.
   function runInpaint() {
     if (sdInpaint.isPending) return;
-    const order = drawLayerOrderRef.current;
-    const ai = order.indexOf(drawActiveLayerRef.current);
-    if (ai <= 0) return;
-    if (order.length >= DRAW_LAYER_MAX) {
+    if (drawLayerOrderRef.current.length >= DRAW_LAYER_MAX) {
       showCropNotice("レイヤーが上限に達しています");
       return;
     }
     const cur = drawCurrentRef.current;
     if (!cur) return;
-    const maskSrc = renderActiveLayerCanvas();
-    if (!maskSrc) return;
-    const target = document.createElement("canvas");
-    target.width = cur.width;
-    target.height = cur.height;
-    const tctx = target.getContext("2d");
-    if (!tctx) return;
-    for (let i = 0; i < ai; i++) {
-      const d = drawLayerDataRef.current.get(order[i] as number);
-      if (!d || !d.visible) continue;
-      tctx.globalAlpha = Math.max(0, Math.min(100, d.alpha)) / 100;
-      tctx.globalCompositeOperation =
-        d.blend as GlobalCompositeOperation;
-      drawInactiveLayerData(tctx, d);
-      tctx.globalAlpha = 1;
-      tctx.globalCompositeOperation = "source-over";
-    }
-    const scale = Math.min(1, 2048 / Math.max(cur.width, cur.height));
-    const sw = Math.max(1, Math.round(cur.width * scale));
-    const sh = Math.max(1, Math.round(cur.height * scale));
+    const composite = renderCompositeThroughActive();
+    if (!composite) return;
+    const stored = extractSelectionMaskStored();
+    if (!stored) return;
+    const invert = maskMode === "not masked";
+    const blur = Number(maskBlur) || 0;
+    const rect = invert
+      ? { x: 0, y: 0, w: cur.width, h: cur.height }
+      : (() => {
+          const x = Math.max(0, Math.floor(stored.x - blur));
+          const y = Math.max(0, Math.floor(stored.y - blur));
+          const x2 = Math.min(
+            cur.width,
+            Math.ceil(stored.x + stored.w + blur),
+          );
+          const y2 = Math.min(
+            cur.height,
+            Math.ceil(stored.y + stored.h + blur),
+          );
+          return { x, y, w: x2 - x, h: y2 - y };
+        })();
+    if (rect.w <= 0 || rect.h <= 0) return;
+    const scale = Math.min(1, 2048 / Math.max(rect.w, rect.h));
+    const sw = Math.max(1, Math.round(rect.w * scale));
+    const sh = Math.max(1, Math.round(rect.h * scale));
     const sendImage = document.createElement("canvas");
     sendImage.width = sw;
     sendImage.height = sh;
@@ -8481,34 +8680,29 @@ export function App() {
     if (!ictx) return;
     ictx.fillStyle = "#ffffff";
     ictx.fillRect(0, 0, sw, sh);
-    ictx.drawImage(target, 0, 0, sw, sh);
+    ictx.drawImage(
+      composite,
+      rect.x,
+      rect.y,
+      rect.w,
+      rect.h,
+      0,
+      0,
+      sw,
+      sh,
+    );
     const imageUrl = sendImage.toDataURL("image/jpeg", 0.85);
-    const white = document.createElement("canvas");
-    white.width = maskSrc.width;
-    white.height = maskSrc.height;
-    const wctx = white.getContext("2d");
-    if (!wctx) return;
-    wctx.drawImage(maskSrc, 0, 0);
-    wctx.globalCompositeOperation = "source-in";
-    wctx.fillStyle = "#ffffff";
-    wctx.fillRect(0, 0, white.width, white.height);
-    wctx.globalCompositeOperation = "source-over";
-    const sendMask = document.createElement("canvas");
-    sendMask.width = sw;
-    sendMask.height = sh;
-    const mctx = sendMask.getContext("2d");
-    if (!mctx) return;
-    mctx.fillStyle = "#000000";
-    mctx.fillRect(0, 0, sw, sh);
-    mctx.drawImage(white, 0, 0, sw, sh);
+    const sendMask = buildSelectionMaskCanvas(rect, sw, sh);
+    if (!sendMask) return;
     const maskUrl = sendMask.toDataURL("image/png");
+    inpaintRunRef.current = { rect, invert };
     sdInpaint.mutate({
       imageBase64: imageUrl.slice(imageUrl.indexOf(",") + 1),
       maskBase64: maskUrl.slice(maskUrl.indexOf(",") + 1),
       prompt: inpaintPrompt,
       negativePrompt,
-      maskBlur: Number(maskBlur) || 0,
-      invert: maskMode === "not masked" ? 1 : 0,
+      maskBlur: blur,
+      invert: invert ? 1 : 0,
       inpaintingFill,
       steps: Number(steps) || 20,
       cfg: Number(cfg) || 7,
@@ -13981,21 +14175,11 @@ export function App() {
                           height: drawRect.h,
                           pointerEvents: "none",
                           transform: processZoom.transform,
-                          // During a 色補正 / ブラー session the
-                          // source layer itself is hidden (keim
-                          // 2026-12-03 / 2026-12-05): hiding it
-                          // keeps semi-transparent preview
-                          // pixels from blending with the
-                          // original. Holding the フィルタオフ
-                          // button reveals it (and hides the
-                          // preview) for a quick compare.
-                          visibility: activeLayerVisible &&
-                              !(
-                                (filterFunc === "tone" ||
-                                  filterFunc === "blur" ||
-                                  filterFunc === "mosaic") &&
-                                !filterBypass
-                              )
+                          // The preview is a selection-masked
+                          // patch over the visible source layer
+                          // (keim 2026-12-10), exactly like the
+                          // confirmed result layer will sit.
+                          visibility: activeLayerVisible
                             ? undefined
                             : "hidden",
                           ...activeBlendStyle,
@@ -14009,10 +14193,10 @@ export function App() {
                         aria-label="描画エリア"
                         width={drawNatural.w}
                         height={drawNatural.h}
-                        onPointerDown={dofOpen ? onDofPointerDown : cropOpen || layerOpen ? onCropPointerDown : onDrawPointerDown}
-                        onPointerMove={dofOpen ? onDofPointerMove : cropOpen || layerOpen ? onCropPointerMove : onDrawPointerMove}
-                        onPointerUp={dofOpen ? onDofPointerUp : cropOpen || layerOpen ? onCropPointerUp : onDrawPointerUp}
-                        onPointerCancel={dofOpen ? onDofPointerCancel : cropOpen || layerOpen ? onCropPointerCancel : onDrawPointerCancel}
+                        onPointerDown={dofOpen ? onDofPointerDown : cropOpen || layerOpen || (filterOpen && !filterFunc) ? onCropPointerDown : onDrawPointerDown}
+                        onPointerMove={dofOpen ? onDofPointerMove : cropOpen || layerOpen || (filterOpen && !filterFunc) ? onCropPointerMove : onDrawPointerMove}
+                        onPointerUp={dofOpen ? onDofPointerUp : cropOpen || layerOpen || (filterOpen && !filterFunc) ? onCropPointerUp : onDrawPointerUp}
+                        onPointerCancel={dofOpen ? onDofPointerCancel : cropOpen || layerOpen || (filterOpen && !filterFunc) ? onCropPointerCancel : onDrawPointerCancel}
                         className="absolute"
                         style={{
                           left: drawRect.left,
@@ -14110,7 +14294,7 @@ export function App() {
                         }}
                       />
                     )}
-                    {cropOpen && (
+                    {(cropOpen || filterOpen) && (
                       <canvas
                         ref={cropOverlayRef}
                         data-crop-overlay="true"
@@ -14942,7 +15126,7 @@ export function App() {
                           消しゴム
                         </span>
                         <span className="self-center text-xs" style={{ color: "var(--muted, #888)" }}>
-                          下のレイヤーのマスク範囲を消去
+                          選択範囲を消去
                         </span>
                         <button
                           type="button"
@@ -15299,9 +15483,7 @@ export function App() {
                           lamaInpaint.isPending ||
                           drawLayers.length >= DRAW_LAYER_MAX ||
                           !activePainted ||
-                          !activeVisible ||
-                          (drawLayers.findIndex((l) => l.id === activeDrawLayerId) ?? 0) <= 0 ||
-                          !(drawLayers[(drawLayers.findIndex((l) => l.id === activeDrawLayerId) ?? 0) - 1]?.painted ?? false)
+                          !activeVisible
                         }
                         onClick={() => startEraser()}
                         className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 disabled:opacity-50"
@@ -15328,9 +15510,7 @@ export function App() {
                           sdInpaint.isPending ||
                           drawLayers.length >= DRAW_LAYER_MAX ||
                           !activePainted ||
-                          !activeVisible ||
-                          (drawLayers.findIndex((l) => l.id === activeDrawLayerId) ?? 0) <= 0 ||
-                          !(drawLayers[(drawLayers.findIndex((l) => l.id === activeDrawLayerId) ?? 0) - 1]?.painted ?? false)
+                          !activeVisible
                         }
                         onClick={() => startInpaint()}
                         className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 disabled:opacity-50"
@@ -15880,19 +16060,6 @@ export function App() {
                     </button>
                     <button
                       type="button"
-                      aria-label="漫画"
-                      disabled
-                      className="flex items-center justify-center rounded-full text-[var(--dim)] disabled:opacity-50"
-                      style={{ width: "3rem", height: "3rem" }}
-                    >
-                      <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                        <rect x="3" y="3" width="18" height="18" rx="1" />
-                        <path d="M3 12h18" />
-                        <path d="M12 12v9" />
-                      </svg>
-                    </button>
-                    <button
-                      type="button"
                       aria-label="フィルタ"
                       aria-pressed={filterOpen}
                       onClick={() => selectProcessTool("filter")}
@@ -15954,6 +16121,19 @@ export function App() {
                         <path d="M12 4v11" />
                         <path d="M7 11l5 5 5-5" />
                         <path d="M4 20h16" />
+                      </svg>
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="漫画"
+                      disabled
+                      className="flex items-center justify-center rounded-full text-[var(--dim)] disabled:opacity-50"
+                      style={{ width: "3rem", height: "3rem" }}
+                    >
+                      <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                        <rect x="3" y="3" width="18" height="18" rx="1" />
+                        <path d="M3 12h18" />
+                        <path d="M12 12v9" />
                       </svg>
                     </button>
                   </div>
