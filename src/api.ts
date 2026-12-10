@@ -29,6 +29,9 @@ const ACTION_TIMEOUTS: Record<string, number> = {
   // LaMa's first call can include the ~200 MB model
   // download; warm calls take seconds on the GPU.
   lamaInpaint: 120_000,
+  // SD inpainting runs a full generation pass; allow for
+  // slow first runs (checkpoint switch) on the instance.
+  sdInpaint: 300_000,
 };
 
 async function call(action: string, args: unknown): Promise<unknown> {

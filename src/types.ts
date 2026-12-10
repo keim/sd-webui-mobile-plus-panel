@@ -329,6 +329,29 @@ export interface Actions {
     request: { imageBase64: string; maskBase64: string };
     response: { ok: boolean; error?: string; imageBase64?: string };
   };
+  // Process pane SD inpainting （インペイント）: the composite
+  // of the layers below the current one is the image and the
+  // current layer's alpha is the mask; the backend runs one
+  // /sdapi/v1/img2img inpaint pass with the given generation
+  // parameters and returns the resulting image.
+  sdInpaint: {
+    request: {
+      imageBase64: string;
+      maskBase64: string;
+      prompt: string;
+      negativePrompt: string;
+      maskBlur: number;
+      invert: number;
+      inpaintingFill: number;
+      steps: number;
+      cfg: number;
+      sampler: string;
+      scheduler: string;
+      checkpoint: string;
+      denoisingStrength: number;
+    };
+    response: { ok: boolean; error?: string; imageBase64?: string };
+  };
   // Fired (fire-and-forget) when the process pane is left: the
   // backend shuts the auxiliary inference worker down so the
   // VRAM its models hold is released before generation runs.

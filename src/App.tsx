@@ -3373,7 +3373,7 @@ export function App() {
   // source snapshot (the active layer rendered at natural
   // size when the function was selected); focus depth keeps
   // its own session state above.
-  type FilterFunc = "tone" | "dof" | "blur" | "mosaic" | "eraser";
+  type FilterFunc = "tone" | "dof" | "blur" | "mosaic" | "eraser" | "inpaint";
   const [filterFunc, setFilterFunc] = useState<FilterFunc | null>(null);
   // While a filter function is selected, the process area's
   // bottom inset grows so the area ends at the slider popup's
@@ -7781,8 +7781,56 @@ export function App() {
 
   // End whichever filter session is live (focus depth's own
   // state included) and deselect the function.
+  // インペイント (keim 2026-12-10): SD img2img inpainting
+  // as a filter. The text area starts from the current
+  // positive prompt （リセット returns it there); 生成 runs
+  // the pass and previews the result on the input-preview
+  // canvas; 確定 inserts the result as a new layer through
+  // the shared filter-confirm tail.
+  const [inpaintPrompt, setInpaintPrompt] = useState("");
+  const [inpaintBlurOpen, setInpaintBlurOpen] = useState(false);
+  const [inpaintHasResult, setInpaintHasResult] = useState(false);
+  const inpaintResultRef = useRef<HTMLCanvasElement | null>(null);
+  const sdInpaint = useMutation({
+    mutationFn: (args: ApiRequest<"sdInpaint">) => api.sdInpaint(args),
+    onSuccess: (res) => {
+      if (!res.ok || !res.imageBase64) {
+        showCropNotice("インペイントに失敗しました");
+        return;
+      }
+      const img = new Image();
+      img.onload = () => {
+        const cur = drawCurrentRef.current;
+        if (!cur) return;
+        const out = document.createElement("canvas");
+        out.width = cur.width;
+        out.height = cur.height;
+        const octx = out.getContext("2d");
+        if (!octx) return;
+        octx.drawImage(img, 0, 0, out.width, out.height);
+        inpaintResultRef.current = out;
+        const disp = drawPreviewRef.current;
+        if (disp) {
+          const dctx = disp.getContext("2d");
+          if (dctx) {
+            dctx.clearRect(0, 0, disp.width, disp.height);
+            dctx.drawImage(out, 0, 0, disp.width, disp.height);
+          }
+        }
+        setInpaintHasResult(true);
+      };
+      img.onerror = () => showCropNotice("インペイントに失敗しました");
+      img.src = `data:image/png;base64,${res.imageBase64}`;
+    },
+    onError: () => showCropNotice("インペイントに失敗しました"),
+  });
+
   function closeFilterSession() {
     closeDof();
+    if (inpaintResultRef.current) discardDrawPreview();
+    inpaintResultRef.current = null;
+    setInpaintHasResult(false);
+    setInpaintBlurOpen(false);
     filterSourceRef.current = null;
     filterPreviewResultRef.current = null;
     setFilterPreviewDims(null);
@@ -8375,6 +8423,114 @@ export function App() {
       imageBase64: imageUrl.slice(imageUrl.indexOf(",") + 1),
       maskBase64: maskUrl.slice(maskUrl.indexOf(",") + 1),
     });
+  }
+
+  function startInpaint() {
+    if (filterFunc === "inpaint") {
+      closeFilterSession();
+      return;
+    }
+    closeFilterSession();
+    // The text area starts from the current positive
+    // prompt; the user edits it for this run.
+    setInpaintPrompt(prompt);
+    setFilterFunc("inpaint");
+  }
+
+  // 生成： build the payloads — the composite of the layers
+  // BELOW the current one over white as JPEG, the current
+  // layer's alpha as a grayscale mask PNG (both capped at a
+  // 2048px long edge, like 消しゴム） — and run SD
+  // inpainting. 選択範囲/ブラー are the Inpaint pane's
+  // shared values; the negative prompt is the common one.
+  function runInpaint() {
+    if (sdInpaint.isPending) return;
+    const order = drawLayerOrderRef.current;
+    const ai = order.indexOf(drawActiveLayerRef.current);
+    if (ai <= 0) return;
+    if (order.length >= DRAW_LAYER_MAX) {
+      showCropNotice("レイヤーが上限に達しています");
+      return;
+    }
+    const cur = drawCurrentRef.current;
+    if (!cur) return;
+    const maskSrc = renderActiveLayerCanvas();
+    if (!maskSrc) return;
+    const target = document.createElement("canvas");
+    target.width = cur.width;
+    target.height = cur.height;
+    const tctx = target.getContext("2d");
+    if (!tctx) return;
+    for (let i = 0; i < ai; i++) {
+      const d = drawLayerDataRef.current.get(order[i] as number);
+      if (!d || !d.visible) continue;
+      tctx.globalAlpha = Math.max(0, Math.min(100, d.alpha)) / 100;
+      tctx.globalCompositeOperation =
+        d.blend as GlobalCompositeOperation;
+      drawInactiveLayerData(tctx, d);
+      tctx.globalAlpha = 1;
+      tctx.globalCompositeOperation = "source-over";
+    }
+    const scale = Math.min(1, 2048 / Math.max(cur.width, cur.height));
+    const sw = Math.max(1, Math.round(cur.width * scale));
+    const sh = Math.max(1, Math.round(cur.height * scale));
+    const sendImage = document.createElement("canvas");
+    sendImage.width = sw;
+    sendImage.height = sh;
+    const ictx = sendImage.getContext("2d");
+    if (!ictx) return;
+    ictx.fillStyle = "#ffffff";
+    ictx.fillRect(0, 0, sw, sh);
+    ictx.drawImage(target, 0, 0, sw, sh);
+    const imageUrl = sendImage.toDataURL("image/jpeg", 0.85);
+    const white = document.createElement("canvas");
+    white.width = maskSrc.width;
+    white.height = maskSrc.height;
+    const wctx = white.getContext("2d");
+    if (!wctx) return;
+    wctx.drawImage(maskSrc, 0, 0);
+    wctx.globalCompositeOperation = "source-in";
+    wctx.fillStyle = "#ffffff";
+    wctx.fillRect(0, 0, white.width, white.height);
+    wctx.globalCompositeOperation = "source-over";
+    const sendMask = document.createElement("canvas");
+    sendMask.width = sw;
+    sendMask.height = sh;
+    const mctx = sendMask.getContext("2d");
+    if (!mctx) return;
+    mctx.fillStyle = "#000000";
+    mctx.fillRect(0, 0, sw, sh);
+    mctx.drawImage(white, 0, 0, sw, sh);
+    const maskUrl = sendMask.toDataURL("image/png");
+    sdInpaint.mutate({
+      imageBase64: imageUrl.slice(imageUrl.indexOf(",") + 1),
+      maskBase64: maskUrl.slice(maskUrl.indexOf(",") + 1),
+      prompt: inpaintPrompt,
+      negativePrompt,
+      maskBlur: Number(maskBlur) || 0,
+      invert: maskMode === "not masked" ? 1 : 0,
+      inpaintingFill,
+      steps: Number(steps) || 20,
+      cfg: Number(cfg) || 7,
+      sampler,
+      scheduler,
+      checkpoint: activeTemplate.model,
+      denoisingStrength: Number(editorDenoise) || 0.5,
+    });
+  }
+
+  // 確定： the generated result becomes a new layer above
+  // the current one (the shared filter-confirm tail).
+  function confirmInpaint() {
+    const out = inpaintResultRef.current;
+    if (!out) return;
+    if (!insertResultLayerAboveActive(out)) {
+      showCropNotice("レイヤーが上限に達しています");
+      return;
+    }
+    markProcessModified();
+    closeFilterSession();
+    selectProcessTool("layer");
   }
 
   // Pointer-up for a pen stroke: the accumulated path is stroked
@@ -14801,6 +14957,141 @@ export function App() {
                       </div>
                     </div>
                   )}
+                  {filterOpen && filterFunc === "inpaint" && (
+                    <div
+                      className="absolute inset-x-0 z-20 flex flex-col border-t border-[var(--border)] bg-[var(--surface)]"
+                      role="group"
+                      data-filter-popup="true"
+                      aria-label="インペイントの調整"
+                      style={{ bottom: "7.75rem", height: "13rem" }}
+                    >
+                      {/* 2 rows, height ratio 3:1 (keim
+                          2026-12-10): the text area on top;
+                          below, in the 5-column row: 選択範囲
+                          / ブラー (the Inpaint pane's shared
+                          controls and values), リセット (the
+                          text goes back to the current
+                          positive prompt), 生成 (run), 確定
+                          (the result becomes a layer). */}
+                      <div className="min-h-0 px-2 pt-2" style={{ flex: 3 }}>
+                        <textarea
+                          aria-label="インペイント用プロンプト"
+                          value={inpaintPrompt}
+                          onChange={(e) => setInpaintPrompt(e.target.value)}
+                          className="h-full w-full resize-none border border-[var(--border)] bg-[var(--surface)] px-2 py-1.5 text-sm"
+                        />
+                      </div>
+                      <div
+                        className="relative grid shrink-0"
+                        style={{
+                          flex: 1,
+                          gridTemplateColumns: "repeat(5, minmax(0, 1fr))",
+                        }}
+                      >
+                        {inpaintBlurOpen && (
+                          <div
+                            className="absolute inset-x-0 z-20 grid grid-cols-4 border border-[var(--border)] bg-[var(--surface)] py-1"
+                            role="group"
+                            aria-label="ブラーの選択"
+                            style={{ bottom: "3.3rem" }}
+                          >
+                            {MASK_BLUR_SIZES.map((v) => {
+                              const selected = (Number(maskBlur) || 0) === v;
+                              return (
+                                <button
+                                  key={v}
+                                  type="button"
+                                  aria-label={`ブラー ${v}`}
+                                  aria-pressed={selected}
+                                  onClick={() => {
+                                    markSettingsImmediate();
+                                    setMaskBlur(String(v));
+                                    setInpaintBlurOpen(false);
+                                  }}
+                                  className="flex w-full items-center justify-center px-1 py-0 text-center"
+                                  style={{
+                                    minHeight: "2.5rem",
+                                    fontWeight: selected ? 700 : 400,
+                                    backgroundColor: selected
+                                      ? "var(--surface-alt)"
+                                      : undefined,
+                                  }}
+                                >
+                                  <span className="text-xs">{v}</span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+                        <button
+                          type="button"
+                          aria-label="選択範囲の切り替え"
+                          aria-pressed={maskMode === "not masked"}
+                          onClick={() => {
+                            markSettingsImmediate();
+                            setMaskMode((prev) => (prev === "masked" ? "not masked" : "masked"));
+                          }}
+                          className="flex flex-col items-center justify-center gap-0.5 px-1 py-0"
+                          style={{ minHeight: "3.25rem" }}
+                        >
+                          <span className="text-xs font-semibold leading-none">選択範囲</span>
+                          <span className={`text-sm font-semibold leading-tight ${MONO}`}>
+                            {maskMode === "not masked" ? "outside" : "inside"}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          aria-label="ブラー"
+                          aria-pressed={inpaintBlurOpen}
+                          onClick={() => setInpaintBlurOpen((v) => !v)}
+                          className="flex flex-col items-center justify-center gap-0.5 px-1 py-0"
+                          style={{ minHeight: "3.25rem" }}
+                        >
+                          <span className="text-xs font-semibold leading-none">ブラー</span>
+                          <span className="text-sm font-semibold leading-tight">
+                            {maskBlur}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          aria-label="プロンプトをリセット"
+                          onClick={() => setInpaintPrompt(prompt)}
+                          className="flex items-center justify-center px-1 py-0 font-semibold"
+                          style={{ minHeight: "3.25rem" }}
+                        >
+                          <span className="text-xs font-semibold leading-none">リセット</span>
+                        </button>
+                        <button
+                          type="button"
+                          aria-label="インペイント生成"
+                          disabled={sdInpaint.isPending}
+                          onClick={() => runInpaint()}
+                          className="flex items-center justify-center px-1 py-0 font-semibold disabled:opacity-50"
+                          style={{ minHeight: "3.25rem" }}
+                        >
+                          <span className="text-xs font-semibold leading-none">
+                            {sdInpaint.isPending ? "生成中" : "生成"}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          aria-label="インペイントを確定"
+                          disabled={!inpaintHasResult}
+                          onClick={() => confirmInpaint()}
+                          className="flex items-center justify-center px-1 py-0 font-semibold disabled:opacity-50"
+                          style={{
+                            minHeight: "2.9rem",
+                            margin: "0.25rem",
+                            borderRadius: "var(--radius)",
+                            background: "var(--accent2)",
+                            color: "var(--on-accent2)",
+                          }}
+                        >
+                          確定
+                        </button>
+                      </div>
+                    </div>
+                  )}
                   {dofOpen && (
                     <div
                       className="absolute inset-x-0 z-20 border-t border-[var(--border)] bg-[var(--surface)]"
@@ -15032,12 +15323,27 @@ export function App() {
                       <button
                         type="button"
                         aria-label="インペイント"
-                        disabled
+                        aria-pressed={filterFunc === "inpaint"}
+                        disabled={
+                          sdInpaint.isPending ||
+                          drawLayers.length >= DRAW_LAYER_MAX ||
+                          !activePainted ||
+                          !activeVisible ||
+                          (drawLayers.findIndex((l) => l.id === activeDrawLayerId) ?? 0) <= 0 ||
+                          !(drawLayers[(drawLayers.findIndex((l) => l.id === activeDrawLayerId) ?? 0) - 1]?.painted ?? false)
+                        }
+                        onClick={() => startInpaint()}
                         className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 disabled:opacity-50"
-                        style={{ minHeight: "3.25rem" }}
+                        style={{
+                          minHeight: "3.25rem",
+                          backgroundColor:
+                            filterFunc === "inpaint"
+                              ? "var(--surface-alt)"
+                              : undefined,
+                        }}
                       >
                         <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                          <path d="m21.64 3.64-1.28-1.28a1.21 1.21 0 0 0-1.72 0L2.36 18.64a1.21 1.21 0 0 0 0 1.72l1.28 1.28a1.21 1.21 0 0 0 1.72 0L21.64 5.36a1.21 1.21 0 0 0 0-1.72z" />
+                          <path d="m21.64 3.64-1.28-1.28a1.21 1.21 0 0 0-1.72 0L2.36 18.64a1.21 1.21 0 0 0 0 1.72l1.28 1.28a1.21 1.21 0 0 0 0 1.72 0L21.64 5.36a1.21 1.21 0 0 0 0-1.72z" />
                           <path d="m14 7 3 3" />
                           <path d="M5 6v4" />
                           <path d="M19 14v4" />

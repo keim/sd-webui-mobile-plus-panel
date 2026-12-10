@@ -611,6 +611,14 @@ const ACTIONS = {
     state.rembgAvailable = !!args.available;
     return { ok: true };
   },
+  sdInpaint: async (args) => {
+    if (!args.imageBase64 || !args.maskBase64) {
+      return { ok: false, error: "image and mask required" };
+    }
+    await new Promise((r) => setTimeout(r, 500));
+    const bytes = await readFile(join(FIXTURES, "sample-2.png"));
+    return { ok: true, imageBase64: bytes.toString("base64") };
+  },
   lamaInpaint: async (args) => {
     if (!state.lamaAvailable) {
       return { ok: false, error: "lama_unavailable" };
