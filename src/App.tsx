@@ -5468,7 +5468,7 @@ export function App() {
       // clipped by the mask (keim 2026-12-11): the old white
       // 55% fill whitened the preview, while a checkerboard
       // stays visible over bright and dark areas alike.
-      // 8 display px squares, drawn at the same 55% alpha.
+      // 8 display px squares at 33% alpha (keim 2026-12-11).
       if (mw > 0 && mh > 0) {
         const tmp = document.createElement("canvas");
         tmp.width = Math.ceil(mw);
@@ -5493,7 +5493,7 @@ export function App() {
               tctx.globalCompositeOperation = "destination-in";
               tctx.drawImage(maskSel.image, 0, 0, mw, mh);
               ctx.save();
-              ctx.globalAlpha = 0.55;
+              ctx.globalAlpha = 0.33;
               ctx.drawImage(tmp, mx, my);
               ctx.restore();
             }
@@ -15647,9 +15647,9 @@ export function App() {
                         {cropRatioButton({ key: "1:1" })}
                         <div />
                         <div />
-                        {cropAnchorButton("topRight", "右上")}
-                        {cropAnchorButton("center", "中央")}
                         {cropAnchorButton("bottomLeft", "左下")}
+                        {cropAnchorButton("center", "中央")}
+                        {cropAnchorButton("topRight", "右上")}
                       </div>
                     </div>
                   )}
