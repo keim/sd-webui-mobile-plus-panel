@@ -5464,9 +5464,42 @@ export function App() {
       const my = oy + maskSel.y * ky;
       const mw = maskSel.w * kx;
       const mh = maskSel.h * ky;
-      // No semi-transparent mask fill either (keim
-      // 2026-12-11, same reason as the polygon fill): the
-      // dashed bbox alone marks the mask selection.
+      // The mask shape shows as a black/white checkerboard
+      // clipped by the mask (keim 2026-12-11): the old white
+      // 55% fill whitened the preview, while a checkerboard
+      // stays visible over bright and dark areas alike.
+      // 8 display px squares, drawn at the same 55% alpha.
+      if (mw > 0 && mh > 0) {
+        const tmp = document.createElement("canvas");
+        tmp.width = Math.ceil(mw);
+        tmp.height = Math.ceil(mh);
+        const tctx = tmp.getContext("2d");
+        if (tctx) {
+          const cell = 8;
+          const pat = document.createElement("canvas");
+          pat.width = cell * 2;
+          pat.height = cell * 2;
+          const pctx = pat.getContext("2d");
+          if (pctx) {
+            pctx.fillStyle = "#ffffff";
+            pctx.fillRect(0, 0, cell * 2, cell * 2);
+            pctx.fillStyle = "#000000";
+            pctx.fillRect(cell, 0, cell, cell);
+            pctx.fillRect(0, cell, cell, cell);
+            const pattern = tctx.createPattern(pat, "repeat");
+            if (pattern) {
+              tctx.fillStyle = pattern;
+              tctx.fillRect(0, 0, tmp.width, tmp.height);
+              tctx.globalCompositeOperation = "destination-in";
+              tctx.drawImage(maskSel.image, 0, 0, mw, mh);
+              ctx.save();
+              ctx.globalAlpha = 0.55;
+              ctx.drawImage(tmp, mx, my);
+              ctx.restore();
+            }
+          }
+        }
+      }
       ctx.lineWidth = 2;
       ctx.setLineDash([4, 4]);
       ctx.strokeStyle = "#000000";
