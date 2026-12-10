@@ -2604,6 +2604,7 @@ export function App() {
     setPenTool(next);
   }
   const [uploadError, setUploadError] = useState<string | null>(null);
+  const [sourceDragOver, setSourceDragOver] = useState(false);
   const editorFileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Switch the mode toggle to the img2img(inpaint) side, saving
@@ -5463,10 +5464,9 @@ export function App() {
       const my = oy + maskSel.y * ky;
       const mw = maskSel.w * kx;
       const mh = maskSel.h * ky;
-      ctx.save();
-      ctx.globalAlpha = 0.55;
-      ctx.drawImage(maskSel.image, mx, my, mw, mh);
-      ctx.restore();
+      // No semi-transparent mask fill either (keim
+      // 2026-12-11, same reason as the polygon fill): the
+      // dashed bbox alone marks the mask selection.
       ctx.lineWidth = 2;
       ctx.setLineDash([4, 4]);
       ctx.strokeStyle = "#000000";
@@ -5482,8 +5482,7 @@ export function App() {
     const pts = points.map((p) => ({ x: ox + p.x * kx, y: oy + p.y * ky }));
     const closed = cropClosedRef.current;
     // While a rectangle drag is in flight the points ARE the
-    // rectangle's corners: outline it closed (no fill until
-    // the drop confirms it as the selection).
+    // rectangle's corners: outline it closed.
     const rectActive = cropRectDragRef.current?.active ?? false;
     const firstPoint = pts[0];
     if (!firstPoint) return;
@@ -5496,10 +5495,10 @@ export function App() {
       if (p) ctx.lineTo(p.x, p.y);
     }
     if (closed || rectActive) ctx.closePath();
-    if (closed) {
-      ctx.fillStyle = "rgba(255, 255, 255, 0.16)";
-      ctx.fill();
-    }
+    // No semi-transparent fill inside the selection (keim
+    // 2026-12-11): with the whole layer selected during a
+    // filter session it whitened the entire preview. The
+    // dashed boundary and vertex squares carry the display.
     // Black/white dashed boundary: 2 screen px wide, 4+4
     // screen px dash. Canvas has no two-tone dash, so the
     // white pass is offset by half a period over the black.
@@ -12167,8 +12166,31 @@ export function App() {
   // area closes with the detach.
   const sourceImageArea = (
     <div
-      className="relative min-h-0 min-w-0 border border-[var(--border)] bg-[var(--surface-alt)]"
+      className="relative min-h-0 min-w-0 border bg-[var(--surface-alt)]"
+      style={{
+        borderColor: sourceDragOver
+          ? "var(--accent)"
+          : "var(--border)",
+        borderWidth: sourceDragOver ? 2 : 1,
+      }}
       aria-label="元画像エリア"
+      data-source-drag-over={sourceDragOver || undefined}
+      onDragOver={(e) => {
+        // Accept a file drop while the area is in its empty
+        // upload-accepting state (keim 2026-12-11). Always
+        // preventDefault so a stray drop never navigates
+        // the page to the file.
+        e.preventDefault();
+        if (sourceImage.kind === "none") setSourceDragOver(true);
+      }}
+      onDragLeave={() => setSourceDragOver(false)}
+      onDrop={(e) => {
+        e.preventDefault();
+        setSourceDragOver(false);
+        if (sourceImage.kind !== "none") return;
+        const file = e.dataTransfer.files?.[0] ?? null;
+        if (file) void onEditorImageChange(file);
+      }}
     >
       {sourceImage.kind !== "none" && sourceImage.displayUrl ? (
         <>
