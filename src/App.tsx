@@ -2546,6 +2546,16 @@ export function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [editorSel, jobs, uploadImages, savedImages],
   );
+  // The PROCESS pane's own image, managed separately from the
+  // Editor's displayed image (keim 2026-12-10): the entry
+  // actions snapshot the target here when the pane is entered
+  // (from the Editor image or from the saved list), and the
+  // pane works on the snapshot for the whole visit — a
+  // generation completing mid-visit switches the Editor's
+  // image, and the process work must not follow it.
+  const [processSource, setProcessSource] = useState<EditorSource | null>(
+    null,
+  );
   const [editorDenoise, setEditorDenoise] = useState("0.5");
   // Mode toggle state (the operation panel's mode cell): true =
   // the img2img(inpaint) side is selected, false = the txt2img
@@ -2711,6 +2721,7 @@ export function App() {
       // Panel closing / layer reset on the way out is
       // onExitProcessPane's job (the popstate restore
       // dispatches it through switchTab).
+      exitBypassRef.current = true;
       window.history.back();
     },
     onError: () => setEditError("加工結果を保存できませんでした。通信状態を確認してください。"),
@@ -2726,10 +2737,10 @@ export function App() {
     const drawing = drawPainted
       ? (exportDrawBase64() ?? undefined)
       : undefined;
-    if (editorSource.kind === "job" && editorSource.jobId != null) {
+    if (processSource?.kind === "job" && processSource.jobId != null) {
       createEditedJob.mutate({
         sourceKind: "job",
-        jobId: editorSource.jobId,
+        jobId: processSource.jobId,
         brightness: tone.brightness,
         saturation: tone.saturation,
         contrast: tone.contrast,
@@ -2737,10 +2748,10 @@ export function App() {
         drawing,
         drawingFull: true,
       });
-    } else if (editorSource.kind === "upload" && editorSource.uploadId != null) {
+    } else if (processSource?.kind === "upload" && processSource.uploadId != null) {
       createEditedJob.mutate({
         sourceKind: "upload",
-        uploadId: editorSource.uploadId,
+        uploadId: processSource.uploadId,
         brightness: tone.brightness,
         saturation: tone.saturation,
         contrast: tone.contrast,
@@ -2748,10 +2759,10 @@ export function App() {
         drawing,
         drawingFull: true,
       });
-    } else if (editorSource.kind === "saved" && editorSource.savedId != null) {
+    } else if (processSource?.kind === "saved" && processSource.savedId != null) {
       createEditedJob.mutate({
         sourceKind: "saved",
-        savedId: editorSource.savedId,
+        savedId: processSource.savedId,
         brightness: tone.brightness,
         saturation: tone.saturation,
         contrast: tone.contrast,
@@ -2765,9 +2776,9 @@ export function App() {
   // process-pane save (job / upload / saved — every kind the
   // Editor can hold).
   const editorCanSaveEdited =
-    (editorSource.kind === "job" && editorSource.jobId != null) ||
-    (editorSource.kind === "upload" && editorSource.uploadId != null) ||
-    (editorSource.kind === "saved" && editorSource.savedId != null);
+    (processSource?.kind === "job" && processSource.jobId != null) ||
+    (processSource?.kind === "upload" && processSource.uploadId != null) ||
+    (processSource?.kind === "saved" && processSource.savedId != null);
 
   // The process pane's top-right back button: with a
   // modifying operation on record it asks whether to save
@@ -3414,7 +3425,7 @@ export function App() {
     tab === "preview" ? (editorSource.displayUrl ?? "none") : null,
   );
   const processZoom = useImageZoom(
-    tab === "process" ? (editorSource.displayUrl ?? "none") : null,
+    tab === "process" ? (processSource?.displayUrl ?? "none") : null,
     { onPinchStart: cancelDrawStrokeForPinch },
   );
   // The crop overlay is sized in screen px: redraw it on every
@@ -4414,15 +4425,25 @@ export function App() {
   // effect only tracks the natural size and clears the layer
   // state when the source identity changes.
   const drawSourceRef = useRef<string | null>(null);
+  const processSourceIdentity =
+    processSource == null
+      ? "none"
+      : processSource.kind === "job"
+        ? `job:${processSource.jobId}`
+        : processSource.kind === "upload"
+          ? `upload:${processSource.uploadId ?? processSource.fileName ?? ""}:${processSource.byteSize ?? ""}`
+          : processSource.kind === "saved"
+            ? `saved:${processSource.savedId}`
+            : "none";
   useEffect(() => {
-    if (drawSourceRef.current === editorSourceIdentity) return;
-    drawSourceRef.current = editorSourceIdentity;
+    if (drawSourceRef.current === processSourceIdentity) return;
+    drawSourceRef.current = processSourceIdentity;
     drawDrawingRef.current = false;
     drawLastPointRef.current = null;
     discardDrawPreview();
     resetDrawLayer();
-    const sizingUrl = editorSource.imageUrl ?? editorSource.displayUrl;
-    if (editorSource.kind === "none" || !sizingUrl) {
+    const sizingUrl = processSource?.imageUrl ?? processSource?.displayUrl;
+    if (!processSource || processSource.kind === "none" || !sizingUrl) {
       setDrawNatural(null);
       return;
     }
@@ -4439,7 +4460,7 @@ export function App() {
     return () => {
       cancelled = true;
     };
-  }, [editorSourceIdentity, editorSource.kind, editorSource.imageUrl, editorSource.displayUrl]);
+  }, [processSourceIdentity, processSource]);
 
   // Measure the process image area so the drawing canvas can be
   // laid exactly over the image's drawn rectangle.
@@ -5020,6 +5041,7 @@ export function App() {
     if (i < 0) return;
     const wasActive = id === drawActiveLayerRef.current;
     if (wasActive && drawDrawingRef.current) cancelDrawStrokeForPinch();
+    markProcessModified();
     order.splice(i, 1);
     drawLayerDataRef.current.delete(id);
     drawThumbsRef.current.delete(id);
@@ -5118,7 +5140,7 @@ export function App() {
     const id = drawActiveLayerRef.current;
     const data = drawLayerDataRef.current.get(id);
     const canvas = drawCurrentRef.current;
-    const url = editorSource.imageUrl ?? editorSource.displayUrl;
+    const url = processSource?.imageUrl ?? processSource?.displayUrl;
     if (!data || data.stored || data.painted || !canvas || !url) return;
     drawSourceInitPendingRef.current = false;
     void (async () => {
@@ -6566,6 +6588,7 @@ export function App() {
       cropDragRef.current = null;
       release();
       if (drag.active) {
+        markProcessModified();
         // The transformed pixels and the live bbox are
         // already in place; settle the layer bookkeeping.
         // A cutout drag also writes its final affine back to
@@ -6717,7 +6740,14 @@ export function App() {
   };
   const finishProcessTap = () => {
     clearProcessTapWait();
-    if (!anyProcessToolOpen()) window.history.back();
+    if (anyProcessToolOpen()) return;
+    // Same save guard as the back button (keim 2026-12-10):
+    // a modifying visit asks first instead of leaving.
+    if (processModifiedRef.current) {
+      setExitConfirmOpen(true);
+    } else {
+      window.history.back();
+    }
   };
 
   function onProcessAreaClick(e: React.MouseEvent<HTMLDivElement>) {
@@ -8942,6 +8972,12 @@ export function App() {
   // back/forward) restores the pane stored in the entry.
   const switchTabRef = useRef(switchTab);
   switchTabRef.current = switchTab;
+  const tabRef = useRef(tab);
+  tabRef.current = tab;
+  // Set when the exit-confirm popup (or a process save) is
+  // about to leave the process pane on purpose: the popstate
+  // guard below must let that one navigation through.
+  const exitBypassRef = useRef(false);
   useEffect(() => {
     window.history.replaceState({ mpPane: "editor" }, "");
     const onPopState = (e: PopStateEvent) => {
@@ -8949,6 +8985,22 @@ export function App() {
         mpPane?: PaneKey;
         detail?: { kind: "job" | "upload" | "saved"; id: number } | null;
       } | null;
+      // Process-pane save guard for the Android back button
+      // (keim 2026-12-10): leaving a modified process visit
+      // via popstate asks first — the pop is undone by
+      // re-pushing the process entry and the confirm popup
+      // opens; the popup's own leave actions set the bypass.
+      if (
+        tabRef.current === "process" &&
+        st?.mpPane !== "process" &&
+        processModifiedRef.current &&
+        !exitBypassRef.current
+      ) {
+        window.history.pushState({ mpPane: "process" }, "");
+        setExitConfirmOpen(true);
+        return;
+      }
+      exitBypassRef.current = false;
       historyPopRef.current = true;
       if (st?.mpPane === "detail" && st.detail) {
         detailSelRef.current = st.detail;
@@ -11527,6 +11579,7 @@ export function App() {
       return;
     }
     if (editorHasImage) {
+      setProcessSource(editorSource);
       switchTab("process");
     }
   };
@@ -14174,6 +14227,7 @@ export function App() {
                               aria-label="保存しないで戻る"
                               onClick={() => {
                                 setExitConfirmOpen(false);
+                                exitBypassRef.current = true;
                                 window.history.back();
                               }}
                               className="flex-1 border border-[var(--border)] bg-[var(--surface-alt)] px-4 py-2.5 text-sm font-medium rounded-[var(--radius)]"
@@ -14850,7 +14904,7 @@ export function App() {
                       className="absolute inset-x-0 z-10 grid border-t border-[var(--border)] bg-[var(--surface)]"
                       role="group"
                       aria-label="フィルタパネル"
-                      style={{ bottom: "4.25rem", gridTemplateColumns: "repeat(5, minmax(0, 1fr))" }}
+                      style={{ bottom: "4.25rem", gridTemplateColumns: "repeat(6, minmax(0, 1fr))" }}
                     >
                       <button
                         type="button"
@@ -14925,6 +14979,29 @@ export function App() {
                       </button>
                       <button
                         type="button"
+                        aria-label="モザイク"
+                        aria-pressed={filterFunc === "mosaic"}
+                        disabled={!activePainted || !activeVisible}
+                        onClick={() => selectFilterFunc("mosaic")}
+                        className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 disabled:opacity-50"
+                        style={{
+                          minHeight: "3.25rem",
+                          backgroundColor:
+                            filterFunc === "mosaic"
+                              ? "var(--surface-alt)"
+                              : undefined,
+                        }}
+                      >
+                        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                          <rect x="3" y="3" width="8" height="8" />
+                          <rect x="13" y="3" width="8" height="8" />
+                          <rect x="3" y="13" width="8" height="8" />
+                          <rect x="13" y="13" width="8" height="8" fill="currentColor" stroke="none" />
+                        </svg>
+                        <span className="text-xs font-semibold leading-none">モザイク</span>
+                      </button>
+<button
+                        type="button"
                         aria-label="消しゴム"
                         aria-pressed={filterFunc === "eraser"}
                         disabled={
@@ -14954,26 +15031,20 @@ export function App() {
                       </button>
                       <button
                         type="button"
-                        aria-label="モザイク"
-                        aria-pressed={filterFunc === "mosaic"}
-                        disabled={!activePainted || !activeVisible}
-                        onClick={() => selectFilterFunc("mosaic")}
+                        aria-label="インペイント"
+                        disabled
                         className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 disabled:opacity-50"
-                        style={{
-                          minHeight: "3.25rem",
-                          backgroundColor:
-                            filterFunc === "mosaic"
-                              ? "var(--surface-alt)"
-                              : undefined,
-                        }}
+                        style={{ minHeight: "3.25rem" }}
                       >
                         <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                          <rect x="3" y="3" width="8" height="8" />
-                          <rect x="13" y="3" width="8" height="8" />
-                          <rect x="3" y="13" width="8" height="8" />
-                          <rect x="13" y="13" width="8" height="8" fill="currentColor" stroke="none" />
+                          <path d="m21.64 3.64-1.28-1.28a1.21 1.21 0 0 0-1.72 0L2.36 18.64a1.21 1.21 0 0 0 0 1.72l1.28 1.28a1.21 1.21 0 0 0 1.72 0L21.64 5.36a1.21 1.21 0 0 0 0-1.72z" />
+                          <path d="m14 7 3 3" />
+                          <path d="M5 6v4" />
+                          <path d="M19 14v4" />
+                          <path d="M3 8h4" />
+                          <path d="M17 16h4" />
                         </svg>
-                        <span className="text-xs font-semibold leading-none">モザイク</span>
+                        <span className="text-[10px] font-semibold leading-none whitespace-nowrap">インペイント</span>
                       </button>
                     </div>
                   )}
@@ -15815,7 +15886,10 @@ export function App() {
                   <button
                     type="button"
                     aria-label="画像加工へ移動"
-                    onClick={() => switchTab("process")}
+                    onClick={() => {
+                      setProcessSource(editorSource);
+                      switchTab("process");
+                    }}
                     className="absolute bottom-2 left-2 z-10 flex items-center justify-center rounded-full border border-[var(--border)] bg-[var(--surface)] text-[var(--text)]"
                     style={{ width: "3.375rem", height: "3.375rem", minHeight: "3.375rem" }}
                   >
@@ -16419,6 +16493,9 @@ export function App() {
                         aria-label={`保存画像 ${s.name} を加工`}
                         onClick={() => {
                           setEditorFromSavedId(s.id);
+                          setProcessSource(
+                            resolveImageRef({ kind: "saved", id: s.id }),
+                          );
                           switchTab("process");
                         }}
                         className="flex shrink-0 items-center justify-center border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] rounded-[var(--radius)]"
