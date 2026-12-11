@@ -14574,6 +14574,7 @@ export function App() {
                       className="absolute z-10 flex flex-col items-center gap-1.5"
                       style={{
                         right: "0.5rem",
+                        zIndex: inpaintOpen ? 20 : undefined,
                         bottom: inpaintOpen
                           ? "calc(4.25rem + 3.25rem + 0.5rem)"
                           : "calc(0.5rem + 53px)",
@@ -15332,7 +15333,7 @@ export function App() {
                   )}
                   {inpaintOpen && filterFunc === "inpaint" && (
                     <div
-                      className="absolute inset-x-0 z-20 flex flex-col"
+                      className="absolute inset-x-0 z-10 flex flex-col border-t border-[var(--border)] bg-[var(--surface)]"
                       role="group"
                       data-filter-popup="true"
                       aria-label="インペイントパネル"
@@ -15347,7 +15348,7 @@ export function App() {
                           ブラー / 太さ / モード; pen/eraser
                           painting has no path here yet). */}
                       <div
-                        className="grid border-t border-[var(--border)] bg-[var(--surface)]"
+                        className="grid"
                         style={{
                           width: "80%",
                           gridTemplateColumns: "3fr 1fr 1fr",
