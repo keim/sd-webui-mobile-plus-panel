@@ -2946,6 +2946,9 @@ export function App() {
   // from the Preview pane.
   const [toneOpen, setToneOpen] = useState(false);
   const [filterOpen, setFilterOpen] = useState(false);
+  // Inpaint is its own tool since 2026-12-11 (keim): it left
+  // the filter panel for the function menu, next to filter.
+  const [inpaintOpen, setInpaintOpen] = useState(false);
   // The blend-mode list popup inside the layer panel,
   // targeted at one layer row (keim 2026-12-06: the layer
   // rows carry the blend / alpha / visibility controls; the
@@ -2981,7 +2984,7 @@ export function App() {
   // changes. The menu buttons just call selectProcessTool.
   // （漫画 is an unimplemented, always-disabled menu slot and
   // has no tool state or lifecycle.)
-  type ProcessTool = "draw" | "tone" | "filter" | "layer" | "crop" | "download";
+  type ProcessTool = "draw" | "tone" | "filter" | "inpaint" | "layer" | "crop" | "download";
 
   function onEnterDrawTool() {
     // The draw tool always starts with the pen (the eraser
@@ -3020,10 +3023,11 @@ export function App() {
       if (cropDragRef.current?.active) cancelCropDrag();
       cropDragRef.current = null;
     }
-    if (tool === "filter") {
-      // Leaving the filter tool discards any in-progress
-      // filter session (focus depth's depth map / source /
-      // focal point, and the tone/blur snapshot + preview).
+    if (tool === "filter" || tool === "inpaint") {
+      // Leaving the filter / inpaint tool discards any
+      // in-progress session (focus depth's depth map /
+      // source / focal point, the tone/blur snapshot +
+      // preview, and an unconfirmed inpaint result).
       closeFilterSession();
     }
   }
@@ -3031,6 +3035,7 @@ export function App() {
   function onEnterProcessTool(tool: ProcessTool | null) {
     if (tool === "draw") onEnterDrawTool();
     else if (tool === "download") onEnterDownloadTool();
+    else if (tool === "inpaint") startInpaint();
   }
 
   // The process pane's floating tool menu is exclusive: zero or
@@ -3048,6 +3053,7 @@ export function App() {
       draw: drawOpen,
       tone: toneOpen,
       filter: filterOpen,
+      inpaint: inpaintOpen,
       layer: layerOpen,
       crop: cropOpen,
       download: downloadOpen,
@@ -3063,7 +3069,9 @@ export function App() {
         ? "tone"
         : filterOpen
           ? "filter"
-          : layerOpen
+          : inpaintOpen
+            ? "inpaint"
+            : layerOpen
             ? "layer"
             : cropOpen
               ? "crop"
@@ -3077,6 +3085,7 @@ export function App() {
     setDrawOpen(next === "draw");
     setToneOpen(next === "tone");
     setFilterOpen(next === "filter");
+    setInpaintOpen(next === "inpaint");
     setLayerOpen(next === "layer");
     setCropOpen(next === "crop");
     setDownloadOpen(next === "download");
@@ -3425,8 +3434,8 @@ export function App() {
   // process view change (pinch, wheel, double-tap reset) so
   // its boundary and points keep their screen size.
   useEffect(() => {
-    if (cropOpen || filterOpen) renderCropOverlay();
-  }, [processZoom.transform, cropOpen, filterOpen, processBox]);
+    if (cropOpen || filterOpen || inpaintOpen) renderCropOverlay();
+  }, [processZoom.transform, cropOpen, filterOpen, inpaintOpen, processBox]);
   // The focus-depth focal circle is screen-sized like the
   // crop overlay: redraw it on every view change and whenever
   // the focal point moves.
@@ -8651,10 +8660,6 @@ export function App() {
   }
 
   function startInpaint() {
-    if (filterFunc === "inpaint") {
-      closeFilterSession();
-      return;
-    }
     closeFilterSession();
     ensureFilterSelection();
     // The text area starts from the current positive
@@ -14349,7 +14354,7 @@ export function App() {
                         }}
                       />
                     )}
-                    {(cropOpen || filterOpen) && (
+                    {(cropOpen || filterOpen || inpaintOpen) && (
                       <canvas
                         ref={cropOverlayRef}
                         data-crop-overlay="true"
@@ -15196,13 +15201,13 @@ export function App() {
                       </div>
                     </div>
                   )}
-                  {filterOpen && filterFunc === "inpaint" && (
+                  {inpaintOpen && filterFunc === "inpaint" && (
                     <div
                       className="absolute inset-x-0 z-20 flex flex-col border-t border-[var(--border)] bg-[var(--surface)]"
                       role="group"
                       data-filter-popup="true"
-                      aria-label="インペイントの調整"
-                      style={{ bottom: "7.75rem", height: "13rem" }}
+                      aria-label="インペイントパネル"
+                      style={{ bottom: "4.25rem", height: "13rem" }}
                     >
                       {/* 2 rows, height ratio 3:1 (keim
                           2026-12-10): the text area on top;
@@ -15303,7 +15308,11 @@ export function App() {
                         <button
                           type="button"
                           aria-label="インペイント生成"
-                          disabled={sdInpaint.isPending}
+                          disabled={
+                            sdInpaint.isPending ||
+                            !activePainted ||
+                            !activeVisible
+                          }
                           onClick={() => runInpaint()}
                           className="flex items-center justify-center px-1 py-0 font-semibold disabled:opacity-50"
                           style={{ minHeight: "3.25rem" }}
@@ -15434,7 +15443,7 @@ export function App() {
                       className="absolute inset-x-0 z-10 grid border-t border-[var(--border)] bg-[var(--surface)]"
                       role="group"
                       aria-label="フィルタパネル"
-                      style={{ bottom: "4.25rem", gridTemplateColumns: "repeat(6, minmax(0, 1fr))" }}
+                      style={{ bottom: "4.25rem", gridTemplateColumns: "repeat(5, minmax(0, 1fr))" }}
                     >
                       <button
                         type="button"
@@ -15556,36 +15565,6 @@ export function App() {
                           <path d="m5 11 9 9" />
                         </svg>
                         <span className="text-xs font-semibold leading-none">消しゴム</span>
-                      </button>
-                      <button
-                        type="button"
-                        aria-label="インペイント"
-                        aria-pressed={filterFunc === "inpaint"}
-                        disabled={
-                          sdInpaint.isPending ||
-                          drawLayers.length >= DRAW_LAYER_MAX ||
-                          !activePainted ||
-                          !activeVisible
-                        }
-                        onClick={() => startInpaint()}
-                        className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 disabled:opacity-50"
-                        style={{
-                          minHeight: "3.25rem",
-                          backgroundColor:
-                            filterFunc === "inpaint"
-                              ? "var(--surface-alt)"
-                              : undefined,
-                        }}
-                      >
-                        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                          <path d="m21.64 3.64-1.28-1.28a1.21 1.21 0 0 0-1.72 0L2.36 18.64a1.21 1.21 0 0 0 0 1.72l1.28 1.28a1.21 1.21 0 0 0 0 1.72 0L21.64 5.36a1.21 1.21 0 0 0 0-1.72z" />
-                          <path d="m14 7 3 3" />
-                          <path d="M5 6v4" />
-                          <path d="M19 14v4" />
-                          <path d="M3 8h4" />
-                          <path d="M17 16h4" />
-                        </svg>
-                        <span className="text-[10px] font-semibold leading-none whitespace-nowrap">インペイント</span>
                       </button>
                     </div>
                   )}
@@ -16118,6 +16097,7 @@ export function App() {
                       aria-label="フィルタ"
                       aria-pressed={filterOpen}
                       onClick={() => selectProcessTool("filter")}
+                      data-filter-icon="sliders"
                       className="flex items-center justify-center rounded-full disabled:opacity-50"
                       style={{
                         width: "3rem",
@@ -16127,6 +16107,38 @@ export function App() {
                           : {}),
                       }}
                     >
+                      {/* Sliders icon (keim 2026-12-11, F1):
+                          the wand moved to inpaint so the two
+                          no longer look alike. */}
+                      <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                        <line x1="21" x2="14" y1="4" y2="4" />
+                        <line x1="10" x2="3" y1="4" y2="4" />
+                        <line x1="21" x2="12" y1="12" y2="12" />
+                        <line x1="8" x2="3" y1="12" y2="12" />
+                        <line x1="21" x2="16" y1="20" y2="20" />
+                        <line x1="12" x2="3" y1="20" y2="20" />
+                        <line x1="14" x2="14" y1="2" y2="6" />
+                        <line x1="8" x2="8" y1="10" y2="14" />
+                        <line x1="16" x2="16" y1="18" y2="22" />
+                      </svg>
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="インペイント"
+                      aria-pressed={inpaintOpen}
+                      onClick={() => selectProcessTool("inpaint")}
+                      className="flex items-center justify-center rounded-full disabled:opacity-50"
+                      style={{
+                        width: "3rem",
+                        height: "3rem",
+                        ...(inpaintOpen
+                          ? { backgroundColor: "var(--accent)", color: "var(--accent-text)" }
+                          : {}),
+                      }}
+                    >
+                      {/* Wand icon (keim 2026-12-11, F4):
+                          inpaint's own mark now that filter
+                          uses sliders. */}
                       <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                         <path d="m21.64 3.64-1.28-1.28a1.21 1.21 0 0 0-1.72 0L2.36 18.64a1.21 1.21 0 0 0 0 1.72l1.28 1.28c.47.47 1.24.47 1.72 0L21.64 5.36a1.21 1.21 0 0 0 0-1.72Z" />
                         <path d="m14 7 3 3" />
