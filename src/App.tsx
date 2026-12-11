@@ -4522,10 +4522,26 @@ export function App() {
   // the process pane (re)mounts or the geometry settles. The
   // same pass fills the initial layer with the source image
   // copy on a fresh pane entry.
+  const processMountTabRef = useRef("");
   useEffect(() => {
-    if (tab !== "process") return;
+    if (tab !== "process") {
+      processMountTabRef.current = tab;
+      return;
+    }
     rebuildDrawComposites();
     initDrawSourceLayer();
+    // Returning from a detour (text pane) remounts the canvas
+    // elements blank; the active layer's bitmap lives only on
+    // its canvas, so reload it from the stored data. Gated to
+    // the tab change itself: processBox resizes must not
+    // reload, or un-stashed strokes would be lost.
+    if (
+      processMountTabRef.current !== "process" &&
+      !drawSourceInitPendingRef.current
+    ) {
+      loadDrawLayerToCanvas(drawActiveLayerRef.current);
+    }
+    processMountTabRef.current = tab;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab, drawNatural, processBox]);
 
@@ -9411,6 +9427,10 @@ export function App() {
         (tab === "text" && key === "process");
       if (!processTextDetour) onExitPane(tab);
       else if (tab === "text") onExitPane(tab);
+      // The detour unmounts the process canvases; park the
+      // active layer first so its bitmap survives the trip
+      // (reloaded on return by the remount effect).
+      if (tab === "process" && key === "text") stashActiveDrawLayer();
       if (!processTextDetour) onEnterPane(key);
       else if (key === "text") onEnterPane(key);
     }
