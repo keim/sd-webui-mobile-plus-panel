@@ -13790,8 +13790,14 @@ export function App() {
               />
             </div>
             <div className="px-3 pb-1.5">
-              <input
-                type="text"
+              {/* One-line textarea, not an input: Android
+                  Chrome shows its autofill accessory bar
+                  (passwords / cards / addresses) over input
+                  fields, shifting the layout; a textarea is
+                  not an autofill target (verified on device
+                  2026-12-11). */}
+              <textarea
+                rows={1}
                 lang="en"
                 autoCapitalize="off"
                 autoCorrect="off"
@@ -13799,8 +13805,13 @@ export function App() {
                 aria-label="追加ネガティブプロンプト"
                 placeholder="追加ネガティブプロンプト"
                 value={extraNegativePrompt}
-                onChange={(e) => setExtraNegativePrompt(e.target.value)}
-                className="w-full border border-[var(--border)] bg-[var(--surface)] px-1.5 py-1 text-sm text-[var(--text)]"
+                onChange={(e) =>
+                  setExtraNegativePrompt(e.target.value.replace(/\n/g, ""))
+                }
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") e.preventDefault();
+                }}
+                className="w-full resize-none border border-[var(--border)] bg-[var(--surface)] px-1.5 py-1 text-sm text-[var(--text)]"
                 style={{ borderRadius: "var(--radius)", minHeight: "2rem" }}
               />
             </div>
