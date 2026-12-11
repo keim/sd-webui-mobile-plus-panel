@@ -15332,23 +15332,23 @@ export function App() {
                     </div>
                   )}
                   {inpaintOpen && filterFunc === "inpaint" && (
-                    <div
-                      className="absolute inset-x-0 z-10 flex flex-col border-t border-[var(--border)] bg-[var(--surface)]"
-                      role="group"
-                      aria-label="インペイントパネル"
-                      style={{ bottom: "4.25rem" }}
-                    >
-                      {/* Two rows (keim 2026-12-11): the upper
-                          row is 80% wide, left-aligned, so the
-                          layer thumbnail rail stays visible on
-                          the right; プロンプト / 生成 / 確定 at
+                    <>
+                      {/* Two rows with the layer panel's gap
+                          (keim 2026-12-11): the upper row is a
+                          separate 80%-wide left-aligned bar
+                          (right 20% transparent, like the
+                          layer property popup) at bottom
+                          7.75rem; プロンプト / 生成 / 確定 at
                           3:1:1. The lower row is the Inpaint
                           pane's parameter row (選択範囲 /
                           ブラー / 太さ / モード; pen/eraser
                           painting has no path here yet). */}
                       <div
-                        className="grid"
+                        className="absolute left-0 z-20 grid border-y border-r border-[var(--border)] bg-[var(--surface)]"
+                        role="group"
+                        aria-label="インペイントパネル"
                         style={{
+                          bottom: "7.75rem",
                           width: "80%",
                           gridTemplateColumns: "3fr 1fr 1fr",
                         }}
@@ -15404,8 +15404,13 @@ export function App() {
                           確定
                         </button>
                       </div>
-                      {renderInpaintParamPanel()}
-                    </div>
+                      <div
+                        className="absolute inset-x-0 z-10"
+                        style={{ bottom: "4.25rem" }}
+                      >
+                        {renderInpaintParamPanel()}
+                      </div>
+                    </>
                   )}
                   {dofOpen && (
                     <div
