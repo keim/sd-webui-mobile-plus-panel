@@ -69,7 +69,7 @@ const RESIZE_MODES = [
   { value: 3, label: "Latent" },
 ] as const;
 
-type PaneKey = "editor" | "preview" | "inpaint" | "parameters" | "history" | "process" | "detail";
+type PaneKey = "editor" | "text" | "preview" | "inpaint" | "parameters" | "history" | "process" | "detail";
 
 // --- 画像加工 drawing layers -------------------------------------------
 // A painted bounding box in natural pixels (upper bound, tracked
@@ -1519,6 +1519,7 @@ type SettingsSnapshot = {
 type PromptSnapshot = {
   prompt: string;
   negativePrompt: string;
+  extraNegativePrompt: string;
 };
 
 // Canonical snapshot constructor: fixes the key order so the JSON of
@@ -1846,6 +1847,10 @@ function restoredPrompt(
       typeof saved.negativePrompt === "string"
         ? saved.negativePrompt
         : current.negativePrompt,
+    extraNegativePrompt:
+      typeof saved.extraNegativePrompt === "string"
+        ? saved.extraNegativePrompt
+        : current.extraNegativePrompt,
   };
 }
 
@@ -2392,14 +2397,6 @@ export function App() {
     sideLongPressKindRef.current = null;
   };
   const [promptFocused, setPromptFocused] = useState(false);
-  // Whether the software keyboard is actually up while the
-  // prompt is focused, as tracked by the viewport watcher
-  // below. The prompt-focused layout (auxiliary panel shown,
-  // the other areas hidden) applies only while this is true
-  // (2026-11-27): focus alone — a hardware keyboard, a
-  // suppressed keyboard — keeps the default layout.
-  const [promptKeyboardOpen, setPromptKeyboardOpen] = useState(false);
-  const promptExpanded = promptFocused && promptKeyboardOpen;
   const [editorPopup, setEditorPopup] = useState<
     "model" | "style" | "denoise" | "resize" | null
   >(null);
@@ -2876,6 +2873,14 @@ export function App() {
     setSeedText((prev) => (prev === next ? prev : next));
   }, [lastSeed, seedPinned]);
   const [negativePrompt, setNegativePrompt] = useState("");
+  // Extra negative (拡張ネガティブ): appended to the
+  // template's negative at generation time. Edited in the
+  // text pane's one-line field; persisted in the prompt
+  // snapshot, not per template (keim 2026-12-11, tentative).
+  const [extraNegativePrompt, setExtraNegativePrompt] = useState("");
+  const composedNegative = [negativePrompt.trim(), extraNegativePrompt.trim()]
+    .filter((v) => v !== "")
+    .join(", ");
   const [steps, setSteps] = useState("20");
   const [cfg, setCfg] = useState("5.5");
   const [sampler, setSampler] = useState("DPM++ 2M");
@@ -3725,7 +3730,11 @@ export function App() {
   // The style popup's controls are driven by the committed
   // template's parameters.
   const styleParams = parseTemplateParams(promptTemplate);
-  const promptSnapshot: PromptSnapshot = { prompt, negativePrompt };
+  const promptSnapshot: PromptSnapshot = {
+    prompt,
+    negativePrompt,
+    extraNegativePrompt,
+  };
   const promptJson = JSON.stringify(promptSnapshot);
 
   const restoredRef = useRef(false);
@@ -3867,7 +3876,10 @@ export function App() {
       } else {
         setNegativePrompt(savedNeg);
       }
-      setPrompt(restoredPrompt(savedRec, { prompt, negativePrompt: "" }).prompt);
+      setPrompt(restoredPrompt(savedRec, { prompt, negativePrompt: "", extraNegativePrompt: "" }).prompt);
+      if (typeof savedRec.extraNegativePrompt === "string") {
+        setExtraNegativePrompt(savedRec.extraNegativePrompt);
+      }
       return;
     }
     restoredRef.current = true;
@@ -3919,8 +3931,10 @@ export function App() {
     const nextPrompt = restoredPrompt(savedPromptRecord, {
       prompt,
       negativePrompt: "",
+      extraNegativePrompt: "",
     });
     setPrompt(nextPrompt.prompt);
+    setExtraNegativePrompt(nextPrompt.extraNegativePrompt);
     // The negative comes from the active template when settings
     // were restored; only a settings-less install falls back to
     // the prompt snapshot's negative.
@@ -3931,6 +3945,7 @@ export function App() {
     lastSavedPromptRef.current = JSON.stringify({
       prompt: nextPrompt.prompt,
       negativePrompt: restoredNegative,
+      extraNegativePrompt: nextPrompt.extraNegativePrompt,
     } satisfies PromptSnapshot);
     // The restore effect re-runs only when the queries settle; the
     // state values it merges over are the startup defaults.
@@ -8737,7 +8752,7 @@ export function App() {
       imageBase64: imageUrl.slice(imageUrl.indexOf(",") + 1),
       maskBase64: maskUrl.slice(maskUrl.indexOf(",") + 1),
       prompt: inpaintPrompt,
-      negativePrompt,
+      negativePrompt: composedNegative,
       maskBlur: blur,
       invert: invert ? 1 : 0,
       inpaintingFill,
@@ -9322,13 +9337,18 @@ export function App() {
   }
 
   function onExitPane(key: PaneKey) {
-    if (key === "editor") onExitEditorPane();
+    if (key === "editor" || key === "text") onExitEditorPane();
     else if (key === "process") onExitProcessPane();
   }
 
   function onEnterPane(key: PaneKey) {
     if (key === "process") onEnterProcessPane();
     else if (key === "inpaint") onEnterInpaintPane();
+    else if (key === "text") {
+      // Focus the prompt textarea on entry so the software
+      // keyboard comes up with the pane (keim 2026-12-11).
+      window.requestAnimationFrame(() => promptRef.current?.focus());
+    }
   }
 
   function switchTab(key: PaneKey) {
@@ -9404,177 +9424,6 @@ export function App() {
   const promptRef = useRef<HTMLTextAreaElement | null>(null);
   const aspectCanvasRef = useRef<HTMLCanvasElement | null>(null);
 
-  // --- software-keyboard close detection for the prompt textarea ---
-  // Closing the software keyboard does NOT blur the textarea, so the
-  // blur-driven return to the default (image area) layout never
-  // fires on its own. While the prompt is focused, watch the
-  // viewport height instead: a large shrink marks the keyboard as
-  // open, and a return to near full height while the textarea still
-  // holds focus means the keyboard was closed. The open/closed
-  // flag drives the prompt-focused layout directly (2026-11-27):
-  // the layout is shown only while the keyboard is up, and focus
-  // is left untouched either way. Only the main prompt textarea
-  // is in scope; other inputs are never watched.
-  //
-  // Height signal: the effective height is the smaller of
-  // visualViewport.height (primary signal — it shrinks under an
-  // overlay keyboard while innerHeight stays put) and
-  // window.innerHeight (the one that moves in resizes-content
-  // environments, and the fallback when visualViewport is absent).
-  // Both resize events are listened to and feed the same check.
-  const promptFullHeightRef = useRef(0);
-  const promptKeyboardOpenRef = useRef(false);
-  // Rotation handling: a rotation changes what "full height" is,
-  // so the baseline is dropped and the watcher re-baselines in the
-  // new orientation. The keyboard-open flag is PRESERVED across
-  // the rotation, and the min/max heights seen since the rotation
-  // let the focused check derive the new full height without ever
-  // seeding it from a possibly keyboard-shrunk height.
-  const promptRebaselineRef = useRef(false);
-  const promptRebaseMinRef = useRef(Number.POSITIVE_INFINITY);
-  const promptRebaseMaxRef = useRef(0);
-
-  // Track the tallest viewport height seen while the prompt is NOT
-  // the active element: that is the keyboard-closed full height the
-  // recovery check compares against. Capturing it before focus
-  // means a focus landing mid keyboard-animation cannot shrink the
-  // baseline.
-  useEffect(() => {
-    const readHeight = () => {
-      const vv = window.visualViewport?.height;
-      const ih = window.innerHeight;
-      return vv != null ? Math.min(vv, ih) : ih;
-    };
-    const track = () => {
-      if (document.activeElement === promptRef.current) return;
-      const h = readHeight();
-      if (h > promptFullHeightRef.current) promptFullHeightRef.current = h;
-    };
-    track();
-    const vv = window.visualViewport;
-    vv?.addEventListener("resize", track);
-    window.addEventListener("resize", track);
-    // A rotation changes what "full height" is: drop the baseline
-    // from the old orientation and start re-baselining (the
-    // keyboard-open flag is preserved — see the refs above). When
-    // the prompt is not focused, re-track once the new size has
-    // settled and finish the re-baseline right away; when it is
-    // focused, the focused check below owns the re-baseline.
-    const onOrientationChange = () => {
-      promptFullHeightRef.current = 0;
-      promptRebaselineRef.current = true;
-      promptRebaseMinRef.current = Number.POSITIVE_INFINITY;
-      promptRebaseMaxRef.current = 0;
-      window.setTimeout(() => {
-        track();
-        if (document.activeElement !== promptRef.current) {
-          promptRebaselineRef.current = false;
-        }
-      }, 350);
-    };
-    window.addEventListener("orientationchange", onOrientationChange);
-    return () => {
-      vv?.removeEventListener("resize", track);
-      window.removeEventListener("resize", track);
-      window.removeEventListener("orientationchange", onOrientationChange);
-    };
-  }, []);
-
-  useEffect(() => {
-    if (!promptFocused) {
-      promptKeyboardOpenRef.current = false;
-      setPromptKeyboardOpen(false);
-      return;
-    }
-    const readHeight = () => {
-      const vv = window.visualViewport?.height;
-      const ih = window.innerHeight;
-      return vv != null ? Math.min(vv, ih) : ih;
-    };
-    // Focus fires before the keyboard opens, so the height at
-    // effect time is still near full: raise (never lower) the
-    // baseline from it as a fallback for a missing tracked value.
-    // Skipped while re-baselining after a rotation, where the
-    // current height may be a keyboard-shrunk one.
-    const initial = readHeight();
-    if (
-      !promptRebaselineRef.current &&
-      initial > promptFullHeightRef.current
-    ) {
-      promptFullHeightRef.current = initial;
-    }
-    const check = () => {
-      // Only while the main prompt textarea itself holds focus
-      // (focus parked in the auxiliary panel is out of scope).
-      if (document.activeElement !== promptRef.current) return;
-      if (promptRebaselineRef.current) {
-        // Re-baselining after a rotation: collect the heights of
-        // the new orientation without seeding the baseline from
-        // any single one of them.
-        const h = readHeight();
-        if (h < promptRebaseMinRef.current) promptRebaseMinRef.current = h;
-        if (h > promptRebaseMaxRef.current) promptRebaseMaxRef.current = h;
-        if (promptKeyboardOpenRef.current) {
-          // The keyboard was open across the rotation: a large
-          // rise from the post-rotation minimum is the keyboard
-          // closing in the new orientation — adopt the risen
-          // height as the new full height and run the usual
-          // switch + blur.
-          const rise = h - promptRebaseMinRef.current;
-          if (
-            rise >= 120 &&
-            promptRebaseMaxRef.current > 0 &&
-            rise >= promptRebaseMaxRef.current * 0.15
-          ) {
-            promptFullHeightRef.current = h;
-            promptRebaselineRef.current = false;
-            promptKeyboardOpenRef.current = false;
-            setPromptKeyboardOpen(false);
-          }
-          return;
-        }
-        // The keyboard was not open at rotation: the tallest
-        // height seen since is the new full height.
-        promptFullHeightRef.current = promptRebaseMaxRef.current;
-        promptRebaselineRef.current = false;
-        return;
-      }
-      const full = promptFullHeightRef.current;
-      if (full <= 0) return;
-      const shrink = full - readHeight();
-      if (!promptKeyboardOpenRef.current) {
-        // Keyboard open: the height shrank well beyond
-        // address-bar-scale wobble — require both an absolute and
-        // a relative shrink so small chrome height changes can
-        // never mark the keyboard as open.
-        if (shrink >= 120 && shrink >= full * 0.15) {
-          promptKeyboardOpenRef.current = true;
-          setPromptKeyboardOpen(true);
-        }
-        return;
-      }
-      // Keyboard closed: the height recovered to near full (a
-      // small tolerance covers address-bar / chrome differences
-      // between the open and closed states).
-      const tolerance = Math.max(48, full * 0.06);
-      if (shrink <= tolerance) {
-        // Keyboard closed: only the layout returns (it follows
-        // the flag); focus stays where it is (2026-11-27).
-        promptKeyboardOpenRef.current = false;
-        setPromptKeyboardOpen(false);
-      }
-    };
-    const vv = window.visualViewport;
-    vv?.addEventListener("resize", check);
-    window.addEventListener("resize", check);
-    // Run once in case the keyboard is already open by the time
-    // this effect lands, so the open state is marked immediately.
-    check();
-    return () => {
-      vv?.removeEventListener("resize", check);
-      window.removeEventListener("resize", check);
-    };
-  }, [promptFocused]);
 
   // Aspect preview canvas (size popup): redrawn whenever the popup
   // is open and the selection or the dimensions change — aspect,
@@ -11291,7 +11140,7 @@ export function App() {
     }
     const payload: Record<string, unknown> = {
       prompt: resolveRandomChoices(fullPrompt),
-      negative_prompt: negativePrompt,
+      negative_prompt: composedNegative,
       width: w,
       height: h,
       steps: st,
@@ -11338,7 +11187,7 @@ export function App() {
     return {
       prompt: prompt.trim(),
       model: activeTemplate.title,
-      negativePrompt,
+      negativePrompt: composedNegative,
       width: w,
       height: h,
       steps: st,
@@ -13496,7 +13345,7 @@ export function App() {
             aria-label="Editor"
             className="relative grid h-full min-h-0 min-w-0"
             style={{
-              gridTemplateRows: promptExpanded ? "1fr auto" : "3fr 7fr auto",
+              gridTemplateRows: "3fr 7fr auto",
               gridTemplateColumns: "minmax(0, 1fr)",
             }}
           >
@@ -13507,13 +13356,381 @@ export function App() {
             <div
               className="grid min-h-0 px-3 py-1.5"
               style={{
-                gridTemplateColumns:
-                  img2imgChecked && !promptExpanded
-                    ? "minmax(0, 1fr) minmax(0, 1fr)"
-                    : "minmax(0, 1fr)",
-                gap: img2imgChecked && !promptExpanded ? "0.5rem" : undefined,
+                gridTemplateColumns: img2imgChecked
+                  ? "minmax(0, 1fr) minmax(0, 1fr)"
+                  : "minmax(0, 1fr)",
+                gap: img2imgChecked ? "0.5rem" : undefined,
               }}
             >
+              {/* The prompt itself is edited in the text pane
+                  (keim 2026-12-11); here it is a button showing
+                  the prompt in a small font, as much as fits. */}
+              <button
+                type="button"
+                aria-label="プロンプトを編集"
+                onClick={() => switchTab("text")}
+                className="h-full w-full min-w-0 overflow-hidden whitespace-pre-wrap border border-[var(--border)] bg-[var(--surface)] px-1.5 py-1 text-left align-top text-xs leading-snug text-[var(--text)]"
+                style={{ borderRadius: "var(--radius)" }}
+              >
+                {prompt.trim() !== "" ? (
+                  prompt
+                ) : (
+                  <span className="text-[var(--dim)]">
+                    例: Mizuki Seira, adult woman, street dance, stage, smile
+                  </span>
+                )}
+              </button>
+              {img2imgChecked && sourceImageArea}
+            </div>
+
+            {/* --- auxiliary panel (focused only): 3 rows x 6 cols
+                (word candidates / word operations / 定型文・
+                Undo・Redo・全選択 + 2 blank cells). --- */}
+
+            {/* --- image row (default view only): split 5:1 into
+                the image display area and the history panel. The
+                display area itself is the control surface (see
+                sharedImageDisplay) — a tap switches to the
+                Preview pane while an image is set and does
+                nothing otherwise (uploading lives on the prompt
+                row's source image area). The file input carries
+                type="file" ONLY and deliberately NO accept
+                attribute: an accept filter changes which picker
+                UI mobile browsers present.
+                The history panel (right, width ratio 1) stacks
+                the merged preview list vertically, newest first:
+                past generations' previews and upload-library
+                thumbnails interleaved by time (saved images are
+                not mixed in), each square with cover fit; only
+                that preview column scrolls. Upload thumbnails
+                carry a small 「↑ UP」 chip in their corner so
+                they can be told apart from outputs. Tapping a
+                preview of either kind sets that image as the
+                Editor's current image (the same editor_source
+                setting as 「Editorへ転送」, no pane move) and
+                switches the generation mode to the i2i/inpaint
+                side. The History button pinned at the panel's
+                bottom opens the History pane. --- */}
+            <div
+              className="grid min-h-0 min-w-0 border-t border-[var(--border)]"
+              style={{ gridTemplateColumns: "5fr 1fr" }}
+            >
+              <div className="flex min-h-0 min-w-0 flex-col">
+                {sharedImageDisplay}
+                <input
+                  ref={editorFileInputRef}
+                  id="editor-image"
+                  type="file"
+                  aria-label="画像をアップロード"
+                  className="sr-only"
+                  style={{ minHeight: 0, height: "1px", width: "1px", margin: 0, padding: 0 }}
+                  onChange={(e) => {
+                    void onEditorImageChange(e.target.files?.[0] ?? null);
+                    e.target.value = "";
+                  }}
+                />
+              </div>
+              <div
+                className="flex min-h-0 min-w-0 flex-col border-l border-[var(--border)] bg-[var(--surface)]"
+                role="group"
+                aria-label="履歴パネル"
+              >
+                <div
+                  className="min-h-0 flex-1 overflow-y-auto"
+                  style={{ userSelect: "none", WebkitTouchCallout: "none" }}
+                  onPointerDown={(e) => {
+                    if (!e.isPrimary || (e.pointerType === "mouse" && e.button !== 0)) return;
+                    cancelSideLongPress();
+                    sideLongPressStartRef.current = { x: e.clientX, y: e.clientY };
+                    const pressLabel = (e.target as HTMLElement)
+                      .closest("button")
+                      ?.getAttribute("aria-label");
+                    sideLongPressKindRef.current =
+                      pressLabel?.startsWith("履歴 ")
+                        ? "job"
+                        : pressLabel?.startsWith("アップロード")
+                          ? "upload"
+                          : null;
+                    sideLongPressTimerRef.current = window.setTimeout(() => {
+                      sideLongPressTimerRef.current = null;
+                      sideLongPressFiredRef.current = true;
+                      window.setTimeout(() => {
+                        sideLongPressFiredRef.current = false;
+                      }, 800);
+                      suppressPointerUpRef.current = true;
+                      window.setTimeout(() => {
+                        suppressPointerUpRef.current = false;
+                      }, 1500);
+                      if (sideLongPressKindRef.current === "job") {
+                        setListGroup(null);
+                        setHistoryTab("output");
+                      } else if (sideLongPressKindRef.current === "upload") {
+                        setListGroup(null);
+                        setHistoryTab("uploads");
+                      }
+                      switchTab("history");
+                    }, 500);
+                  }}
+                  onPointerMove={(e) => {
+                    const st = sideLongPressStartRef.current;
+                    if (st && Math.hypot(e.clientX - st.x, e.clientY - st.y) > 10) {
+                      cancelSideLongPress();
+                    }
+                  }}
+                  onPointerUp={cancelSideLongPress}
+                  onPointerCancel={cancelSideLongPress}
+                  onClickCapture={(e) => {
+                    if (sideLongPressFiredRef.current) {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      sideLongPressFiredRef.current = false;
+                    }
+                  }}
+                  onContextMenu={(e) => e.preventDefault()}
+                >
+                  {mergedPreview.map((item) => {
+                    if (item.kind === "upload") {
+                      const u = item.upload;
+                      const selectedUploadThumb =
+                        editorSource.kind === "upload" &&
+                        editorSource.uploadId === u.id;
+                      return (
+                        <button
+                          key={`upload-${u.id}`}
+                          type="button"
+                          aria-label={`アップロード画像 ${u.fileName ?? u.storedName} を Editor に設定`}
+                          onClick={() => setSourceFromUploadPreview(u)}
+                          className="relative block aspect-square w-full overflow-hidden p-0"
+                          style={{
+                            minHeight: 0,
+                            borderBottom: "1px solid var(--border)",
+                            ...(selectedUploadThumb
+                              ? { outline: "2px solid var(--accent2)", outlineOffset: "-2px" }
+                              : {}),
+                          }}
+                        >
+                          {isSourceUpload(u.id) && <SourceLockBadge />}
+                        <img
+                            src={(u.thumbUrl ?? u.displayUrl ?? u.imageUrl) ?? undefined}
+                            loading="lazy"
+                            alt=""
+                            className="block h-full w-full object-cover"
+                          />
+                          <span
+                            aria-hidden="true"
+                            className="absolute bottom-1 left-1 flex items-center justify-center border border-[var(--border)] bg-[var(--surface)] px-1 text-[10px] font-semibold leading-tight text-[var(--text)]"
+                            style={{ minHeight: "1rem" }}
+                          >
+                            <svg
+                              width="10"
+                              height="10"
+                              viewBox="0 0 24 24"
+                              fill="none"
+                              stroke="currentColor"
+                              strokeWidth="2.5"
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                              aria-hidden="true"
+                            >
+                              <path d="M12 19V5" />
+                              <path d="M5 12l7-7 7 7" />
+                            </svg>
+                            UP
+                          </span>
+                        </button>
+                      );
+                    }
+                    const j = item.job;
+                    return j.canSendToEditor ? (
+                      <button
+                        key={`job-${j.id}`}
+                        type="button"
+                        aria-label={`履歴 ${j.id} の画像を Editor に設定`}
+                        onClick={() => setSourceFromPreview(j)}
+                        className="relative block aspect-square w-full overflow-hidden p-0"
+                        style={{
+                          minHeight: 0,
+                          borderBottom: "1px solid var(--border)",
+                          ...(editorSource.kind === "job" && editorSource.jobId === j.id
+                            ? { outline: "2px solid var(--accent2)", outlineOffset: "-2px" }
+                            : {}),
+                        }}
+                      >
+                        {isSourceJob(j.id) && <SourceLockBadge />}
+                        <img
+                          src={(j.thumbUrl ?? j.displayUrl) ?? undefined}
+                          loading="lazy"
+                          alt=""
+                          className="block h-full w-full object-cover"
+                        />
+                      </button>
+                    ) : (
+                      <div
+                        key={`job-${j.id}`}
+                        className="relative aspect-square w-full overflow-hidden"
+                        style={{ borderBottom: "1px solid var(--border)" }}
+                      >
+                        {isSourceJob(j.id) && <SourceLockBadge />}
+                        <img
+                          src={(j.thumbUrl ?? j.displayUrl) ?? undefined}
+                          loading="lazy"
+                          alt=""
+                          className="block h-full w-full object-cover"
+                        />
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+
+            {/* --- operation panel (default view only): 2 rows x
+                4 columns directly above the footer generate row.
+                Top row: mode (txt2img / img2img(inpaint) toggle)
+                / denoise / resize (Cover / Crop / Contain /
+                Latent popup; plain img2img only — inpaint keeps
+                its fixed crop) / list (routes to the History
+                pane). Bottom row: model / style / blank /
+                parameter (routes to the Parameter pane). Popups
+                open upward over the image row, as before. --- */}
+            <div data-popup-area="true" className="relative shrink-0 border-t border-[var(--border)] bg-[var(--surface)]">
+              {editorPopup != null && (
+                <div className="absolute inset-x-0 bottom-full z-20">{editorPopupContent}</div>
+              )}
+              <div
+                className="grid"
+                role="group"
+                aria-label="操作パネル"
+                style={{ gridTemplateColumns: "repeat(4, minmax(0, 1fr))" }}
+              >
+                <button
+                  type="button"
+                  aria-label="生成モード切り替え"
+                  aria-pressed={img2imgChecked}
+                  onClick={() => {
+                    // To txt2img: the single consolidated
+                    // transition (the source is unselected
+                    // for good). To img2img: this button's
+                    // own behavior — the mode only; the
+                    // source stays unselected, no restore.
+                    if (img2imgChecked) switchToTxt2imgSide();
+                    else {
+                      markSettingsImmediate();
+                      setImg2imgChecked(true);
+                    }
+                  }}
+                  className={`flex flex-col items-center justify-center px-1 py-0 ${img2imgChecked ? "" : "bg-[var(--surface)]"}`}
+                  style={{
+                    minHeight: "2.5rem",
+                    ...(img2imgChecked
+                      ? { backgroundColor: "var(--accent)", color: "var(--accent-text)" }
+                      : {}),
+                  }}
+                >
+                  <span className={`text-[10px] leading-tight ${img2imgChecked ? "" : "text-[var(--dim)]"}`}>モード</span>
+                  <span className={`text-sm font-semibold leading-tight ${MONO}`}>{modeSideLabel}</span>
+                </button>
+                <button
+                  type="button"
+                  aria-label="デノイズ設定"
+                  aria-haspopup="dialog"
+                  aria-expanded={editorPopup === "denoise"}
+                  onClick={() => toggleEditorPopup("denoise")}
+                  disabled={!img2imgChecked}
+                  className="flex flex-col items-center justify-center bg-[var(--surface)] px-1 py-0 disabled:opacity-40"
+                  style={{ minHeight: "2.5rem", borderLeft: "1px solid var(--border)" }}
+                >
+                  <span className="text-[10px] leading-tight text-[var(--dim)]">デノイズ</span>
+                  <span className={`text-sm font-semibold leading-tight ${MONO}`}>{editorDenoise}</span>
+                </button>
+                <button
+                  type="button"
+                  aria-label="リサイズ方法選択"
+                  aria-haspopup="dialog"
+                  aria-expanded={editorPopup === "resize"}
+                  onClick={() => toggleEditorPopup("resize")}
+                  disabled={!img2imgChecked || maskPainted}
+                  className="flex flex-col items-center justify-center bg-[var(--surface)] px-1 py-0 disabled:opacity-40"
+                  style={{ minHeight: "2.5rem", borderLeft: "1px solid var(--border)" }}
+                >
+                  <span className="text-[10px] leading-tight text-[var(--dim)]">リサイズ</span>
+                  <span className="text-sm font-semibold leading-tight">{img2imgChecked && maskPainted ? "Crop" : RESIZE_MODES[resizeMode]?.label}</span>
+                </button>
+                <button
+                  type="button"
+                  aria-label="リストペインへ移動"
+                  onClick={() => switchTab("history")}
+                  className="flex flex-col items-center justify-center bg-[var(--surface)] px-1 py-0"
+                  style={{ minHeight: "2.5rem", borderLeft: "1px solid var(--border)" }}
+                >
+                  <span className="text-sm font-semibold leading-tight">リスト &gt;</span>
+                </button>
+                <button
+                  type="button"
+                  aria-label="テンプレート選択"
+                  aria-haspopup="dialog"
+                  aria-expanded={editorPopup === "model"}
+                  onClick={() => toggleEditorPopup("model")}
+                  className="flex flex-col items-center justify-center bg-[var(--surface)] px-1 py-0"
+                  style={{ minHeight: "2.5rem", borderTop: "1px solid var(--border)" }}
+                >
+                  <span className="text-[10px] leading-tight text-[var(--dim)]">テンプレート</span>
+                  <span className="max-w-full truncate text-sm font-semibold leading-tight">{activeTemplate.title}</span>
+                </button>
+                <button
+                  type="button"
+                  aria-label="調整設定"
+                  aria-haspopup="dialog"
+                  aria-expanded={editorPopup === "style"}
+                  onClick={() => toggleEditorPopup("style")}
+                  className="flex flex-col items-center justify-center bg-[var(--surface)] px-1 py-0"
+                  style={{ minHeight: "2.5rem", borderLeft: "1px solid var(--border)", borderTop: "1px solid var(--border)" }}
+                >
+                  <span className="text-[10px] leading-tight text-[var(--dim)]">調整</span>
+                  <span className={`text-sm font-semibold leading-tight ${MONO}`}>{styleSummary(styleParams, templateValues) || "なし"}</span>
+                </button>
+                <span
+                  aria-hidden="true"
+                  style={{ minHeight: "2.5rem", borderLeft: "1px solid var(--border)", borderTop: "1px solid var(--border)" }}
+                />
+                <button
+                  type="button"
+                  aria-label="パラメータペインへ移動"
+                  onClick={() => switchTab("parameters")}
+                  className="flex flex-col items-center justify-center bg-[var(--surface)] px-1 py-0"
+                  style={{ minHeight: "2.5rem", borderLeft: "1px solid var(--border)", borderTop: "1px solid var(--border)" }}
+                >
+                  <span className="text-sm font-semibold leading-tight">パラメータ &gt;</span>
+                </button>
+              </div>
+            </div>
+          </section>
+        )}
+
+        {/* ============ Inpaint pane: rows = image (with the mask
+            canvas overlaid) / parameter panel (1 row x 4:
+            変更範囲 / ブラー / 線幅 / ペン, 2.5rem — the same height
+            as the Editor's parameter panel, no description text).
+            Generating from here always uses the target image —
+            an inpaint job when the mask has paint, plain img2img
+            when it does not — regardless of the Editor mode
+            toggle (see buildJobArgs). The image area shows the
+            the img2img source image. */}
+        {/* ============ Text pane (keim 2026-12-11): prompt
+            editing as its own pane — the former keyboard-up
+            layout (textarea + auxiliary panel), plus the
+            one-line extra-negative field and a back/status
+            row. Same on PC (no keyboard detection). ============ */}
+        {tab === "text" && (
+          <section
+            aria-label="テキスト入力"
+            className="relative grid h-full min-h-0 min-w-0"
+            style={{
+              gridTemplateRows: "1fr auto auto auto",
+              gridTemplateColumns: "minmax(0, 1fr)",
+            }}
+          >
+            <div className="grid min-h-0 px-3 py-1.5">
               <textarea
                 {...FIELD_PROPS.createJob.prompt}
                 id="prompt"
@@ -13571,13 +13788,22 @@ export function App() {
                 className="h-full w-full min-w-0 resize-none border border-[var(--border)] bg-[var(--surface)] px-1.5 py-1 text-base text-[var(--text)]"
                 style={{ borderRadius: "var(--radius)" }}
               />
-              {img2imgChecked && !promptExpanded && sourceImageArea}
             </div>
-
-            {/* --- auxiliary panel (focused only): 3 rows x 6 cols
-                (word candidates / word operations / 定型文・
-                Undo・Redo・全選択 + 2 blank cells). --- */}
-            {promptExpanded && (
+            <div className="px-3 pb-1.5">
+              <input
+                type="text"
+                lang="en"
+                autoCapitalize="off"
+                autoCorrect="off"
+                spellCheck={false}
+                aria-label="追加ネガティブプロンプト"
+                placeholder="追加ネガティブプロンプト"
+                value={extraNegativePrompt}
+                onChange={(e) => setExtraNegativePrompt(e.target.value)}
+                className="w-full border border-[var(--border)] bg-[var(--surface)] px-1.5 py-1 text-sm text-[var(--text)]"
+                style={{ borderRadius: "var(--radius)", minHeight: "2rem" }}
+              />
+            </div>
             <div
               className="grid grid-cols-6 border-t border-[var(--border)] bg-[var(--surface)]"
               role="group"
@@ -13789,341 +14015,29 @@ export function App() {
                 全選択
               </button>
             </div>
-            )}
-
-            {/* --- image row (default view only): split 5:1 into
-                the image display area and the history panel. The
-                display area itself is the control surface (see
-                sharedImageDisplay) — a tap switches to the
-                Preview pane while an image is set and does
-                nothing otherwise (uploading lives on the prompt
-                row's source image area). The file input carries
-                type="file" ONLY and deliberately NO accept
-                attribute: an accept filter changes which picker
-                UI mobile browsers present.
-                The history panel (right, width ratio 1) stacks
-                the merged preview list vertically, newest first:
-                past generations' previews and upload-library
-                thumbnails interleaved by time (saved images are
-                not mixed in), each square with cover fit; only
-                that preview column scrolls. Upload thumbnails
-                carry a small 「↑ UP」 chip in their corner so
-                they can be told apart from outputs. Tapping a
-                preview of either kind sets that image as the
-                Editor's current image (the same editor_source
-                setting as 「Editorへ転送」, no pane move) and
-                switches the generation mode to the i2i/inpaint
-                side. The History button pinned at the panel's
-                bottom opens the History pane. --- */}
-            {!promptExpanded && (
             <div
-              className="grid min-h-0 min-w-0 border-t border-[var(--border)]"
-              style={{ gridTemplateColumns: "5fr 1fr" }}
+              className="grid items-center gap-2 border-t border-[var(--border)] bg-[var(--surface)] px-3 py-2"
+              style={{ gridTemplateColumns: "1fr 1fr" }}
             >
-              <div className="flex min-h-0 min-w-0 flex-col">
-                {sharedImageDisplay}
-                <input
-                  ref={editorFileInputRef}
-                  id="editor-image"
-                  type="file"
-                  aria-label="画像をアップロード"
-                  className="sr-only"
-                  style={{ minHeight: 0, height: "1px", width: "1px", margin: 0, padding: 0 }}
-                  onChange={(e) => {
-                    void onEditorImageChange(e.target.files?.[0] ?? null);
-                    e.target.value = "";
-                  }}
-                />
-              </div>
-              <div
-                className="flex min-h-0 min-w-0 flex-col border-l border-[var(--border)] bg-[var(--surface)]"
-                role="group"
-                aria-label="履歴パネル"
+              <button
+                type="button"
+                aria-label="Editorに戻る"
+                onClick={() => switchTab("editor")}
+                className="flex items-center justify-center rounded-full border border-[var(--border)] bg-[var(--surface)] font-semibold text-[var(--text)] shadow-md"
+                style={{ height: "3.2rem", minHeight: "3.2rem" }}
               >
-                <div
-                  className="min-h-0 flex-1 overflow-y-auto"
-                  style={{ userSelect: "none", WebkitTouchCallout: "none" }}
-                  onPointerDown={(e) => {
-                    if (!e.isPrimary || (e.pointerType === "mouse" && e.button !== 0)) return;
-                    cancelSideLongPress();
-                    sideLongPressStartRef.current = { x: e.clientX, y: e.clientY };
-                    const pressLabel = (e.target as HTMLElement)
-                      .closest("button")
-                      ?.getAttribute("aria-label");
-                    sideLongPressKindRef.current =
-                      pressLabel?.startsWith("履歴 ")
-                        ? "job"
-                        : pressLabel?.startsWith("アップロード")
-                          ? "upload"
-                          : null;
-                    sideLongPressTimerRef.current = window.setTimeout(() => {
-                      sideLongPressTimerRef.current = null;
-                      sideLongPressFiredRef.current = true;
-                      window.setTimeout(() => {
-                        sideLongPressFiredRef.current = false;
-                      }, 800);
-                      suppressPointerUpRef.current = true;
-                      window.setTimeout(() => {
-                        suppressPointerUpRef.current = false;
-                      }, 1500);
-                      if (sideLongPressKindRef.current === "job") {
-                        setListGroup(null);
-                        setHistoryTab("output");
-                      } else if (sideLongPressKindRef.current === "upload") {
-                        setListGroup(null);
-                        setHistoryTab("uploads");
-                      }
-                      switchTab("history");
-                    }, 500);
-                  }}
-                  onPointerMove={(e) => {
-                    const st = sideLongPressStartRef.current;
-                    if (st && Math.hypot(e.clientX - st.x, e.clientY - st.y) > 10) {
-                      cancelSideLongPress();
-                    }
-                  }}
-                  onPointerUp={cancelSideLongPress}
-                  onPointerCancel={cancelSideLongPress}
-                  onClickCapture={(e) => {
-                    if (sideLongPressFiredRef.current) {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      sideLongPressFiredRef.current = false;
-                    }
-                  }}
-                  onContextMenu={(e) => e.preventDefault()}
-                >
-                  {mergedPreview.map((item) => {
-                    if (item.kind === "upload") {
-                      const u = item.upload;
-                      const selectedUploadThumb =
-                        editorSource.kind === "upload" &&
-                        editorSource.uploadId === u.id;
-                      return (
-                        <button
-                          key={`upload-${u.id}`}
-                          type="button"
-                          aria-label={`アップロード画像 ${u.fileName ?? u.storedName} を Editor に設定`}
-                          onClick={() => setSourceFromUploadPreview(u)}
-                          className="relative block aspect-square w-full overflow-hidden p-0"
-                          style={{
-                            minHeight: 0,
-                            borderBottom: "1px solid var(--border)",
-                            ...(selectedUploadThumb
-                              ? { outline: "2px solid var(--accent2)", outlineOffset: "-2px" }
-                              : {}),
-                          }}
-                        >
-                          {isSourceUpload(u.id) && <SourceLockBadge />}
-                        <img
-                            src={(u.thumbUrl ?? u.displayUrl ?? u.imageUrl) ?? undefined}
-                            loading="lazy"
-                            alt=""
-                            className="block h-full w-full object-cover"
-                          />
-                          <span
-                            aria-hidden="true"
-                            className="absolute bottom-1 left-1 flex items-center justify-center border border-[var(--border)] bg-[var(--surface)] px-1 text-[10px] font-semibold leading-tight text-[var(--text)]"
-                            style={{ minHeight: "1rem" }}
-                          >
-                            <svg
-                              width="10"
-                              height="10"
-                              viewBox="0 0 24 24"
-                              fill="none"
-                              stroke="currentColor"
-                              strokeWidth="2.5"
-                              strokeLinecap="round"
-                              strokeLinejoin="round"
-                              aria-hidden="true"
-                            >
-                              <path d="M12 19V5" />
-                              <path d="M5 12l7-7 7 7" />
-                            </svg>
-                            UP
-                          </span>
-                        </button>
-                      );
-                    }
-                    const j = item.job;
-                    return j.canSendToEditor ? (
-                      <button
-                        key={`job-${j.id}`}
-                        type="button"
-                        aria-label={`履歴 ${j.id} の画像を Editor に設定`}
-                        onClick={() => setSourceFromPreview(j)}
-                        className="relative block aspect-square w-full overflow-hidden p-0"
-                        style={{
-                          minHeight: 0,
-                          borderBottom: "1px solid var(--border)",
-                          ...(editorSource.kind === "job" && editorSource.jobId === j.id
-                            ? { outline: "2px solid var(--accent2)", outlineOffset: "-2px" }
-                            : {}),
-                        }}
-                      >
-                        {isSourceJob(j.id) && <SourceLockBadge />}
-                        <img
-                          src={(j.thumbUrl ?? j.displayUrl) ?? undefined}
-                          loading="lazy"
-                          alt=""
-                          className="block h-full w-full object-cover"
-                        />
-                      </button>
-                    ) : (
-                      <div
-                        key={`job-${j.id}`}
-                        className="relative aspect-square w-full overflow-hidden"
-                        style={{ borderBottom: "1px solid var(--border)" }}
-                      >
-                        {isSourceJob(j.id) && <SourceLockBadge />}
-                        <img
-                          src={(j.thumbUrl ?? j.displayUrl) ?? undefined}
-                          loading="lazy"
-                          alt=""
-                          className="block h-full w-full object-cover"
-                        />
-                      </div>
-                    );
-                  })}
-                </div>
+                戻る
+              </button>
+              <div
+                aria-label="生成ステータス"
+                className="min-w-0 truncate text-center text-sm text-[var(--dim)]"
+              >
+                {statusMain !== "" ? `${statusMain}${statusSub}` : "待機中"}
               </div>
             </div>
-            )}
-
-            {/* --- operation panel (default view only): 2 rows x
-                4 columns directly above the footer generate row.
-                Top row: mode (txt2img / img2img(inpaint) toggle)
-                / denoise / resize (Cover / Crop / Contain /
-                Latent popup; plain img2img only — inpaint keeps
-                its fixed crop) / list (routes to the History
-                pane). Bottom row: model / style / blank /
-                parameter (routes to the Parameter pane). Popups
-                open upward over the image row, as before. --- */}
-            {!promptExpanded && (
-            <div data-popup-area="true" className="relative shrink-0 border-t border-[var(--border)] bg-[var(--surface)]">
-              {editorPopup != null && (
-                <div className="absolute inset-x-0 bottom-full z-20">{editorPopupContent}</div>
-              )}
-              <div
-                className="grid"
-                role="group"
-                aria-label="操作パネル"
-                style={{ gridTemplateColumns: "repeat(4, minmax(0, 1fr))" }}
-              >
-                <button
-                  type="button"
-                  aria-label="生成モード切り替え"
-                  aria-pressed={img2imgChecked}
-                  onClick={() => {
-                    // To txt2img: the single consolidated
-                    // transition (the source is unselected
-                    // for good). To img2img: this button's
-                    // own behavior — the mode only; the
-                    // source stays unselected, no restore.
-                    if (img2imgChecked) switchToTxt2imgSide();
-                    else {
-                      markSettingsImmediate();
-                      setImg2imgChecked(true);
-                    }
-                  }}
-                  className={`flex flex-col items-center justify-center px-1 py-0 ${img2imgChecked ? "" : "bg-[var(--surface)]"}`}
-                  style={{
-                    minHeight: "2.5rem",
-                    ...(img2imgChecked
-                      ? { backgroundColor: "var(--accent)", color: "var(--accent-text)" }
-                      : {}),
-                  }}
-                >
-                  <span className={`text-[10px] leading-tight ${img2imgChecked ? "" : "text-[var(--dim)]"}`}>モード</span>
-                  <span className={`text-sm font-semibold leading-tight ${MONO}`}>{modeSideLabel}</span>
-                </button>
-                <button
-                  type="button"
-                  aria-label="デノイズ設定"
-                  aria-haspopup="dialog"
-                  aria-expanded={editorPopup === "denoise"}
-                  onClick={() => toggleEditorPopup("denoise")}
-                  disabled={!img2imgChecked}
-                  className="flex flex-col items-center justify-center bg-[var(--surface)] px-1 py-0 disabled:opacity-40"
-                  style={{ minHeight: "2.5rem", borderLeft: "1px solid var(--border)" }}
-                >
-                  <span className="text-[10px] leading-tight text-[var(--dim)]">デノイズ</span>
-                  <span className={`text-sm font-semibold leading-tight ${MONO}`}>{editorDenoise}</span>
-                </button>
-                <button
-                  type="button"
-                  aria-label="リサイズ方法選択"
-                  aria-haspopup="dialog"
-                  aria-expanded={editorPopup === "resize"}
-                  onClick={() => toggleEditorPopup("resize")}
-                  disabled={!img2imgChecked || maskPainted}
-                  className="flex flex-col items-center justify-center bg-[var(--surface)] px-1 py-0 disabled:opacity-40"
-                  style={{ minHeight: "2.5rem", borderLeft: "1px solid var(--border)" }}
-                >
-                  <span className="text-[10px] leading-tight text-[var(--dim)]">リサイズ</span>
-                  <span className="text-sm font-semibold leading-tight">{img2imgChecked && maskPainted ? "Crop" : RESIZE_MODES[resizeMode]?.label}</span>
-                </button>
-                <button
-                  type="button"
-                  aria-label="リストペインへ移動"
-                  onClick={() => switchTab("history")}
-                  className="flex flex-col items-center justify-center bg-[var(--surface)] px-1 py-0"
-                  style={{ minHeight: "2.5rem", borderLeft: "1px solid var(--border)" }}
-                >
-                  <span className="text-sm font-semibold leading-tight">リスト &gt;</span>
-                </button>
-                <button
-                  type="button"
-                  aria-label="テンプレート選択"
-                  aria-haspopup="dialog"
-                  aria-expanded={editorPopup === "model"}
-                  onClick={() => toggleEditorPopup("model")}
-                  className="flex flex-col items-center justify-center bg-[var(--surface)] px-1 py-0"
-                  style={{ minHeight: "2.5rem", borderTop: "1px solid var(--border)" }}
-                >
-                  <span className="text-[10px] leading-tight text-[var(--dim)]">テンプレート</span>
-                  <span className="max-w-full truncate text-sm font-semibold leading-tight">{activeTemplate.title}</span>
-                </button>
-                <button
-                  type="button"
-                  aria-label="調整設定"
-                  aria-haspopup="dialog"
-                  aria-expanded={editorPopup === "style"}
-                  onClick={() => toggleEditorPopup("style")}
-                  className="flex flex-col items-center justify-center bg-[var(--surface)] px-1 py-0"
-                  style={{ minHeight: "2.5rem", borderLeft: "1px solid var(--border)", borderTop: "1px solid var(--border)" }}
-                >
-                  <span className="text-[10px] leading-tight text-[var(--dim)]">調整</span>
-                  <span className={`text-sm font-semibold leading-tight ${MONO}`}>{styleSummary(styleParams, templateValues) || "なし"}</span>
-                </button>
-                <span
-                  aria-hidden="true"
-                  style={{ minHeight: "2.5rem", borderLeft: "1px solid var(--border)", borderTop: "1px solid var(--border)" }}
-                />
-                <button
-                  type="button"
-                  aria-label="パラメータペインへ移動"
-                  onClick={() => switchTab("parameters")}
-                  className="flex flex-col items-center justify-center bg-[var(--surface)] px-1 py-0"
-                  style={{ minHeight: "2.5rem", borderLeft: "1px solid var(--border)", borderTop: "1px solid var(--border)" }}
-                >
-                  <span className="text-sm font-semibold leading-tight">パラメータ &gt;</span>
-                </button>
-              </div>
-            </div>
-            )}
           </section>
         )}
 
-        {/* ============ Inpaint pane: rows = image (with the mask
-            canvas overlaid) / parameter panel (1 row x 4:
-            変更範囲 / ブラー / 線幅 / ペン, 2.5rem — the same height
-            as the Editor's parameter panel, no description text).
-            Generating from here always uses the target image —
-            an inpaint job when the mask has paint, plain img2img
-            when it does not — regardless of the Editor mode
-            toggle (see buildJobArgs). The image area shows the
-            the img2img source image. */}
         {tab === "process" && (
           <section
             aria-label="画像加工"
@@ -17546,13 +17460,7 @@ export function App() {
               type="button"
               aria-label="テキストエディタのフォーカス切り替え"
               aria-pressed={promptFocused}
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => {
-                const el = promptRef.current;
-                if (!el) return;
-                if (promptFocused) el.blur();
-                else el.focus();
-              }}
+              onClick={() => switchTab("text")}
               className="flex shrink-0 items-center justify-center rounded-full border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] shadow-md"
               style={{ width: "3.2rem", height: "3.2rem", minHeight: "3.2rem", justifySelf: "center" }}
             >
