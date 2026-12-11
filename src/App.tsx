@@ -2312,22 +2312,22 @@ export function App() {
   // preceding character is already a space. Main prompt textarea only.
   function onToggleSnippet(text: string) {
     if (text === "") return;
-    const matched = findPromptTextMatch(prompt, text);
+    const matched = findPromptTextMatch(activeText, text);
     if (matched) {
       const matchStart = matched.index;
       const matchEnd = matchStart + (matched[0]?.length ?? 0);
-      const next = prompt.slice(0, matchStart) + prompt.slice(matchEnd);
-      setPrompt(next);
+      const next = activeText.slice(0, matchStart) + activeText.slice(matchEnd);
+      setActiveText(next);
       recordHistory(next);
       focusPrompt(matchStart, matchStart);
       return;
     }
     const start = selStart;
     const end = selEnd;
-    const needsLeadingSpace = start > 0 && prompt[start - 1] !== " ";
+    const needsLeadingSpace = start > 0 && activeText[start - 1] !== " ";
     const insertText = `${needsLeadingSpace ? " " : ""}${text}`;
-    const next = prompt.slice(0, start) + insertText + prompt.slice(end);
-    setPrompt(next);
+    const next = activeText.slice(0, start) + insertText + activeText.slice(end);
+    setActiveText(next);
     recordHistory(next);
     const caret = start + insertText.length;
     focusPrompt(caret, caret);
@@ -3547,13 +3547,33 @@ export function App() {
     entries: [],
     index: -1,
   });
+  // The process-pane inpaint prompt, remembered independently
+  // of the main prompt (keim 2026-12-11). Null until first
+  // edited: the effective text then starts from the main
+  // prompt. The text pane edits whichever target it was
+  // entered for; the auxiliary panel, undo history and cursor
+  // all follow the target.
+  const [inpaintPrompt, setInpaintPrompt] = useState<string | null>(null);
+  const [textTarget, setTextTarget] = useState<"main" | "inpaint">("main");
+  const [inpaintUndoState, setInpaintUndoState] = useState<{
+    entries: string[];
+    index: number;
+  }>({ entries: [], index: -1 });
+  const activeText =
+    textTarget === "inpaint" ? (inpaintPrompt ?? prompt) : prompt;
+  const setActiveText = (value: string) => {
+    if (textTarget === "inpaint") setInpaintPrompt(value);
+    else setPrompt(value);
+  };
 
   // Records a post-operation prompt value: a no-op when it matches
   // the entry at the current position; otherwise drops any redo
   // entries ahead of the position, appends the value, and evicts the
   // oldest entries beyond the 10-entry cap.
   function recordHistory(value: string) {
-    setUndoState((prev) => {
+    const setState =
+      textTarget === "inpaint" ? setInpaintUndoState : setUndoState;
+    setState((prev) => {
       if (prev.index >= 0 && prev.entries[prev.index] === value) return prev;
       const entries = prev.entries.slice(0, prev.index + 1);
       entries.push(value);
@@ -7837,8 +7857,6 @@ export function App() {
   // the pass and previews the result on the input-preview
   // canvas; 確定 inserts the result as a new layer through
   // the shared filter-confirm tail.
-  const [inpaintPrompt, setInpaintPrompt] = useState("");
-  const [inpaintBlurOpen, setInpaintBlurOpen] = useState(false);
   const [inpaintHasResult, setInpaintHasResult] = useState(false);
   const inpaintResultRef = useRef<HTMLCanvasElement | null>(null);
   // Where the running inpaint's payload was cropped from,
@@ -7900,7 +7918,6 @@ export function App() {
     if (inpaintResultRef.current) discardDrawPreview();
     inpaintResultRef.current = null;
     setInpaintHasResult(false);
-    setInpaintBlurOpen(false);
     filterSourceRef.current = null;
     filterPreviewResultRef.current = null;
     setFilterPreviewDims(null);
@@ -8677,9 +8694,8 @@ export function App() {
   function startInpaint() {
     closeFilterSession();
     ensureFilterSelection();
-    // The text area starts from the current positive
-    // prompt; the user edits it for this run.
-    setInpaintPrompt(prompt);
+    // The inpaint prompt is remembered independently of the
+    // main prompt (keim 2026-12-11); it is not reset here.
     setFilterFunc("inpaint");
   }
 
@@ -8751,7 +8767,7 @@ export function App() {
     sdInpaint.mutate({
       imageBase64: imageUrl.slice(imageUrl.indexOf(",") + 1),
       maskBase64: maskUrl.slice(maskUrl.indexOf(",") + 1),
-      prompt: inpaintPrompt,
+      prompt: inpaintPrompt ?? prompt,
       negativePrompt: composedNegative,
       maskBlur: blur,
       invert: invert ? 1 : 0,
@@ -9339,12 +9355,14 @@ export function App() {
   // The text pane restores the prompt cursor/selection from
   // the previous visit (keim 2026-12-11).
   const promptSelRef = useRef<{ start: number; end: number } | null>(null);
+  const inpaintSelRef = useRef<{ start: number; end: number } | null>(null);
 
   function onExitPane(key: PaneKey) {
     if (key === "text") {
       const el = promptRef.current;
       if (el) {
-        promptSelRef.current = {
+        const ref = textTarget === "inpaint" ? inpaintSelRef : promptSelRef;
+        ref.current = {
           start: el.selectionStart ?? 0,
           end: el.selectionEnd ?? 0,
         };
@@ -9365,7 +9383,10 @@ export function App() {
         const el = promptRef.current;
         if (!el) return;
         el.focus();
-        const sel = promptSelRef.current;
+        const sel =
+          textTarget === "inpaint"
+            ? inpaintSelRef.current
+            : promptSelRef.current;
         if (sel) {
           const len = el.value.length;
           el.setSelectionRange(
@@ -9379,8 +9400,17 @@ export function App() {
 
   function switchTab(key: PaneKey) {
     if (key !== tab) {
-      onExitPane(tab);
-      onEnterPane(key);
+      // Process <-> text is a detour to edit the inpaint
+      // prompt (keim 2026-12-11): the process visit (layers,
+      // session, aux worker) must survive it, so the process
+      // exit/enter hooks are skipped on that pair.
+      const processTextDetour =
+        (tab === "process" && key === "text") ||
+        (tab === "text" && key === "process");
+      if (!processTextDetour) onExitPane(tab);
+      else if (tab === "text") onExitPane(tab);
+      if (!processTextDetour) onEnterPane(key);
+      else if (key === "text") onEnterPane(key);
     }
     // The size popup is anchored to the footer generate row, which
     // the History pane hides; never carry it across panes.
@@ -9561,12 +9591,12 @@ export function App() {
   // Port of CandidateOperations.show: derive the current word from the
   // cursor position and refresh the candidate buttons.
   useEffect(() => {
-    const cursor = matchWordAtPosition(prompt, cursorPos, -1);
+    const cursor = matchWordAtPosition(activeText, cursorPos, -1);
     if (!cursor) {
       setCandidates([]);
       return;
     }
-    let targetText = prompt.substring(cursor.start, cursor.end).trim().toLowerCase();
+    let targetText = activeText.substring(cursor.start, cursor.end).trim().toLowerCase();
     if (targetText === "") targetText = "__first__";
     const base = getCandidates(targetText).slice(0, 6);
     if (base.length < 6 && tagDict) {
@@ -9588,7 +9618,7 @@ export function App() {
     setCandidates(base);
     // getCandidates reads refs + dictionary; prompt/cursorPos drive it.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [prompt, cursorPos, dictionary, tagDict]);
+  }, [activeText, cursorPos, dictionary, tagDict]);
 
   // --- word operations (port of SD WebUI Mobile Plus WordOperations,
   // wired like responsive_design.js's sspp-prevword / sspp-currword /
@@ -9625,45 +9655,54 @@ export function App() {
   // candidate row) follows the restored text; the caret lands at the
   // end of the restored text.
   function onUndo() {
-    let { entries, index } = undoState;
-    if (index >= 0 && prompt !== entries[index]) {
-      entries = [...entries.slice(0, index + 1), prompt];
+    const undo = textTarget === "inpaint" ? inpaintUndoState : undoState;
+    const setUndo =
+      textTarget === "inpaint" ? setInpaintUndoState : setUndoState;
+    let { entries, index } = undo;
+    if (index >= 0 && activeText !== entries[index]) {
+      entries = [...entries.slice(0, index + 1), activeText];
       while (entries.length > 10) entries.shift();
       index = entries.length - 1;
     }
     if (index <= 0) return;
     index -= 1;
     const value = entries[index] ?? "";
-    setUndoState({ entries, index });
-    setPrompt(value);
+    setUndo({ entries, index });
+    setActiveText(value);
     focusPrompt(value.length, value.length);
   }
 
   function onRedo() {
-    const { entries, index } = undoState;
+    const undo = textTarget === "inpaint" ? inpaintUndoState : undoState;
+    const setUndo =
+      textTarget === "inpaint" ? setInpaintUndoState : setUndoState;
+    const { entries, index } = undo;
     if (index >= entries.length - 1) return;
     const value = entries[index + 1] ?? "";
-    setUndoState({ entries, index: index + 1 });
-    setPrompt(value);
+    setUndo({ entries, index: index + 1 });
+    setActiveText(value);
     focusPrompt(value.length, value.length);
   }
 
+  const activeUndo =
+    textTarget === "inpaint" ? inpaintUndoState : undoState;
   const canUndo =
-    undoState.index > 0 ||
-    (undoState.index >= 0 && prompt !== undoState.entries[undoState.index]);
-  const canRedo = undoState.index < undoState.entries.length - 1;
+    activeUndo.index > 0 ||
+    (activeUndo.index >= 0 &&
+      activeText !== activeUndo.entries[activeUndo.index]);
+  const canRedo = activeUndo.index < activeUndo.entries.length - 1;
 
   // Select all (the auxiliary panel's 全選択 button, bottom-right
   // cell): selects the whole prompt text through focusPrompt, so
   // the selection state and the candidate row follow like any
   // other panel operation.
   function onSelectAllPrompt() {
-    focusPrompt(0, prompt.length);
+    focusPrompt(0, activeText.length);
   }
 
   // Port of WordOperations._selectCurrentWord.
   function selectCurrentWordRange(): { start: number; end: number } {
-    const cursor = matchWordAtPosition(prompt, selStart);
+    const cursor = matchWordAtPosition(activeText, selStart);
     return cursor ?? { start: selStart, end: selEnd };
   }
 
@@ -9684,7 +9723,7 @@ export function App() {
   // start to the previous word's start; otherwise the selection moves
   // to the previous word.
   function onSelectPrevWord() {
-    const cursor = matchWordAtPosition(prompt, selStart, -1);
+    const cursor = matchWordAtPosition(activeText, selStart, -1);
     if (cursor) {
       focusPrompt(cursor.start, wordSelectMode ? selEnd : cursor.end);
     } else {
@@ -9696,7 +9735,7 @@ export function App() {
   // end to the next word's end; otherwise the selection moves to the
   // next word.
   function onSelectNextWord() {
-    const cursor = matchWordAtPosition(prompt, selEnd, 1);
+    const cursor = matchWordAtPosition(activeText, selEnd, 1);
     if (cursor) {
       focusPrompt(wordSelectMode ? selStart : cursor.start, cursor.end);
     } else {
@@ -9716,15 +9755,15 @@ export function App() {
       s = range.start;
       e = range.end;
     }
-    const before = prompt.substring(0, s);
-    const content = prompt.substring(s, e);
-    const after = prompt.substring(e);
+    const before = activeText.substring(0, s);
+    const content = activeText.substring(s, e);
+    const after = activeText.substring(e);
     const contentR = content.replace(/[<>()]|:\s*[\d.]+/g, "");
     const newBefore = before.replace(/^(.*)\((?!.*[)>])([^(]*)$/s, "$1$2");
     const newContent = /^\([^<>()]*\)$/s.test(content) ? contentR : `(${contentR})`;
     const newAfter = after.replace(/^([^<(]*?)[:.\d\s]*\)(.*)$/s, "$1$2");
     const next = newBefore + newContent + newAfter;
-    setPrompt(next);
+    setActiveText(next);
     recordHistory(next);
     focusPrompt(newBefore.length, newBefore.length + newContent.length);
   }
@@ -9742,15 +9781,15 @@ export function App() {
       s = range.start;
       e = range.end;
     }
-    const before = prompt.substring(0, s);
-    const content = prompt.substring(s, e);
-    const after = prompt.substring(e);
+    const before = activeText.substring(0, s);
+    const content = activeText.substring(s, e);
+    const after = activeText.substring(e);
     const wrapped =
       content.length >= 2 && content.startsWith("{") && content.endsWith("}");
     const inner = (wrapped ? content.slice(1, -1) : content).replace(/[{}]/g, "");
     const newContent = wrapped ? inner : `{${inner}}`;
     const next = before + newContent + after;
-    setPrompt(next);
+    setActiveText(next);
     recordHistory(next);
     focusPrompt(before.length, before.length + newContent.length);
   }
@@ -9759,8 +9798,8 @@ export function App() {
   // cursor, replacing any selection — "/" is awkward to
   // reach on a smartphone software keyboard.
   function onInsertSlash() {
-    const next = prompt.substring(0, selStart) + "/" + prompt.substring(selEnd);
-    setPrompt(next);
+    const next = activeText.substring(0, selStart) + "/" + activeText.substring(selEnd);
+    setActiveText(next);
     recordHistory(next);
     focusPrompt(selStart + 1, selStart + 1);
   }
@@ -9772,8 +9811,8 @@ export function App() {
   // ends up selected.
   function onChangeRate(rateGain: number) {
     const range = selectCurrentWordRange();
-    const before = prompt.substring(0, range.start);
-    const after = prompt.substring(range.start);
+    const before = activeText.substring(0, range.start);
+    const after = activeText.substring(range.start);
     const match = after.match(/:?(\s*)([\d.]+)?(\s*\))/);
     if (!match) {
       // No ":n)" ahead: nothing changes, but the original's
@@ -9791,7 +9830,7 @@ export function App() {
       (match[3] ?? "") +
       after.slice(idx + (match[0]?.length ?? 0));
     const next = before + newAfter;
-    setPrompt(next);
+    setActiveText(next);
     recordHistory(next);
     const start = before.length + idx;
     focusPrompt(start, start + rateText.length);
@@ -9802,25 +9841,25 @@ export function App() {
     const textArea = promptRef.current;
     if (!textArea) return;
     const selEnd = textArea.selectionEnd ?? cursorPos;
-    const cursor = matchWordAtPosition(prompt, selEnd, -1) ?? {
+    const cursor = matchWordAtPosition(activeText, selEnd, -1) ?? {
       start: selEnd,
       end: selEnd,
     };
-    const targetText = prompt.substring(cursor.start, cursor.end).trim().toLowerCase();
-    const before = prompt.substring(
+    const targetText = activeText.substring(cursor.start, cursor.end).trim().toLowerCase();
+    const before = activeText.substring(
       0,
       cursor.end -
         (word.startsWith(targetText) || replaceToken
           ? targetText.length
           : 0),
     );
-    const after = prompt.substring(cursor.end);
+    const after = activeText.substring(cursor.end);
     let insertWord = word.replace(/_/g, " ");
     if (before && !/\s$/.test(before)) insertWord = ` ${insertWord}`;
     if (after && !/^\s/.test(after)) insertWord = `${insertWord} `;
     const pos = before.length + insertWord.length;
     const next = before + insertWord + after;
-    setPrompt(next);
+    setActiveText(next);
     recordHistory(next);
     setCursorPos(pos);
     setSelStart(pos);
@@ -11568,6 +11607,131 @@ export function App() {
       </button>
     );
   };
+  // The Inpaint pane's parameter row (選択範囲 / ブラー /
+  // 太さ / モード), shared with the process pane's inpaint
+  // panel lower row (keim 2026-12-11).
+  const renderInpaintParamPanel = () => (
+          <div
+              className="relative grid shrink-0 border-t border-[var(--border)] bg-[var(--surface)]"
+              role="group"
+              aria-label="Inpaintパラメータ"
+              style={{ gridTemplateColumns: "2fr 2fr 4fr 2fr" }}
+            >
+              {maskBlurPopupOpen && (
+                <div
+                  className="absolute inset-x-2 z-20 grid grid-cols-4 border border-[var(--border)] bg-[var(--surface)] py-1"
+                  role="group"
+                  aria-label="ブラーの選択"
+                  style={{ bottom: "4rem" }}
+                >
+                  {MASK_BLUR_SIZES.map((v) => {
+                    const selected = (Number(maskBlur) || 0) === v;
+                    return (
+                      <button
+                        key={v}
+                        type="button"
+                        aria-label={`ブラー ${v}`}
+                        aria-pressed={selected}
+                        onClick={() => {
+                          markSettingsImmediate();
+                          setMaskBlur(String(v));
+                          setMaskBlurPopupOpen(false);
+                          setMaskBlurChanging(false);
+                        }}
+                        className="flex w-full items-center justify-center px-1 py-0 text-center"
+                        style={{
+                          minHeight: "2.5rem",
+                          fontWeight: selected ? 700 : 400,
+                          backgroundColor: selected
+                            ? "var(--surface-alt)"
+                            : undefined,
+                        }}
+                      >
+                        <span className="text-xs">{v}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+              <button
+                type="button"
+                aria-label="選択範囲の切り替え"
+                aria-pressed={maskMode === "not masked"}
+                onClick={() => {
+                  markSettingsImmediate();
+                  setMaskMode((prev) => (prev === "masked" ? "not masked" : "masked"));
+                }}
+                className="flex flex-col items-center justify-center gap-0.5 px-1 py-0"
+                style={{ minHeight: "3.25rem" }}
+              >
+                <span className="text-xs font-semibold leading-none">選択範囲</span>
+                <span className={`text-sm font-semibold leading-tight ${MONO}`}>
+                  {maskMode === "not masked" ? "outside" : "inside"}
+                </span>
+              </button>
+              <button
+                type="button"
+                aria-label="ブラー"
+                aria-pressed={maskBlurPopupOpen}
+                onClick={() => {
+                  setMaskBlurChanging(!maskBlurPopupOpen);
+                  setMaskBlurPopupOpen((v) => !v);
+                }}
+                className="flex flex-col items-center justify-center gap-0.5 px-1 py-0"
+                style={{ minHeight: "3.25rem" }}
+              >
+                <span className="text-xs font-semibold leading-none">ブラー</span>
+                <span className="text-sm font-semibold leading-tight">
+                  {maskBlur}
+                </span>
+              </button>
+              <label
+                className="flex flex-col items-center justify-center gap-0.5 px-2 py-0"
+                style={{ minHeight: "3.25rem" }}
+              >
+                <span className="text-xs font-semibold leading-none">
+                  太さ {brushSize}
+                </span>
+                <input
+                  type="range"
+                  min={0}
+                  max={DRAW_BRUSH_SIZES.length - 1}
+                  step={1}
+                  aria-label="マスクの太さ"
+                  value={nearestStepIndex(DRAW_BRUSH_SIZES, Number(brushSize) || 20)}
+                  onChange={(e) => {
+                    markSettingsImmediate();
+                    const s = DRAW_BRUSH_SIZES[Number(e.target.value)];
+                    if (s != null) setBrushSize(String(s));
+                  }}
+                  onPointerDown={() => setMaskBrushChanging(true)}
+                  onPointerUp={() => setMaskBrushChanging(false)}
+                  onLostPointerCapture={() => setMaskBrushChanging(false)}
+                  onFocus={() => setMaskBrushChanging(true)}
+                  onBlur={() => setMaskBrushChanging(false)}
+                  className="w-full min-w-0"
+                  style={{ height: "1.25rem", minHeight: "1.25rem", padding: 0, margin: 0 }}
+                />
+              </label>
+              <button
+                type="button"
+                aria-label="ペンと消しゴムの切り替え"
+                aria-pressed={penTool === "eraser"}
+                onClick={() => {
+                  markSettingsImmediate();
+                  switchPenTool(penTool === "pen" ? "eraser" : "pen");
+                }}
+                className="flex flex-col items-center justify-center gap-0.5 px-1 py-0"
+                style={{ minHeight: "3.25rem" }}
+              >
+                <span className="text-xs font-semibold leading-none">モード</span>
+                <span className="text-sm font-semibold leading-tight">
+                  {penTool === "eraser" ? "消しゴム" : "ペン"}
+                </span>
+              </button>
+          </div>
+  );
+
   const backToEditorButton = renderBackToEditorButton(2.25);
   const inpaintBackToEditorButton = renderBackToEditorButton(3.375);
   // The list pane's back button matches the main pane's
@@ -13395,7 +13559,10 @@ export function App() {
               <button
                 type="button"
                 aria-label="プロンプトを編集"
-                onClick={() => switchTab("text")}
+                onClick={() => {
+                  setTextTarget("main");
+                  switchTab("text");
+                }}
                 className="h-full w-full min-w-0 overflow-hidden whitespace-pre-wrap border border-[var(--border)] bg-[var(--surface)] px-1.5 py-1 text-left align-top text-xs leading-snug text-[var(--text)]"
                 style={{ borderRadius: "var(--radius)" }}
               >
@@ -13685,7 +13852,11 @@ export function App() {
                 <button
                   type="button"
                   aria-label="リストペインへ移動"
-                  onClick={() => switchTab("history")}
+                  onClick={() => {
+                    setHistoryTab("output");
+                    setListGroup(null);
+                    switchTab("history");
+                  }}
                   className="flex flex-col items-center justify-center bg-[var(--surface)] px-1 py-0"
                   style={{ minHeight: "2.5rem", borderLeft: "1px solid var(--border)" }}
                 >
@@ -13757,7 +13928,10 @@ export function App() {
             aria-label="テキスト入力"
             className="relative grid h-full min-h-0 min-w-0"
             style={{
-              gridTemplateRows: "1fr auto auto auto",
+              gridTemplateRows:
+                textTarget === "inpaint"
+                  ? "1fr auto auto"
+                  : "1fr auto auto auto",
               gridTemplateColumns: "minmax(0, 1fr)",
             }}
           >
@@ -13771,7 +13945,7 @@ export function App() {
                 spellCheck={false}
                 aria-label="プロンプト"
                 ref={promptRef}
-                value={prompt}
+                value={activeText}
                 onFocus={() => setPromptFocused(true)}
                 onBlur={(e) => {
                   // Stay in focused layout while focus moves into
@@ -13786,7 +13960,7 @@ export function App() {
                 }}
                 onChange={(e) => {
                   const value = e.target.value;
-                  setPrompt(value);
+                  setActiveText(value);
                   setCursorPos(e.target.selectionStart ?? value.length);
                   setSelStart(e.target.selectionStart ?? value.length);
                   setSelEnd(e.target.selectionEnd ?? value.length);
@@ -13820,6 +13994,7 @@ export function App() {
                 style={{ borderRadius: "var(--radius)" }}
               />
             </div>
+            {textTarget === "main" && (
             <div className="px-3 pb-1.5">
               {/* One-line textarea, not an input: Android
                   Chrome shows its autofill accessory bar
@@ -13846,6 +14021,7 @@ export function App() {
                 style={{ borderRadius: "var(--radius)", minHeight: "2rem" }}
               />
             </div>
+            )}
             <div
               className="grid grid-cols-6 border-t border-[var(--border)] bg-[var(--surface)]"
               role="group"
@@ -14390,13 +14566,18 @@ export function App() {
                         a thumbnail activates that layer; the
                         active layer is told apart by its frame
                         thickness alone (3px black vs 1px). */}
-                    {(drawOpen || cropOpen || layerOpen ||
+                    {(drawOpen || cropOpen || layerOpen || inpaintOpen ||
                       (filterOpen && !filterFunc)) && (
                     <div
                       role="group"
                       aria-label="レイヤーサムネイル"
                       className="absolute z-10 flex flex-col items-center gap-1.5"
-                      style={{ right: "0.5rem", bottom: "calc(0.5rem + 53px)" }}
+                      style={{
+                        right: "0.5rem",
+                        bottom: inpaintOpen
+                          ? "calc(4.25rem + 3.25rem + 0.5rem)"
+                          : "calc(0.5rem + 53px)",
+                      }}
                     >
                       <button
                         type="button"
@@ -15151,107 +15332,44 @@ export function App() {
                   )}
                   {inpaintOpen && filterFunc === "inpaint" && (
                     <div
-                      className="absolute inset-x-0 z-20 flex flex-col border-t border-[var(--border)] bg-[var(--surface)]"
+                      className="absolute inset-x-0 z-20 flex flex-col"
                       role="group"
                       data-filter-popup="true"
                       aria-label="インペイントパネル"
-                      style={{ bottom: "4.25rem", height: "13rem" }}
+                      style={{ bottom: "4.25rem" }}
                     >
-                      {/* 2 rows, height ratio 3:1 (keim
-                          2026-12-10): the text area on top;
-                          below, in the 5-column row: 選択範囲
-                          / ブラー (the Inpaint pane's shared
-                          controls and values), リセット (the
-                          text goes back to the current
-                          positive prompt), 生成 (run), 確定
-                          (the result becomes a layer). */}
-                      <div className="min-h-0 px-2 pt-2" style={{ flex: 3 }}>
-                        <textarea
-                          aria-label="インペイント用プロンプト"
-                          value={inpaintPrompt}
-                          onChange={(e) => setInpaintPrompt(e.target.value)}
-                          className="h-full w-full resize-none border border-[var(--border)] bg-[var(--surface)] px-2 py-1.5 text-sm"
-                        />
-                      </div>
+                      {/* Two rows (keim 2026-12-11): the upper
+                          row is 80% wide, left-aligned, so the
+                          layer thumbnail rail stays visible on
+                          the right; プロンプト / 生成 / 確定 at
+                          3:1:1. The lower row is the Inpaint
+                          pane's parameter row (選択範囲 /
+                          ブラー / 太さ / モード; pen/eraser
+                          painting has no path here yet). */}
                       <div
-                        className="relative grid shrink-0"
+                        className="grid border-t border-[var(--border)] bg-[var(--surface)]"
                         style={{
-                          flex: 1,
-                          gridTemplateColumns: "repeat(5, minmax(0, 1fr))",
+                          width: "80%",
+                          gridTemplateColumns: "3fr 1fr 1fr",
                         }}
                       >
-                        {inpaintBlurOpen && (
-                          <div
-                            className="absolute inset-x-0 z-20 grid grid-cols-4 border border-[var(--border)] bg-[var(--surface)] py-1"
-                            role="group"
-                            aria-label="ブラーの選択"
-                            style={{ bottom: "3.3rem" }}
-                          >
-                            {MASK_BLUR_SIZES.map((v) => {
-                              const selected = (Number(maskBlur) || 0) === v;
-                              return (
-                                <button
-                                  key={v}
-                                  type="button"
-                                  aria-label={`ブラー ${v}`}
-                                  aria-pressed={selected}
-                                  onClick={() => {
-                                    markSettingsImmediate();
-                                    setMaskBlur(String(v));
-                                    setInpaintBlurOpen(false);
-                                  }}
-                                  className="flex w-full items-center justify-center px-1 py-0 text-center"
-                                  style={{
-                                    minHeight: "2.5rem",
-                                    fontWeight: selected ? 700 : 400,
-                                    backgroundColor: selected
-                                      ? "var(--surface-alt)"
-                                      : undefined,
-                                  }}
-                                >
-                                  <span className="text-xs">{v}</span>
-                                </button>
-                              );
-                            })}
-                          </div>
-                        )}
                         <button
                           type="button"
-                          aria-label="選択範囲の切り替え"
-                          aria-pressed={maskMode === "not masked"}
+                          aria-label="インペイント用プロンプトを編集"
                           onClick={() => {
-                            markSettingsImmediate();
-                            setMaskMode((prev) => (prev === "masked" ? "not masked" : "masked"));
+                            setTextTarget("inpaint");
+                            switchTab("text");
                           }}
-                          className="flex flex-col items-center justify-center gap-0.5 px-1 py-0"
+                          className="min-w-0 overflow-hidden whitespace-nowrap px-2 py-0 text-left text-xs text-[var(--text)]"
                           style={{ minHeight: "3.25rem" }}
                         >
-                          <span className="text-xs font-semibold leading-none">選択範囲</span>
-                          <span className={`text-sm font-semibold leading-tight ${MONO}`}>
-                            {maskMode === "not masked" ? "outside" : "inside"}
-                          </span>
-                        </button>
-                        <button
-                          type="button"
-                          aria-label="ブラー"
-                          aria-pressed={inpaintBlurOpen}
-                          onClick={() => setInpaintBlurOpen((v) => !v)}
-                          className="flex flex-col items-center justify-center gap-0.5 px-1 py-0"
-                          style={{ minHeight: "3.25rem" }}
-                        >
-                          <span className="text-xs font-semibold leading-none">ブラー</span>
-                          <span className="text-sm font-semibold leading-tight">
-                            {maskBlur}
-                          </span>
-                        </button>
-                        <button
-                          type="button"
-                          aria-label="プロンプトをリセット"
-                          onClick={() => setInpaintPrompt(prompt)}
-                          className="flex items-center justify-center px-1 py-0 font-semibold"
-                          style={{ minHeight: "3.25rem" }}
-                        >
-                          <span className="text-xs font-semibold leading-none">リセット</span>
+                          {(inpaintPrompt ?? prompt).trim() !== "" ? (
+                            inpaintPrompt ?? prompt
+                          ) : (
+                            <span className="text-[var(--dim)]">
+                              インペイント用プロンプト
+                            </span>
+                          )}
                         </button>
                         <button
                           type="button"
@@ -15263,7 +15381,7 @@ export function App() {
                           }
                           onClick={() => runInpaint()}
                           className="flex items-center justify-center px-1 py-0 font-semibold disabled:opacity-50"
-                          style={{ minHeight: "3.25rem" }}
+                          style={{ minHeight: "3.25rem", borderLeft: "1px solid var(--border)" }}
                         >
                           <span className="text-xs font-semibold leading-none">
                             {sdInpaint.isPending ? "生成中" : "生成"}
@@ -15286,6 +15404,7 @@ export function App() {
                           確定
                         </button>
                       </div>
+                      {renderInpaintParamPanel()}
                     </div>
                   )}
                   {dofOpen && (
@@ -16175,125 +16294,7 @@ export function App() {
             <div className="flex min-h-0 min-w-0 flex-col">
               {inpaintImageDisplay}
             </div>
-            <div
-                className="relative grid shrink-0 border-t border-[var(--border)] bg-[var(--surface)]"
-                role="group"
-                aria-label="Inpaintパラメータ"
-                style={{ gridTemplateColumns: "2fr 2fr 4fr 2fr" }}
-              >
-                {maskBlurPopupOpen && (
-                  <div
-                    className="absolute inset-x-2 z-20 grid grid-cols-4 border border-[var(--border)] bg-[var(--surface)] py-1"
-                    role="group"
-                    aria-label="ブラーの選択"
-                    style={{ bottom: "4rem" }}
-                  >
-                    {MASK_BLUR_SIZES.map((v) => {
-                      const selected = (Number(maskBlur) || 0) === v;
-                      return (
-                        <button
-                          key={v}
-                          type="button"
-                          aria-label={`ブラー ${v}`}
-                          aria-pressed={selected}
-                          onClick={() => {
-                            markSettingsImmediate();
-                            setMaskBlur(String(v));
-                            setMaskBlurPopupOpen(false);
-                            setMaskBlurChanging(false);
-                          }}
-                          className="flex w-full items-center justify-center px-1 py-0 text-center"
-                          style={{
-                            minHeight: "2.5rem",
-                            fontWeight: selected ? 700 : 400,
-                            backgroundColor: selected
-                              ? "var(--surface-alt)"
-                              : undefined,
-                          }}
-                        >
-                          <span className="text-xs">{v}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-                <button
-                  type="button"
-                  aria-label="選択範囲の切り替え"
-                  aria-pressed={maskMode === "not masked"}
-                  onClick={() => {
-                    markSettingsImmediate();
-                    setMaskMode((prev) => (prev === "masked" ? "not masked" : "masked"));
-                  }}
-                  className="flex flex-col items-center justify-center gap-0.5 px-1 py-0"
-                  style={{ minHeight: "3.25rem" }}
-                >
-                  <span className="text-xs font-semibold leading-none">選択範囲</span>
-                  <span className={`text-sm font-semibold leading-tight ${MONO}`}>
-                    {maskMode === "not masked" ? "outside" : "inside"}
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  aria-label="ブラー"
-                  aria-pressed={maskBlurPopupOpen}
-                  onClick={() => {
-                    setMaskBlurChanging(!maskBlurPopupOpen);
-                    setMaskBlurPopupOpen((v) => !v);
-                  }}
-                  className="flex flex-col items-center justify-center gap-0.5 px-1 py-0"
-                  style={{ minHeight: "3.25rem" }}
-                >
-                  <span className="text-xs font-semibold leading-none">ブラー</span>
-                  <span className="text-sm font-semibold leading-tight">
-                    {maskBlur}
-                  </span>
-                </button>
-                <label
-                  className="flex flex-col items-center justify-center gap-0.5 px-2 py-0"
-                  style={{ minHeight: "3.25rem" }}
-                >
-                  <span className="text-xs font-semibold leading-none">
-                    太さ {brushSize}
-                  </span>
-                  <input
-                    type="range"
-                    min={0}
-                    max={DRAW_BRUSH_SIZES.length - 1}
-                    step={1}
-                    aria-label="マスクの太さ"
-                    value={nearestStepIndex(DRAW_BRUSH_SIZES, Number(brushSize) || 20)}
-                    onChange={(e) => {
-                      markSettingsImmediate();
-                      const s = DRAW_BRUSH_SIZES[Number(e.target.value)];
-                      if (s != null) setBrushSize(String(s));
-                    }}
-                    onPointerDown={() => setMaskBrushChanging(true)}
-                    onPointerUp={() => setMaskBrushChanging(false)}
-                    onLostPointerCapture={() => setMaskBrushChanging(false)}
-                    onFocus={() => setMaskBrushChanging(true)}
-                    onBlur={() => setMaskBrushChanging(false)}
-                    className="w-full min-w-0"
-                    style={{ height: "1.25rem", minHeight: "1.25rem", padding: 0, margin: 0 }}
-                  />
-                </label>
-                <button
-                  type="button"
-                  aria-label="ペンと消しゴムの切り替え"
-                  aria-pressed={penTool === "eraser"}
-                  onClick={() => {
-                    markSettingsImmediate();
-                    switchPenTool(penTool === "pen" ? "eraser" : "pen");
-                  }}
-                  className="flex flex-col items-center justify-center gap-0.5 px-1 py-0"
-                  style={{ minHeight: "3.25rem" }}
-                >
-                  <span className="text-xs font-semibold leading-none">モード</span>
-                  <span className="text-sm font-semibold leading-tight">
-                    {penTool === "eraser" ? "消しゴム" : "ペン"}
-                  </span>
-                </button>
-            </div>
+            {renderInpaintParamPanel()}
           </section>
         )}
 
@@ -16564,49 +16565,13 @@ export function App() {
         {tab === "parameters" && (
           <section
             aria-label="生成パラメータ"
-            className="h-full min-h-0 overflow-y-auto px-3 py-2"
-            style={{ paddingBottom: "calc(0.5rem + env(safe-area-inset-bottom))" }}
+            className="relative grid h-full min-h-0 min-w-0"
+            style={{
+              gridTemplateRows: "1fr auto",
+              gridTemplateColumns: "minmax(0, 1fr)",
+            }}
           >
-            {/* Top row: the round 「<」 back button at the left
-                returns to the Editor hub; the 「リロード」 button at
-                the right reloads the page itself — the escape hatch
-                when the phone-side client stalls, so the user can
-                recover without force-stopping the app. Pending
-                settings / prompt saves are flushed first so the
-                workspace_state restore after the reload picks up
-                the latest values, exactly as before. */}
-            <div className="mb-2 flex items-center justify-between">
-              {backToEditorButton}
-              <button
-                type="button"
-                aria-label="ページをリロード"
-                onClick={() => {
-                  flushSettingsSave();
-                  flushPromptSave();
-                  // Give the flushed saves a moment to leave before
-                  // the navigation tears the page down.
-                  window.setTimeout(() => window.location.reload(), 350);
-                }}
-                className="flex shrink-0 items-center gap-1.5 border border-[var(--border)] bg-[var(--surface)] px-3 text-sm text-[var(--text)]"
-                style={{ borderRadius: "var(--radius)", minHeight: "2.25rem" }}
-              >
-                <svg
-                  width="16"
-                  height="16"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2.5"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  aria-hidden="true"
-                >
-                  <path d="M21 12a9 9 0 1 1-2.64-6.36" />
-                  <path d="M21 3v6h-6" />
-                </svg>
-                リロード
-              </button>
-            </div>
+            <div className="min-h-0 overflow-y-auto px-3 py-2">
             {/* Template fields (2026-11-24): the active
                 template's title / model / positive template
                 text, committed by the 更新 button. Internally
@@ -16844,6 +16809,47 @@ export function App() {
                 </button>
               </details>
 
+            </div>
+            </div>
+            {/* Back / reload row, fixed at the bottom
+                (keim 2026-12-11). */}
+            <div
+              className="flex items-center justify-between border-t border-[var(--border)] bg-[var(--surface)] px-3 py-2"
+              style={{
+                paddingBottom:
+                  "calc(0.5rem + env(safe-area-inset-bottom))",
+              }}
+            >
+{backToEditorButton}
+          <button
+            type="button"
+            aria-label="ページをリロード"
+            onClick={() => {
+              flushSettingsSave();
+              flushPromptSave();
+              // Give the flushed saves a moment to leave before
+              // the navigation tears the page down.
+              window.setTimeout(() => window.location.reload(), 350);
+            }}
+            className="flex shrink-0 items-center gap-1.5 border border-[var(--border)] bg-[var(--surface)] px-3 text-sm text-[var(--text)]"
+            style={{ borderRadius: "var(--radius)", minHeight: "2.25rem" }}
+          >
+            <svg
+              width="16"
+              height="16"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2.5"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+              <path d="M21 3v6h-6" />
+            </svg>
+            リロード
+          </button>
             </div>
           </section>
         )}
@@ -17494,7 +17500,10 @@ export function App() {
               type="button"
               aria-label="テキストエディタのフォーカス切り替え"
               aria-pressed={promptFocused}
-              onClick={() => switchTab("text")}
+              onClick={() => {
+                setTextTarget("main");
+                switchTab("text");
+              }}
               className="flex shrink-0 items-center justify-center rounded-full border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] shadow-md"
               style={{ width: "3.2rem", height: "3.2rem", minHeight: "3.2rem", justifySelf: "center" }}
             >
