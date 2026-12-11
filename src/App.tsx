@@ -3481,12 +3481,14 @@ export function App() {
   const filterFitPrevKeyRef = useRef("");
   useEffect(() => {
     if (tab !== "process") return;
-    const key = filterFunc ?? "";
+    // Inpaint is excluded (keim 2026-12-11): showing its
+    // panel must not move the preview image.
+    const key = filterFunc === "inpaint" ? "" : (filterFunc ?? "");
     const changed = filterFitPrevKeyRef.current !== key;
     filterFitPrevKeyRef.current = key;
     if (!key) {
       setFilterAreaInsetPx(null);
-      if (changed) processZoom.resetView();
+      if (changed && filterFunc !== "inpaint") processZoom.resetView();
       return;
     }
     const area = processBoxRef.current;
@@ -15335,7 +15337,6 @@ export function App() {
                     <div
                       className="absolute inset-x-0 z-10 flex flex-col border-t border-[var(--border)] bg-[var(--surface)]"
                       role="group"
-                      data-filter-popup="true"
                       aria-label="インペイントパネル"
                       style={{ bottom: "4.25rem" }}
                     >
