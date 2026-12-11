@@ -14576,10 +14576,8 @@ export function App() {
                       className="absolute z-10 flex flex-col items-center gap-1.5"
                       style={{
                         right: "0.5rem",
-                        zIndex: inpaintOpen ? 20 : undefined,
-                        bottom: inpaintOpen
-                          ? "calc(4.25rem + 3.25rem + 0.5rem)"
-                          : "calc(0.5rem + 53px)",
+                        zIndex: 20,
+                        bottom: "calc(0.5rem + 53px)",
                       }}
                     >
                       <button
