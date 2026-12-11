@@ -7884,6 +7884,7 @@ export function App() {
   const inpaintRunRef = useRef<{
     rect: { x: number; y: number; w: number; h: number };
     invert: boolean;
+    blur: number;
   } | null>(null);
   const sdInpaint = useMutation({
     mutationFn: (args: ApiRequest<"sdInpaint">) => api.sdInpaint(args),
@@ -7910,7 +7911,7 @@ export function App() {
             run.rect.w,
             run.rect.h,
           );
-          applySelectionMask(out, cur.width, cur.height, run.invert);
+          applySelectionMask(out, cur.width, cur.height, run.invert, run.blur);
         } else {
           octx.drawImage(img, 0, 0, out.width, out.height);
         }
@@ -8277,6 +8278,7 @@ export function App() {
     frameW: number,
     frameH: number,
     invert = false,
+    featherPx = 0,
   ): boolean {
     const stored = extractSelectionMaskStored();
     if (!stored) return false;
@@ -8293,6 +8295,12 @@ export function App() {
       mctx.fillStyle = "#ffffff";
       mctx.fillRect(0, 0, mask.width, mask.height);
       mctx.globalCompositeOperation = "destination-out";
+    }
+    if (featherPx > 0) {
+      // Feather the patch edge by the mask blur so the
+      // generated area blends into the source instead of
+      // ending at the hard selection boundary.
+      mctx.filter = `blur(${featherPx * kx}px)`;
     }
     mctx.drawImage(
       stored.image,
@@ -8740,18 +8748,21 @@ export function App() {
     if (!stored) return;
     const invert = maskMode === "not masked";
     const blur = Number(maskBlur) || 0;
+    // Crop margin is 3x the blur (keim 2026-12-11): at 1x
+    // the seam still read as a hard break.
+    const margin = blur * 3;
     const rect = invert
       ? { x: 0, y: 0, w: cur.width, h: cur.height }
       : (() => {
-          const x = Math.max(0, Math.floor(stored.x - blur));
-          const y = Math.max(0, Math.floor(stored.y - blur));
+          const x = Math.max(0, Math.floor(stored.x - margin));
+          const y = Math.max(0, Math.floor(stored.y - margin));
           const x2 = Math.min(
             cur.width,
-            Math.ceil(stored.x + stored.w + blur),
+            Math.ceil(stored.x + stored.w + margin),
           );
           const y2 = Math.min(
             cur.height,
-            Math.ceil(stored.y + stored.h + blur),
+            Math.ceil(stored.y + stored.h + margin),
           );
           return { x, y, w: x2 - x, h: y2 - y };
         })();
@@ -8781,7 +8792,7 @@ export function App() {
     const sendMask = buildSelectionMaskCanvas(rect, sw, sh);
     if (!sendMask) return;
     const maskUrl = sendMask.toDataURL("image/png");
-    inpaintRunRef.current = { rect, invert };
+    inpaintRunRef.current = { rect, invert, blur };
     sdInpaint.mutate({
       imageBase64: imageUrl.slice(imageUrl.indexOf(",") + 1),
       maskBase64: maskUrl.slice(maskUrl.indexOf(",") + 1),
