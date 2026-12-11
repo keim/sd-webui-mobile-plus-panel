@@ -9336,7 +9336,20 @@ export function App() {
     setMaskBlurChanging(false);
   }
 
+  // The text pane restores the prompt cursor/selection from
+  // the previous visit (keim 2026-12-11).
+  const promptSelRef = useRef<{ start: number; end: number } | null>(null);
+
   function onExitPane(key: PaneKey) {
+    if (key === "text") {
+      const el = promptRef.current;
+      if (el) {
+        promptSelRef.current = {
+          start: el.selectionStart ?? 0,
+          end: el.selectionEnd ?? 0,
+        };
+      }
+    }
     if (key === "editor" || key === "text") onExitEditorPane();
     else if (key === "process") onExitProcessPane();
   }
@@ -9346,8 +9359,21 @@ export function App() {
     else if (key === "inpaint") onEnterInpaintPane();
     else if (key === "text") {
       // Focus the prompt textarea on entry so the software
-      // keyboard comes up with the pane (keim 2026-12-11).
-      window.requestAnimationFrame(() => promptRef.current?.focus());
+      // keyboard comes up with the pane (keim 2026-12-11),
+      // restoring the previous visit's cursor position.
+      window.requestAnimationFrame(() => {
+        const el = promptRef.current;
+        if (!el) return;
+        el.focus();
+        const sel = promptSelRef.current;
+        if (sel) {
+          const len = el.value.length;
+          el.setSelectionRange(
+            Math.min(sel.start, len),
+            Math.min(sel.end, len),
+          );
+        }
+      });
     }
   }
 
@@ -13345,7 +13371,7 @@ export function App() {
             aria-label="Editor"
             className="relative grid h-full min-h-0 min-w-0"
             style={{
-              gridTemplateRows: "3fr 7fr auto",
+              gridTemplateRows: "calc(100vw / 3) 1fr auto",
               gridTemplateColumns: "minmax(0, 1fr)",
             }}
           >
@@ -13357,11 +13383,12 @@ export function App() {
               className="grid min-h-0 px-3 py-1.5"
               style={{
                 gridTemplateColumns: img2imgChecked
-                  ? "minmax(0, 1fr) minmax(0, 1fr)"
+                  ? "minmax(0, 1fr) minmax(0, 2fr)"
                   : "minmax(0, 1fr)",
                 gap: img2imgChecked ? "0.5rem" : undefined,
               }}
             >
+              {img2imgChecked && sourceImageArea}
               {/* The prompt itself is edited in the text pane
                   (keim 2026-12-11); here it is a button showing
                   the prompt in a small font, as much as fits. */}
@@ -13380,7 +13407,6 @@ export function App() {
                   </span>
                 )}
               </button>
-              {img2imgChecked && sourceImageArea}
             </div>
 
             {/* --- auxiliary panel (focused only): 3 rows x 6 cols
@@ -13663,7 +13689,9 @@ export function App() {
                   className="flex flex-col items-center justify-center bg-[var(--surface)] px-1 py-0"
                   style={{ minHeight: "2.5rem", borderLeft: "1px solid var(--border)" }}
                 >
-                  <span className="text-sm font-semibold leading-tight">リスト &gt;</span>
+                  <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01" />
+                  </svg>
                 </button>
                 <button
                   type="button"
@@ -13700,7 +13728,10 @@ export function App() {
                   className="flex flex-col items-center justify-center bg-[var(--surface)] px-1 py-0"
                   style={{ minHeight: "2.5rem", borderLeft: "1px solid var(--border)", borderTop: "1px solid var(--border)" }}
                 >
-                  <span className="text-sm font-semibold leading-tight">パラメータ &gt;</span>
+                  <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <circle cx="12" cy="12" r="3" />
+                    <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z" />
+                  </svg>
                 </button>
               </div>
             </div>
@@ -14028,17 +14059,9 @@ export function App() {
             </div>
             <div
               className="grid items-center gap-2 border-t border-[var(--border)] bg-[var(--surface)] px-3 py-2"
-              style={{ gridTemplateColumns: "1fr 1fr" }}
+              style={{ gridTemplateColumns: "1fr 5fr" }}
             >
-              <button
-                type="button"
-                aria-label="Editorに戻る"
-                onClick={() => switchTab("editor")}
-                className="flex items-center justify-center rounded-full border border-[var(--border)] bg-[var(--surface)] font-semibold text-[var(--text)] shadow-md"
-                style={{ height: "3.2rem", minHeight: "3.2rem" }}
-              >
-                戻る
-              </button>
+              {listBackButton}
               <div
                 aria-label="生成ステータス"
                 className="min-w-0 truncate text-center text-sm text-[var(--dim)]"
