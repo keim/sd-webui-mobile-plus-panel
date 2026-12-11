@@ -9337,12 +9337,17 @@ export function App() {
     setTone({ brightness: 0, saturation: 0, contrast: 0, temperature: 0 });
     setToneOpen(false);
     setDrawOpen(false);
+    setFilterOpen(false);
+    setInpaintOpen(false);
     setLayerOpen(false);
     setCropOpen(false);
     setDownloadOpen(false);
     setColorPickerOpen(false);
     setDrawTypeOpen(false);
     setBlendPopupOpen(false);
+    setAutoSelectOpen(false);
+    setCropSizeOpen(false);
+    setMaskBlurPopupOpen(false);
     switchDrawTool("pen");
     resetDrawLayer();
     setEditError(null);
@@ -9359,12 +9364,21 @@ export function App() {
     void api.releaseAuxWorker({}).catch(() => {});
     setToneOpen(false);
     setDrawOpen(false);
+    setFilterOpen(false);
+    setInpaintOpen(false);
     setLayerOpen(false);
     setCropOpen(false);
     setDownloadOpen(false);
     setColorPickerOpen(false);
     setDrawTypeOpen(false);
     setBlendPopupOpen(false);
+    setMaskBlurPopupOpen(false);
+    // Leaving the pane skips the tool-switch exit hooks, so
+    // run the crop / layer drag cleanup here too (popups,
+    // in-flight drags).
+    onExitCropTool();
+    if (cropDragRef.current?.active) cancelCropDrag();
+    cropDragRef.current = null;
     closeFilterSession();
     resetDrawLayer();
   }
