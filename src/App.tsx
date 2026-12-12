@@ -79,6 +79,9 @@ const DENOISE_STEPS = [
   ...Array.from({ length: 45 }, (_, i) => (28 + i) / 100),
   0.75, 0.8, 0.85, 0.9, 1,
 ];
+// Light-gray scale ticks drawn on the denoise slider track
+// (keim spec 2026-12-12).
+const DENOISE_TICKS = [0, 0.3, 0.4, 0.5, 0.6, 0.7, 1];
 function denoiseStepIndex(value: string): number {
   const v = Number(value);
   if (!Number.isFinite(v)) return DENOISE_STEPS.indexOf(0.5);
@@ -13301,21 +13304,44 @@ export function App() {
         <span>denoise（img2img）</span>
         <span className={MONO}>{editorDenoise}</span>
       </label>
-      <input
-        {...FIELD_PROPS.createJob.denoisingStrength}
-        id="denoise-slider"
-        aria-label="img2img デノイズ値"
-        type="range"
-        min={0}
-        max={DENOISE_STEPS.length - 1}
-        step={1}
-        value={denoiseStepIndex(editorDenoise)}
-        onChange={(e) =>
-          setEditorDenoise(String(DENOISE_STEPS[Number(e.target.value)] ?? 0.5))
-        }
-        onBlur={flushSettingsSave}
-        className="w-full"
-      />
+      <div className="relative">
+        {DENOISE_TICKS.map((tick) => {
+          const frac =
+            denoiseStepIndex(String(tick)) / (DENOISE_STEPS.length - 1);
+          return (
+            <span
+              key={tick}
+              aria-hidden="true"
+              data-denoise-tick={tick}
+              className="pointer-events-none absolute top-1/2"
+              style={{
+                // Thumb center travels inset by its radius (8px)
+                // at both ends of the track.
+                left: `calc(8px + (100% - 16px) * ${frac})`,
+                width: 2,
+                height: 12,
+                backgroundColor: "#c9c9c9",
+                transform: "translate(-50%, -50%)",
+              }}
+            />
+          );
+        })}
+        <input
+          {...FIELD_PROPS.createJob.denoisingStrength}
+          id="denoise-slider"
+          aria-label="img2img デノイズ値"
+          type="range"
+          min={0}
+          max={DENOISE_STEPS.length - 1}
+          step={1}
+          value={denoiseStepIndex(editorDenoise)}
+          onChange={(e) =>
+            setEditorDenoise(String(DENOISE_STEPS[Number(e.target.value)] ?? 0.5))
+          }
+          onBlur={flushSettingsSave}
+          className="relative w-full"
+        />
+      </div>
     </div>
   ) : editorPopup === "resize" ? (
     <div className={popupPanelCls} role="dialog" aria-label="リサイズ方法選択">
