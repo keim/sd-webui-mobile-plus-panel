@@ -69,6 +69,31 @@ const RESIZE_MODES = [
   { value: 3, label: "Latent" },
 ] as const;
 
+// Denoise slider stops (keim spec 2026-12-12): coarse outside
+// 0.28..0.72, 0.01 steps inside that range. The slider is
+// index-based over this list; a stored value that is not a stop
+// (legacy saves) parks the thumb at the nearest stop and snaps
+// on the first move.
+const DENOISE_STEPS = [
+  0, 0.1, 0.15, 0.2, 0.25,
+  ...Array.from({ length: 45 }, (_, i) => (28 + i) / 100),
+  0.75, 0.8, 0.85, 0.9, 1,
+];
+function denoiseStepIndex(value: string): number {
+  const v = Number(value);
+  if (!Number.isFinite(v)) return DENOISE_STEPS.indexOf(0.5);
+  let best = 0;
+  let bestDiff = Infinity;
+  DENOISE_STEPS.forEach((stop, i) => {
+    const diff = Math.abs(stop - v);
+    if (diff < bestDiff) {
+      bestDiff = diff;
+      best = i;
+    }
+  });
+  return best;
+}
+
 type PaneKey = "editor" | "text" | "preview" | "inpaint" | "parameters" | "history" | "process" | "detail";
 
 // --- 画像加工 drawing layers -------------------------------------------
@@ -13282,10 +13307,12 @@ export function App() {
         aria-label="img2img デノイズ値"
         type="range"
         min={0}
-        max={1}
-        step={0.01}
-        value={editorDenoise}
-        onChange={(e) => setEditorDenoise(e.target.value)}
+        max={DENOISE_STEPS.length - 1}
+        step={1}
+        value={denoiseStepIndex(editorDenoise)}
+        onChange={(e) =>
+          setEditorDenoise(String(DENOISE_STEPS[Number(e.target.value)] ?? 0.5))
+        }
         onBlur={flushSettingsSave}
         className="w-full"
       />
