@@ -4,6 +4,7 @@
 // with an exact sequence per case.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  appendStyleTemplate,
   applyPromptTemplate,
   choiceSubstitution,
   formatTemplateValue,
@@ -193,5 +194,25 @@ describe("styleSummary", () => {
     expect(styleSummary(params, { A: 1.5, B: 70 })).toBe("1.5,70");
     expect(styleSummary(params, {})).toBe("1,50"); // defs when unset
     expect(styleSummary([], {})).toBe("");
+  });
+});
+
+describe("appendStyleTemplate", () => {
+  it("appends the style template after the base, comma-joined", () => {
+    expect(appendStyleTemplate("1girl, solo", "watercolor, soft light"))
+      .toBe("1girl, solo, watercolor, soft light");
+  });
+  it("an empty style template leaves the base untouched", () => {
+    expect(appendStyleTemplate("1girl", "")).toBe("1girl");
+    expect(appendStyleTemplate("1girl", "  \n ")).toBe("1girl");
+    // byte-identical, trailing separators included
+    expect(appendStyleTemplate("USER, , ", "")).toBe("USER, , ");
+  });
+  it("an empty base yields the style template alone", () => {
+    expect(appendStyleTemplate("", "watercolor")).toBe("watercolor");
+    expect(appendStyleTemplate("", "")).toBe("");
+  });
+  it("trims both sides before joining", () => {
+    expect(appendStyleTemplate(" 1girl\n", "\nwatercolor ")).toBe("1girl, watercolor");
   });
 });

@@ -15,6 +15,7 @@ import {
 import perlinNoiseUrl from "./assets/perlin-256.png";
 import { loadTagDict, searchTagDict, type TagDictIndex } from "./tagdict";
 import {
+  appendStyleTemplate,
   applyPromptTemplate,
   formatTemplateValue,
   parseTemplateParams,
@@ -81,7 +82,7 @@ const DENOISE_STEPS = [
 ];
 // Light-gray scale ticks drawn on the denoise slider track
 // (keim spec 2026-12-12).
-const DENOISE_TICKS = [0, 0.3, 0.4, 0.5, 0.6, 0.7, 1];
+const DENOISE_TICKS = [0.3, 0.4, 0.5, 0.6, 0.7];
 function denoiseStepIndex(value: string): number {
   const v = Number(value);
   if (!Number.isFinite(v)) return DENOISE_STEPS.indexOf(0.5);
@@ -1510,6 +1511,9 @@ function findPromptTextMatch(
 // parseTemplatesBundle.
 type SettingsSnapshot = {
   promptTemplate: string;
+  // The art-style prompt template （画風プロンプトテンプレート,
+  // 2026-12-12), composed after the positive prompt.
+  stylePromptTemplate: string;
   templateValues: Record<string, TemplateValue>;
   sizeKey: string | null;
   width: string;
@@ -1556,6 +1560,7 @@ type PromptSnapshot = {
 function settingsSnapshotOf(v: SettingsSnapshot): SettingsSnapshot {
   return {
     promptTemplate: v.promptTemplate,
+    stylePromptTemplate: v.stylePromptTemplate,
     templateValues: Object.fromEntries(
       Object.entries(v.templateValues).sort(([a], [b]) =>
         a < b ? -1 : a > b ? 1 : 0,
@@ -1614,6 +1619,9 @@ function restoredRecord(
   const next = { ...base };
   if (typeof saved.promptTemplate === "string") {
     next.promptTemplate = saved.promptTemplate;
+  }
+  if (typeof saved.stylePromptTemplate === "string") {
+    next.stylePromptTemplate = saved.stylePromptTemplate;
   }
   if (
     saved.templateValues &&
@@ -1756,6 +1764,7 @@ function restoredRecord(
 function commonDefaultSettings(): SettingsSnapshot {
   return settingsSnapshotOf({
     promptTemplate: "%prompt%",
+    stylePromptTemplate: "",
     templateValues: {},
     sizeKey: "3:4",
     width: "1088",
@@ -2914,6 +2923,7 @@ export function App() {
   const [sampler, setSampler] = useState("DPM++ 2M");
   const [scheduler, setScheduler] = useState("Karras");
   const [promptTemplate, setPromptTemplate] = useState("%prompt%");
+  const [stylePromptTemplate, setStylePromptTemplate] = useState("");
   const [templateValues, setTemplateValues] =
     useState<Record<string, TemplateValue>>({});
   // The Parameter pane's template fields (title / model /
@@ -2924,6 +2934,7 @@ export function App() {
   const [titleDraft, setTitleDraft] = useState("テンプレート");
   const [modelDraft, setModelDraft] = useState("");
   const [templateTextDraft, setTemplateTextDraft] = useState("%prompt%");
+  const [styleTemplateTextDraft, setStyleTemplateTextDraft] = useState("");
   const [templateFieldsError, setTemplateFieldsError] =
     useState<string | null>(null);
   const [showTemplateDeleteConfirm, setShowTemplateDeleteConfirm] =
@@ -3733,6 +3744,7 @@ export function App() {
 
   const liveSnapshot = settingsSnapshotOf({
     promptTemplate,
+    stylePromptTemplate,
     templateValues,
     sizeKey,
     width,
@@ -8858,7 +8870,12 @@ export function App() {
     sdInpaint.mutate({
       imageBase64: imageUrl.slice(imageUrl.indexOf(",") + 1),
       maskBase64: maskUrl.slice(maskUrl.indexOf(",") + 1),
-      prompt: inpaintPrompt ?? prompt,
+      // Inpaint does not use the positive template; the
+      // art-style template is appended after the inpaint
+      // prompt (keim 2026-12-12).
+      prompt: resolveRandomChoices(
+        appendStyleTemplate(inpaintPrompt ?? prompt, stylePromptTemplate),
+      ),
       negativePrompt: composedNegative,
       maskBlur: blur,
       invert: invert ? 1 : 0,
@@ -10301,6 +10318,7 @@ export function App() {
     opts?: { skipGlobal?: boolean },
   ) {
     setPromptTemplate(nextSettings.promptTemplate);
+    setStylePromptTemplate(nextSettings.stylePromptTemplate);
     setTemplateValues(nextSettings.templateValues);
     if (!opts?.skipGlobal) {
       setSizeKey(nextSettings.sizeKey);
@@ -10353,6 +10371,7 @@ export function App() {
           : record.model,
     );
     setTemplateTextDraft(record.settings.promptTemplate);
+    setStyleTemplateTextDraft(record.settings.stylePromptTemplate);
     setTemplateFieldsError(null);
   }
 
@@ -10428,6 +10447,7 @@ export function App() {
       settings: settingsSnapshotOf({
         ...liveSnapshot,
         promptTemplate: templateTextDraft,
+        stylePromptTemplate: styleTemplateTextDraft,
         templateValues: {
           ...templateParamDefaults(templateTextDraft),
           ...liveSnapshot.templateValues,
@@ -11296,11 +11316,17 @@ export function App() {
     // with additional_modules also names Forge Neo's additional
     // modules (VAE / text encoder) for this request.
     const content = prompt.trim();
-    const fullPrompt = applyPromptTemplate(
-      promptTemplate,
-      content,
-      templateValues,
-    );
+    // txt2img / img2img: the art-style template is composed
+    // after the positive template's result. Inpaint (a mask is
+    // painted) does not use the positive template; the
+    // art-style template is appended after the prompt itself
+    // (keim 2026-12-12).
+    const fullPrompt = mask
+      ? appendStyleTemplate(content, stylePromptTemplate)
+      : appendStyleTemplate(
+          applyPromptTemplate(promptTemplate, content, templateValues),
+          stylePromptTemplate,
+        );
     const overrideSettings: Record<string, unknown> = {
       sd_model_checkpoint: activeTemplate.model,
     };
@@ -16743,7 +16769,8 @@ export function App() {
                     disabled={
                       titleDraft.trim() === activeTemplate.title &&
                       modelDraft === activeTemplate.model &&
-                      templateTextDraft === promptTemplate
+                      templateTextDraft === promptTemplate &&
+                      styleTemplateTextDraft === stylePromptTemplate
                     }
                     className="border px-2.5 py-1 text-xs font-medium rounded-[var(--radius)] disabled:opacity-40"
                     style={{
@@ -16790,6 +16817,17 @@ export function App() {
                     onChange={(e) => { setTemplateTextDraft(e.target.value); setTemplateFieldsError(null); }}
                     className={`${inputCls} resize-none`}
                     style={{ height: "7.5rem" }}
+                  />
+                </div>
+                <div>
+                  <label htmlFor="style-prompt-template" className={labelCls}>画風プロンプトテンプレート</label>
+                  <textarea
+                    id="style-prompt-template"
+                    aria-label="画風プロンプトテンプレート"
+                    value={styleTemplateTextDraft}
+                    onChange={(e) => { setStyleTemplateTextDraft(e.target.value); setTemplateFieldsError(null); }}
+                    className={`${inputCls} resize-none`}
+                    style={{ height: "5rem" }}
                   />
                 </div>
               </div>

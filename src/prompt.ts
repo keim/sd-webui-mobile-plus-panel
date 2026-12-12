@@ -155,6 +155,19 @@ export function applyPromptTemplate(
   });
 }
 
+// The art-style prompt template （画風プロンプトテンプレート,
+// keim 2026-12-12): plain text composed AFTER the positive
+// prompt — after the positive template's result for txt2img /
+// img2img, and after the inpaint prompt itself for inpaint
+// (where the positive template is not used). Joined with
+// ", " when both sides are non-empty; an empty style template
+// leaves the base untouched.
+export function appendStyleTemplate(base: string, style: string): string {
+  if (style.trim() === "") return base;
+  if (base.trim() === "") return style.trim();
+  return `${base.trim()}, ${style.trim()}`;
+}
+
 // Random choice syntax in the positive prompt, resolved
 // client-side at send time (keim 2026-12-05): "{a/b/c}"
 // adopts one of the "/"-separated options uniformly at

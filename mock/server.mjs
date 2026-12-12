@@ -612,6 +612,7 @@ const ACTIONS = {
     return { ok: true };
   },
   sdInpaint: async (args) => {
+    state.lastSdInpaint = { prompt: args.prompt, negativePrompt: args.negativePrompt };
     if (!args.imageBase64 || !args.maskBase64) {
       return { ok: false, error: "image and mask required" };
     }
@@ -1051,6 +1052,7 @@ const server = Bun.serve({
         saveSettingsCalls: state.saveSettingsCalls,
         savePromptCalls: state.savePromptCalls,
         lastEditedDrawing: state.lastEditedDrawing ?? false,
+        lastSdInpaint: state.lastSdInpaint ?? null,
         jobUsedParams: Object.fromEntries(
           [...state.jobs.entries()].map(([id, j]) => [id, j.usedParams ?? null])),
         settingsEmpty: state.settings === "",
