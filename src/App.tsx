@@ -21,6 +21,8 @@ import {
   parseTemplateParams,
   resolveRandomChoices,
   styleSummary,
+  substituteTemplateParams,
+  templateParamKey,
   templateParamDefaults,
   type TemplateValue,
 } from "./prompt";
@@ -3790,8 +3792,17 @@ export function App() {
   // (or a legacy model key), resolved for display.
   const jobModelLabel = (key: string | null): string => modelLabel(key);
   // The style popup's controls are driven by the committed
-  // template's parameters.
-  const styleParams = parseTemplateParams(promptTemplate);
+  // templates' parameters: the positive template's first, then
+  // the art-style template's (%...% parameters are valid in
+  // both, keim 2026-12-12), deduplicated by parameter key so a
+  // label shared by both gets one control and one value.
+  const styleParams = [
+    ...parseTemplateParams(promptTemplate),
+    ...parseTemplateParams(stylePromptTemplate),
+  ].filter(
+    (p, i, arr) =>
+      arr.findIndex((q) => templateParamKey(q) === templateParamKey(p)) === i,
+  );
   const promptSnapshot: PromptSnapshot = {
     prompt,
     negativePrompt,
@@ -8872,9 +8883,14 @@ export function App() {
       maskBase64: maskUrl.slice(maskUrl.indexOf(",") + 1),
       // Inpaint does not use the positive template; the
       // art-style template is appended after the inpaint
-      // prompt (keim 2026-12-12).
+      // prompt (keim 2026-12-12). %...% parameters and {...}
+      // random choices are valid in both the inpaint prompt
+      // and the art-style template.
       prompt: resolveRandomChoices(
-        appendStyleTemplate(inpaintPrompt ?? prompt, stylePromptTemplate),
+        appendStyleTemplate(
+          substituteTemplateParams(inpaintPrompt ?? prompt, templateValues),
+          substituteTemplateParams(stylePromptTemplate, templateValues),
+        ),
       ),
       negativePrompt: composedNegative,
       maskBlur: blur,
@@ -10450,6 +10466,7 @@ export function App() {
         stylePromptTemplate: styleTemplateTextDraft,
         templateValues: {
           ...templateParamDefaults(templateTextDraft),
+          ...templateParamDefaults(styleTemplateTextDraft),
           ...liveSnapshot.templateValues,
         },
       }),
@@ -11321,11 +11338,18 @@ export function App() {
     // painted) does not use the positive template; the
     // art-style template is appended after the prompt itself
     // (keim 2026-12-12).
+    const styleText = substituteTemplateParams(
+      stylePromptTemplate,
+      templateValues,
+    );
     const fullPrompt = mask
-      ? appendStyleTemplate(content, stylePromptTemplate)
+      ? appendStyleTemplate(
+          substituteTemplateParams(content, templateValues),
+          styleText,
+        )
       : appendStyleTemplate(
           applyPromptTemplate(promptTemplate, content, templateValues),
-          stylePromptTemplate,
+          styleText,
         );
     const overrideSettings: Record<string, unknown> = {
       sd_model_checkpoint: activeTemplate.model,

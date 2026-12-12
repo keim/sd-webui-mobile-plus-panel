@@ -12,6 +12,7 @@ import {
   parseTemplateParamToken,
   resolveRandomChoices,
   styleSummary,
+  substituteTemplateParams,
   templateParamDefaults,
   templateParamKey,
 } from "./prompt";
@@ -214,5 +215,16 @@ describe("appendStyleTemplate", () => {
   });
   it("trims both sides before joining", () => {
     expect(appendStyleTemplate(" 1girl\n", "\nwatercolor ")).toBe("1girl, watercolor");
+  });
+});
+
+describe("substituteTemplateParams", () => {
+  it("substitutes slider and choice tokens", () => {
+    expect(substituteTemplateParams("oil %強度:0:2:0.5:1% %smile/angry%", { "強度": 1.5, "smile/angry": "angry" }))
+      .toBe("oil 1.5 angry");
+    expect(substituteTemplateParams("oil %強度:0:2:0.5:1%", {})).toBe("oil 1");
+  });
+  it("leaves %prompt% and unknown tokens untouched", () => {
+    expect(substituteTemplateParams("%prompt% %mystery%", {})).toBe("%prompt% %mystery%");
   });
 });

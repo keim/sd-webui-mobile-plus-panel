@@ -133,6 +133,27 @@ export function choiceSubstitution(
   return typeof v === "string" && p.options.includes(v) ? v : "";
 }
 
+// Substitute only the parameter tokens (%label:min:max:step:def%
+// sliders and %a/b% / %a,b% choices) in a text, leaving every
+// other %...% token — %prompt% included — untouched. Used for
+// the art-style template and the inpaint prompt, where %...%
+// parameters are valid but there is no %prompt% content slot
+// (keim 2026-12-12).
+export function substituteTemplateParams(
+  text: string,
+  values: Record<string, TemplateValue>,
+): string {
+  return text.replace(/%([^%]+)%/g, (whole, token: string) => {
+    const p = parseTemplateParamToken(token);
+    if (!p) return whole;
+    if (p.kind === "choice") return choiceSubstitution(p, values[p.key]);
+    const raw = values[p.label];
+    const v = typeof raw === "number" ? raw : p.def;
+    const clamped = Math.min(p.max, Math.max(p.min, v));
+    return formatTemplateValue(clamped, p.step);
+  });
+}
+
 export function applyPromptTemplate(
   template: string,
   content: string,
@@ -161,7 +182,9 @@ export function applyPromptTemplate(
 // img2img, and after the inpaint prompt itself for inpaint
 // (where the positive template is not used). Joined with
 // ", " when both sides are non-empty; an empty style template
-// leaves the base untouched.
+// leaves the base untouched. Parameter tokens in the style
+// template are substituted by the caller beforehand
+// (substituteTemplateParams).
 export function appendStyleTemplate(base: string, style: string): string {
   if (style.trim() === "") return base;
   if (base.trim() === "") return style.trim();
