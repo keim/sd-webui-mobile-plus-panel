@@ -7216,15 +7216,17 @@ export function App() {
     const ictx = image.getContext("2d");
     if (!ictx) return false;
     ictx.drawImage(clip.stored.image, 0, 0);
-    // Paste creates an ordinary raster layer. It becomes a
-    // cutout layer later, when a move-mode drag starts on it.
-    // Position: the original spot when the clipboard came
-    // from THIS image; centered on the current canvas when
-    // it came from a different image (keim, 2026-12-04).
+    // Paste creates a CUTOUT layer holding the clipboard
+    // bitmap whole (keim 2026-12-12): pasting from another
+    // image can overflow the frame, and a raster layer
+    // would clip the overflow away on stash. Position: the
+    // original spot when the clipboard came from THIS
+    // image; centered on the current canvas when it came
+    // from a different image (keim, 2026-12-04).
     const canvas = drawCurrentRef.current;
     const sameImage =
       clip.sourceIdentity === (drawSourceRef.current ?? "none");
-    const stored: DrawStoredImage = {
+    const cutout: DrawCutout = {
       image,
       x:
         sameImage || !canvas
@@ -7234,10 +7236,9 @@ export function App() {
         sameImage || !canvas
           ? clip.stored.y
           : Math.round((canvas.height - clip.stored.h) / 2),
-      w: clip.stored.w,
-      h: clip.stored.h,
+      affine: affineIdentity(),
     };
-    if (!insertStoredLayerAboveActive(stored)) return false;
+    if (!insertCutoutLayerAboveActive(cutout)) return false;
     markProcessModified();
     return true;
   }
@@ -7840,6 +7841,39 @@ export function App() {
         minY: stored.y,
         maxX: stored.x + stored.w,
         maxY: stored.y + stored.h,
+      },
+      painted: true,
+      visible: true,
+      blend: "source-over",
+      alpha: 100,
+    });
+    order.splice(activeIdx + 1, 0, id);
+    drawActiveLayerRef.current = id;
+    loadDrawLayerToCanvas(id);
+    drawThumbsRef.current.set(id, makeDrawThumb());
+    setDrawPainted(anyDrawLayerPainted());
+    syncDrawLayerUI();
+    rebuildDrawComposites();
+    return true;
+  }
+
+  // Paste's insert: same as insertStoredLayerAboveActive
+  // but the new layer is a cutout (bitmap + identity
+  // affine), so out-of-frame content survives.
+  function insertCutoutLayerAboveActive(cutout: DrawCutout): boolean {
+    if (drawDrawingRef.current) cancelDrawStrokeForPinch();
+    stashActiveDrawLayer();
+    const order = drawLayerOrderRef.current;
+    const activeIdx = order.indexOf(drawActiveLayerRef.current);
+    const id = drawLayerSeqRef.current++;
+    drawLayerDataRef.current.set(id, {
+      stored: null,
+      cutout,
+      bbox: {
+        minX: cutout.x,
+        minY: cutout.y,
+        maxX: cutout.x + cutout.image.width,
+        maxY: cutout.y + cutout.image.height,
       },
       painted: true,
       visible: true,
