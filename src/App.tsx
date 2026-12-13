@@ -2636,6 +2636,7 @@ export function App() {
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [sourceDragOver, setSourceDragOver] = useState(false);
   const editorFileInputRef = useRef<HTMLInputElement | null>(null);
+  const listUploadInputRef = useRef<HTMLInputElement | null>(null);
 
   // Switch the mode toggle to the img2img(inpaint) side, saving
   // the settings snapshot immediately. Used ONLY by the adopt
@@ -2873,6 +2874,45 @@ export function App() {
       });
     } catch {
       setUploadError("画像ファイルを読み取れませんでした。");
+    }
+  }
+
+  async function onListUploadChange(files: FileList | null) {
+    if (!files || files.length === 0) return;
+    let done = 0;
+    const failed: string[] = [];
+    for (const file of Array.from(files)) {
+      if (
+        (file.type !== "image/png" && file.type !== "image/jpeg") ||
+        file.size > 25 * 1024 * 1024
+      ) {
+        failed.push(file.name);
+        continue;
+      }
+      try {
+        const { dataBase64, mimeType } = await fileToBase64(file);
+        const displayDataBase64 = await fileToDisplayJpegBase64(file);
+        const res = await api.uploadEditorImage({
+          dataBase64,
+          mimeType,
+          fileName: file.name,
+          ...(displayDataBase64 != null ? { displayDataBase64 } : {}),
+        });
+        if (res.ok && res.upload) done += 1;
+        else failed.push(file.name);
+      } catch {
+        failed.push(file.name);
+      }
+    }
+    void queryClient.invalidateQueries({ queryKey: ["uploadImages"] });
+    if (failed.length > 0) {
+      setSaveNotice(null);
+      setSaveError(
+        `アップロードできませんでした：${failed.join("、")}（PNG / JPEG、25MB以下）`,
+      );
+    } else {
+      setSaveError(null);
+      setSaveNotice(`アップロードしました：${done}件`);
     }
   }
 
@@ -17782,7 +17822,39 @@ export function App() {
                 left, and a capsule button group in the
                 process menu's form holding 全選択 / 選択削除.
                 The buttons act on the active tab. --- */}
-            <div className="border-t border-[var(--border)] px-3 py-2">
+            <div className="relative border-t border-[var(--border)] px-3 py-2">
+              {historyTab === "uploads" && (
+                <>
+                  <input
+                    ref={listUploadInputRef}
+                    type="file"
+                    multiple
+                    aria-label="複数ファイルを選択"
+                    className="sr-only"
+                    style={{ minHeight: 0, height: "1px", width: "1px", margin: 0, padding: 0 }}
+                    onChange={(e) => {
+                      void onListUploadChange(e.target.files);
+                      e.target.value = "";
+                    }}
+                  />
+                  <button
+                    type="button"
+                    aria-label="複数ファイルをアップロード"
+                    onClick={() => listUploadInputRef.current?.click()}
+                    className="absolute right-4 z-40 flex items-center justify-center rounded-full shadow-lg"
+                    style={{
+                      bottom: "calc(100% + 0.75rem)",
+                      width: "3.5rem",
+                      height: "3.5rem",
+                      minHeight: "3.5rem",
+                      backgroundColor: "var(--accent)",
+                      color: "var(--accent-text)",
+                    }}
+                  >
+                    <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" x2="12" y1="3" y2="15"/></svg>
+                  </button>
+                </>
+              )}
               <div role="tablist" aria-label="一覧の切り替え" className="grid grid-cols-4 gap-1.5">
                   <button
                     type="button"
