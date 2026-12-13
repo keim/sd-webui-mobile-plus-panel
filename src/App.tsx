@@ -11866,11 +11866,14 @@ export function App() {
               className="relative grid shrink-0 border-t border-[var(--border)] bg-[var(--surface)]"
               role="group"
               aria-label="Inpaintパラメータ"
-              style={{ gridTemplateColumns: "2fr 2fr 4fr 2fr" }}
+              style={{
+                gridTemplateColumns: "2fr 2fr 4fr 2fr",
+                zIndex: maskBlurPopupOpen ? 40 : undefined,
+              }}
             >
               {maskBlurPopupOpen && (
                 <div
-                  className="absolute inset-x-2 z-20 grid grid-cols-4 border border-[var(--border)] bg-[var(--surface)] py-1"
+                  className="absolute inset-x-2 z-40 grid grid-cols-4 border border-[var(--border)] bg-[var(--surface)] py-1"
                   role="group"
                   aria-label="ブラーの選択"
                   style={{ bottom: "4rem" }}
@@ -12005,7 +12008,7 @@ export function App() {
       >
         {maskBlurPopupOpen && (
           <div
-            className="absolute inset-x-2 z-20 grid grid-cols-4 border border-[var(--border)] bg-[var(--surface)] py-1"
+            className="absolute inset-x-2 z-40 grid grid-cols-4 border border-[var(--border)] bg-[var(--surface)] py-1"
             role="group"
             aria-label="ブラーの選択"
             style={{ bottom: "4rem" }}
@@ -12041,7 +12044,7 @@ export function App() {
         )}
         {inpaintDenoisePopupOpen && (
           <div
-            className="absolute inset-x-2 z-20 border border-[var(--border)] bg-[var(--surface)] px-3 py-2"
+            className="absolute inset-x-2 z-40 border border-[var(--border)] bg-[var(--surface)] px-3 py-2"
             role="dialog"
             aria-label="インペイント デノイズ設定"
             style={{ bottom: "4rem" }}
@@ -12094,7 +12097,7 @@ export function App() {
         )}
         {inpaintFillPopupOpen && (
           <div
-            className="absolute inset-x-2 z-20 grid grid-cols-4 border border-[var(--border)] bg-[var(--surface)] py-1"
+            className="absolute inset-x-2 z-40 grid grid-cols-4 border border-[var(--border)] bg-[var(--surface)] py-1"
             role="group"
             aria-label="埋め方の選択"
             style={{ bottom: "4rem" }}
@@ -15288,7 +15291,7 @@ export function App() {
                         onPointerDown={() => setColorPickerOpen(false)}
                       />
                       <div
-                        className="absolute inset-x-2 z-20 border border-[var(--border)] bg-[var(--surface)] p-3"
+                        className="absolute inset-x-2 z-40 border border-[var(--border)] bg-[var(--surface)] p-3"
                         role="group"
                         aria-label="色ピッカー"
                         style={{ bottom: "8rem" }}
@@ -15303,7 +15306,7 @@ export function App() {
                   )}
                   {drawOpen && drawTypeOpen && (
                     <div
-                      className="absolute inset-x-2 z-20 grid grid-cols-4 border border-[var(--border)] bg-[var(--surface)] py-1"
+                      className="absolute inset-x-2 z-40 grid grid-cols-4 border border-[var(--border)] bg-[var(--surface)] py-1"
                       role="group"
                       aria-label="種類の選択"
                       style={{ bottom: "8rem" }}
@@ -15843,10 +15846,10 @@ export function App() {
                           (right 20% transparent, like the
                           layer property popup) at bottom
                           7.75rem; プロンプト / 生成 / 確定 at
-                          3:1:1. The lower row is the Inpaint
-                          pane's parameter row (選択範囲 /
-                          ブラー / 太さ / モード; pen/eraser
-                          painting has no path here yet). */}
+                          3:1:1. The lower row is 選択範囲 /
+                          ブラー / デノイズ / 処理範囲 / 埋め方
+                          (keim 2026-12-13); its popups render
+                          frontmost (keim 2026-12-14). */}
                       <div
                         className="absolute left-0 z-20 grid border-y border-r border-[var(--border)] bg-[var(--surface)]"
                         role="group"
@@ -15910,8 +15913,16 @@ export function App() {
                         </button>
                       </div>
                       <div
-                        className="absolute inset-x-0 z-10"
-                        style={{ bottom: "4.25rem" }}
+                        className="absolute inset-x-0"
+                        style={{
+                          bottom: "4.25rem",
+                          zIndex:
+                            maskBlurPopupOpen ||
+                            inpaintDenoisePopupOpen ||
+                            inpaintFillPopupOpen
+                              ? 40
+                              : 10,
+                        }}
                       >
                         {renderProcessInpaintPanel()}
                       </div>
