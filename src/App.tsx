@@ -3056,11 +3056,7 @@ export function App() {
   }
 
   function onExitProcessTool(tool: ProcessTool | null) {
-    if (tool === "crop") {
-      onExitCropTool();
-      convertPolygonSelectionToMask();
-    }
-    if (tool === "filter") convertPolygonSelectionToMask();
+    if (tool === "crop") onExitCropTool();
     if (tool === "layer") {
       // Leaving the layer tool drops a bbox drag in flight
       // (an armed one rolls back to its snapshot).
@@ -5818,34 +5814,6 @@ export function App() {
     }
   }
 
-  // Polygon selections are valid only in the crop tool
-  // (keim 2026-12-13): leaving it — or selecting a filter /
-  // inpaint function — converts a closed polygon into a mask
-  // selection (white stored image, mask as alpha). An
-  // unclosed polygon cannot convert and is discarded.
-  function convertPolygonSelectionToMask() {
-    if (cropPointsRef.current.length === 0) return;
-    const stored =
-      cropClosedRef.current && cropPointsRef.current.length >= 3
-        ? extractSelectionMaskStored()
-        : null;
-    cropPointsRef.current = [];
-    cropTapRef.current = null;
-    cropPointDragRef.current = null;
-    cropRectDragRef.current = null;
-    cropMoveDragRef.current = null;
-    if (stored) {
-      cropMaskRef.current = stored;
-      cropClosedRef.current = true;
-      setCropClosed(true);
-    } else {
-      cropClosedRef.current = false;
-      setCropClosed(false);
-    }
-    updateCropUsable();
-    renderCropOverlay();
-  }
-
   // The closed selection is usable when its polygon's bbox
   // (clamped to the image) has area — i.e. the polygon
   // intersects the image at all. A mask selection is usable
@@ -6407,12 +6375,13 @@ export function App() {
 
   function onCropPointerDown(e: ReactPointerEvent<HTMLElement>) {
     // The selection gestures are shared: crop tool, layer
-    // tool (transform branch), and the filter tool while no
-    // filter function is selected (keim 2026-12-10). During
-    // a filter session the pointer belongs to the function
-    // (e.g. focus depth's focal drag), never to the
-    // selection.
-    if (!cropOpen && !layerOpen && !(filterOpen && !filterFunc)) return;
+    // tool (transform branch), the filter tool while no
+    // filter function is selected (keim 2026-12-10), and
+    // the inpaint tool (keim 2026-12-13 — all selection
+    // operations, same as crop/filter). During a filter
+    // session the pointer belongs to the function (e.g.
+    // focus depth's focal drag), never to the selection.
+    if (!cropOpen && !layerOpen && !inpaintOpen && !(filterOpen && !filterFunc)) return;
     cropPointersRef.current.add(e.pointerId);
     // A second finger is a pinch, never a tap — and it
     // cancels any drag in progress (restoring what it held).
@@ -6965,7 +6934,7 @@ export function App() {
       onDofPointerDown(e);
       return;
     }
-    if (cropOpen || layerOpen || (filterOpen && !filterFunc)) onCropPointerDown(e);
+    if (cropOpen || layerOpen || inpaintOpen || (filterOpen && !filterFunc)) onCropPointerDown(e);
     else onDrawPointerDown(e);
   }
 
@@ -6984,7 +6953,7 @@ export function App() {
       onDofPointerMove(e);
       return;
     }
-    if (cropOpen || layerOpen || (filterOpen && !filterFunc)) onCropPointerMove(e);
+    if (cropOpen || layerOpen || inpaintOpen || (filterOpen && !filterFunc)) onCropPointerMove(e);
     else onDrawPointerMove(e);
   }
 
@@ -7015,7 +6984,7 @@ export function App() {
       onDofPointerUp(e);
       return;
     }
-    if (cropOpen || layerOpen || (filterOpen && !filterFunc)) onCropPointerUp(e);
+    if (cropOpen || layerOpen || inpaintOpen || (filterOpen && !filterFunc)) onCropPointerUp(e);
     else onDrawPointerUp(e);
   }
 
@@ -7029,7 +6998,7 @@ export function App() {
       onDofPointerCancel();
       return;
     }
-    if (cropOpen || layerOpen || (filterOpen && !filterFunc)) onCropPointerCancel(e);
+    if (cropOpen || layerOpen || inpaintOpen || (filterOpen && !filterFunc)) onCropPointerCancel(e);
     else onDrawPointerCancel(e);
   }
 
@@ -8380,9 +8349,6 @@ export function App() {
   // selection is created, shown, and shared with the crop
   // tool like any other.
   function ensureFilterSelection() {
-    // A polygon selection becomes a mask selection here:
-    // polygons are crop-tool only (keim 2026-12-13).
-    convertPolygonSelectionToMask();
     if (hasUsableSelection()) return;
     const cur = drawCurrentRef.current;
     if (!cur) return;
@@ -14669,10 +14635,10 @@ export function App() {
                         aria-label="描画エリア"
                         width={drawNatural.w}
                         height={drawNatural.h}
-                        onPointerDown={dofOpen ? onDofPointerDown : cropOpen || layerOpen || (filterOpen && !filterFunc) ? onCropPointerDown : onDrawPointerDown}
-                        onPointerMove={dofOpen ? onDofPointerMove : cropOpen || layerOpen || (filterOpen && !filterFunc) ? onCropPointerMove : onDrawPointerMove}
-                        onPointerUp={dofOpen ? onDofPointerUp : cropOpen || layerOpen || (filterOpen && !filterFunc) ? onCropPointerUp : onDrawPointerUp}
-                        onPointerCancel={dofOpen ? onDofPointerCancel : cropOpen || layerOpen || (filterOpen && !filterFunc) ? onCropPointerCancel : onDrawPointerCancel}
+                        onPointerDown={dofOpen ? onDofPointerDown : cropOpen || layerOpen || inpaintOpen || (filterOpen && !filterFunc) ? onCropPointerDown : onDrawPointerDown}
+                        onPointerMove={dofOpen ? onDofPointerMove : cropOpen || layerOpen || inpaintOpen || (filterOpen && !filterFunc) ? onCropPointerMove : onDrawPointerMove}
+                        onPointerUp={dofOpen ? onDofPointerUp : cropOpen || layerOpen || inpaintOpen || (filterOpen && !filterFunc) ? onCropPointerUp : onDrawPointerUp}
+                        onPointerCancel={dofOpen ? onDofPointerCancel : cropOpen || layerOpen || inpaintOpen || (filterOpen && !filterFunc) ? onCropPointerCancel : onDrawPointerCancel}
                         className="absolute"
                         style={{
                           left: drawRect.left,
