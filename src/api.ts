@@ -9,7 +9,11 @@
 // `./types` — no codegen, no runtime schema.)
 
 import type { Actions } from "./types";
-import { callAction, fetchJson } from "./backend";
+import {
+  callAction,
+  callActionWithUploadProgress,
+  fetchJson,
+} from "./backend";
 
 export { IS_MOCK_BUILD, MOCK_BADGE_LABEL } from "./backend";
 
@@ -36,6 +40,19 @@ const ACTION_TIMEOUTS: Record<string, number> = {
 
 async function call(action: string, args: unknown): Promise<unknown> {
   return callAction(action, args, ACTION_TIMEOUTS[action]);
+}
+
+// Upload with byte progress for the upload list's per-item
+// progress display (keim 2026-12-14).
+export async function uploadEditorImageWithProgress(
+  args: ApiRequest<"uploadEditorImage">,
+  onProgress: (fraction: number) => void,
+): Promise<ApiResponse<"uploadEditorImage">> {
+  return (await callActionWithUploadProgress(
+    "uploadEditorImage",
+    args,
+    onProgress,
+  )) as ApiResponse<"uploadEditorImage">;
 }
 
 type Api = {

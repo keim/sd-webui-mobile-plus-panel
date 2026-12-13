@@ -9,6 +9,7 @@ import {
   fetchSdSamplerLists,
   IS_MOCK_BUILD,
   MOCK_BADGE_LABEL,
+  uploadEditorImageWithProgress,
   type ApiRequest,
   type ApiResponse,
 } from "./api";
@@ -2637,6 +2638,19 @@ export function App() {
   const [sourceDragOver, setSourceDragOver] = useState(false);
   const editorFileInputRef = useRef<HTMLInputElement | null>(null);
   const listUploadInputRef = useRef<HTMLInputElement | null>(null);
+  // Per-item upload progress rows at the top of the upload
+  // list (keim 2026-12-14): waiting -> uploading % -> the
+  // real row replaces it; failures stay until the next batch.
+  const [listUploadItems, setListUploadItems] = useState<
+    {
+      key: number;
+      fileName: string;
+      previewUrl: string;
+      status: "waiting" | "uploading" | "error";
+      progress: number;
+    }[]
+  >([]);
+  const listUploadKeyRef = useRef(0);
 
   // Switch the mode toggle to the img2img(inpaint) side, saving
   // the settings snapshot immediately. Used ONLY by the adopt
@@ -2879,32 +2893,69 @@ export function App() {
 
   async function onListUploadChange(files: FileList | null) {
     if (!files || files.length === 0) return;
+    const batch = Array.from(files).map((file) => ({
+      file,
+      key: ++listUploadKeyRef.current,
+      previewUrl: URL.createObjectURL(file),
+    }));
+    setListUploadItems((prev) => {
+      for (const it of prev) URL.revokeObjectURL(it.previewUrl);
+      return batch.map((b) => ({
+        key: b.key,
+        fileName: b.file.name,
+        previewUrl: b.previewUrl,
+        status: "waiting" as const,
+        progress: 0,
+      }));
+    });
+    const patch = (
+      key: number,
+      fields: Partial<{ status: "waiting" | "uploading" | "error"; progress: number }>,
+    ) =>
+      setListUploadItems((prev) =>
+        prev.map((it) => (it.key === key ? { ...it, ...fields } : it)),
+      );
     let done = 0;
     const failed: string[] = [];
-    for (const file of Array.from(files)) {
+    for (const { file, key, previewUrl } of batch) {
       if (
         (file.type !== "image/png" && file.type !== "image/jpeg") ||
         file.size > 25 * 1024 * 1024
       ) {
         failed.push(file.name);
+        patch(key, { status: "error" });
         continue;
       }
+      patch(key, { status: "uploading", progress: 0 });
       try {
         const { dataBase64, mimeType } = await fileToBase64(file);
         const displayDataBase64 = await fileToDisplayJpegBase64(file);
-        const res = await api.uploadEditorImage({
-          dataBase64,
-          mimeType,
-          fileName: file.name,
-          ...(displayDataBase64 != null ? { displayDataBase64 } : {}),
-        });
-        if (res.ok && res.upload) done += 1;
-        else failed.push(file.name);
+        const res = await uploadEditorImageWithProgress(
+          {
+            dataBase64,
+            mimeType,
+            fileName: file.name,
+            ...(displayDataBase64 != null ? { displayDataBase64 } : {}),
+          },
+          (fraction) => patch(key, { progress: fraction }),
+        );
+        if (res.ok && res.upload) {
+          done += 1;
+          // The real row takes over from the progress row.
+          await queryClient.invalidateQueries({
+            queryKey: ["uploadImages"],
+          });
+          URL.revokeObjectURL(previewUrl);
+          setListUploadItems((prev) => prev.filter((it) => it.key !== key));
+        } else {
+          failed.push(file.name);
+          patch(key, { status: "error" });
+        }
       } catch {
         failed.push(file.name);
+        patch(key, { status: "error" });
       }
     }
-    void queryClient.invalidateQueries({ queryKey: ["uploadImages"] });
     if (failed.length > 0) {
       setSaveNotice(null);
       setSaveError(
@@ -17737,10 +17788,59 @@ export function App() {
                   <button type="button" onClick={() => void uploadsQuery.refetch()} className="ml-2 underline">再読み込み</button>
                 </p>
               )}
-              {uploadsQuery.data && uploadImages.length === 0 && (
+              {uploadsQuery.data && uploadImages.length === 0 && listUploadItems.length === 0 && (
                 <p className="px-3 py-2 text-sm text-[var(--dim)]">まだアップロードした画像がありません。</p>
               )}
               <ul>
+                {listUploadItems.map((it) => (
+                  <li key={`uploading-${it.key}`} className="border-b border-[var(--border)]">
+                    <div
+                      className="flex w-full items-center gap-2 px-3"
+                      role="status"
+                      aria-label={`アップロード中 ${it.fileName}`}
+                    >
+                      <span className="flex shrink-0 items-center gap-2 px-1">
+                        <span className="h-5 w-5 shrink-0" aria-hidden="true" />
+                        <img
+                          src={it.previewUrl}
+                          alt=""
+                          className="block h-16 w-16 shrink-0 object-cover opacity-60"
+                        />
+                      </span>
+                      <span className="min-w-0 flex-1 py-1">
+                        <span className="block truncate text-base font-bold leading-tight">
+                          {it.fileName}
+                        </span>
+                        {it.status === "error" ? (
+                          <span
+                            className="block text-xs leading-tight"
+                            style={{ color: "var(--err)" }}
+                          >
+                            アップロードできませんでした
+                          </span>
+                        ) : (
+                          <>
+                            <span className="mt-1 block h-2 w-full overflow-hidden rounded-full bg-[var(--surface-alt)]">
+                              <span
+                                className="block h-full rounded-full"
+                                style={{
+                                  width: `${Math.round(it.progress * 100)}%`,
+                                  backgroundColor: "var(--accent)",
+                                  transition: "width 0.15s linear",
+                                }}
+                              />
+                            </span>
+                            <span className={`block text-[10px] leading-tight text-[var(--dim)] ${MONO}`}>
+                              {it.status === "waiting"
+                                ? "待機中"
+                                : `アップロード中 ${Math.round(it.progress * 100)}%`}
+                            </span>
+                          </>
+                        )}
+                      </span>
+                    </div>
+                  </li>
+                ))}
                 {uploadImages.map((u) => {
                   const locked = isSourceUpload(u.id);
                   const isChecked = checkedUploadIds.includes(u.id);

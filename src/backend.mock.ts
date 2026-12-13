@@ -21,6 +21,17 @@ export async function callAction(
   return callMockAction(action, args);
 }
 
+export async function callActionWithUploadProgress(
+  action: string,
+  args: unknown,
+  onProgress: (fraction: number) => void,
+): Promise<unknown> {
+  onProgress(0.5);
+  const res = await callMockAction(action, args);
+  onProgress(1);
+  return res;
+}
+
 export async function fetchJson(path: string): Promise<unknown> {
   if (path === "/sdapi/v1/sd-models") return SD_MODELS;
   if (path === "/sdapi/v1/samplers") {

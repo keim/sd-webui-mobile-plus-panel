@@ -61,6 +61,46 @@ export async function callAction(
   return body;
 }
 
+// Same action POST via XMLHttpRequest so upload progress
+// (bytes sent / total) can be reported (keim 2026-12-14:
+// per-item progress in the upload list).
+export function callActionWithUploadProgress(
+  action: string,
+  args: unknown,
+  onProgress: (fraction: number) => void,
+): Promise<unknown> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", `./api/${action}`);
+    xhr.setRequestHeader("Content-Type", "application/json");
+    xhr.upload.onprogress = (e) => {
+      if (e.lengthComputable && e.total > 0) {
+        onProgress(Math.min(1, e.loaded / e.total));
+      }
+    };
+    xhr.onload = () => {
+      let body: unknown = null;
+      try {
+        body = JSON.parse(xhr.responseText);
+      } catch {
+        // Non-JSON body: only the status matters below.
+      }
+      if (xhr.status < 200 || xhr.status >= 300) {
+        reject(
+          new Error(
+            (body as { error?: string } | null)?.error ??
+              `HTTP ${xhr.status}`,
+          ),
+        );
+        return;
+      }
+      resolve(body);
+    };
+    xhr.onerror = () => reject(new Error("network error"));
+    xhr.send(JSON.stringify(args ?? {}));
+  });
+}
+
 export async function fetchJson(path: string): Promise<unknown> {
   const res = await fetch(path);
   if (!res.ok) throw new Error(`${path}: HTTP ${res.status}`);
