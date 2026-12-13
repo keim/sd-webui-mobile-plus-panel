@@ -72,15 +72,15 @@ const RESIZE_MODES = [
   { value: 3, label: "Latent" },
 ] as const;
 
-// Denoise slider stops (keim spec 2026-12-12): coarse outside
-// 0.28..0.72, 0.01 steps inside that range. The slider is
+// Denoise slider stops (keim spec 2026-12-13): coarse outside
+// 0.25..0.75, 0.01 steps inside that range. The slider is
 // index-based over this list; a stored value that is not a stop
 // (legacy saves) parks the thumb at the nearest stop and snaps
 // on the first move.
 const DENOISE_STEPS = [
-  0, 0.1, 0.15, 0.2, 0.25,
-  ...Array.from({ length: 45 }, (_, i) => (28 + i) / 100),
-  0.75, 0.8, 0.85, 0.9, 1,
+  0, 0.1, 0.2,
+  ...Array.from({ length: 51 }, (_, i) => (25 + i) / 100),
+  0.8, 0.9, 1,
 ];
 // Light-gray scale ticks drawn on the denoise slider track
 // (keim spec 2026-12-12).
@@ -1370,12 +1370,6 @@ function fmtTime(iso: string): string {
   });
 }
 
-function fmtBytes(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes < 0) return "—";
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
 
 // Display JPEG for an upload-library record (max 1280px on the
 // long edge, the same scale as a generation job's display JPEG),
@@ -10055,14 +10049,14 @@ export function App() {
                   const title = j.prompt ?? "";
                   return (
                   <li key={j.id} className="border-b border-[var(--border)]">
-                    <div className="flex w-full items-center gap-2 px-3 py-2" data-preview-row={previewing || undefined} style={previewing ? { backgroundColor: "var(--surface-alt)" } : undefined}>
+                    <div className="flex w-full items-center gap-2 px-3" data-preview-row={previewing || undefined} style={previewing ? { backgroundColor: "var(--surface-alt)" } : undefined}>
                       {/* The thumbnail is part of the
                           checkbox's tap target (keim
                           2026-12-06): it lives inside the
                           label, so tapping it toggles the
                           checkbox like the box itself. */}
                       <label
-                        className={`flex shrink-0 items-center gap-2 p-1 ${deletable && !locked ? "cursor-pointer" : ""}`}
+                        className={`flex shrink-0 items-center gap-2 px-1 ${deletable && !locked ? "cursor-pointer" : ""}`}
                         onClick={(e) => e.stopPropagation()}
                       >
                         <input
@@ -10092,9 +10086,9 @@ export function App() {
                         aria-label={`履歴 ${j.id}: ${title}（${statusLabel(j)}）`}
                       >
                         <span className="min-w-0 flex-1">
-                          <span className="block truncate text-sm font-medium">{title}</span>
-                          <span className={`mt-0.5 block text-xs text-[var(--dim)] ${MONO}`}>
-                            {`${jobModelLabel(j.model)} ・ ${j.width}×${j.height}${j.resultSeed != null ? ` ・ seed ${j.resultSeed}` : ""} ・ ${fmtTime(j.createdAt)}`}
+                          <span className="block truncate text-base font-bold leading-tight">{title}</span>
+                          <span className={`block truncate text-[10px] leading-tight text-[var(--dim)] ${MONO}`}>
+                            {`${jobModelLabel(j.model)} ・ ${j.width}×${j.height} ・ ${fmtTime(j.createdAt)}`}
                           </span>
                           {j.status === "failed" && (
                             <span className="mt-0.5 block text-xs" style={{ color: "var(--err)" }}>{j.error}</span>
@@ -10241,9 +10235,9 @@ export function App() {
         key={`folder-${item.rootRef}-${members[0]?.id ?? 0}`}
         className="border-b border-[var(--border)]"
       >
-        <div className="flex w-full items-center gap-2 px-3 py-2" data-preview-row={previewing || undefined} style={previewing ? { backgroundColor: "var(--surface-alt)" } : undefined}>
+        <div className="flex w-full items-center gap-2 px-3" data-preview-row={previewing || undefined} style={previewing ? { backgroundColor: "var(--surface-alt)" } : undefined}>
           <label
-            className={`flex shrink-0 items-center gap-2 p-1 ${checkable.length > 0 ? "cursor-pointer" : ""}`}
+            className={`flex shrink-0 items-center gap-2 px-1 ${checkable.length > 0 ? "cursor-pointer" : ""}`}
             onClick={(e) => e.stopPropagation()}
           >
             <input
@@ -10292,8 +10286,8 @@ export function App() {
             aria-label={`グループを開く（${rootLabel}・${members.length}件）`}
           >
             <span className="min-w-0 flex-1">
-              <span className="block truncate text-sm font-medium">{title}</span>
-              <span className="mt-0.5 block text-xs text-[var(--dim)]">
+              <span className="block truncate text-base font-bold leading-tight">{title}</span>
+              <span className="block truncate text-[10px] leading-tight text-[var(--dim)]">
                 {`グループ ・ ${members.length} 件 ・ 元画像 ${rootLabel}`}
               </span>
             </span>
@@ -11037,6 +11031,58 @@ export function App() {
           ? "保存の応答がタイムアウトしました。保存タブの一覧を再読み込みして、保存されたか確認してください。"
           : "保存できませんでした。通信状態を確認してください。",
       );
+    },
+    onSettled: () => {
+      void queryClient.invalidateQueries({ queryKey: ["savedImages"] });
+    },
+  });
+
+  // Bulk save from the list pane （選択保存， keim 2026-12-13):
+  // the checked generation jobs (completed ones) or uploads are
+  // saved into the saved-image area one by one, each with its
+  // own save index. Enabled only on the 生成 / アップロード
+  // tabs. Selection clears on completion.
+  const saveSelected = useMutation({
+    mutationFn: async (kind: "output" | "uploads") => {
+      const ids =
+        kind === "output"
+          ? checkedIds.filter(
+              (id) => history.find((j) => j.id === id)?.status === "completed",
+            )
+          : [...checkedUploadIds];
+      let saved = 0;
+      let failed = 0;
+      for (const id of ids) {
+        try {
+          const res =
+            kind === "output"
+              ? await api.saveJobImage({ jobId: id, index: nextSaveIndex() })
+              : await api.saveUploadImage({
+                  uploadId: id,
+                  index: nextSaveIndex(),
+                });
+          if (res.ok) saved++;
+          else failed++;
+        } catch {
+          failed++;
+        }
+      }
+      return { kind, saved, failed };
+    },
+    onSuccess: ({ kind, saved, failed }) => {
+      if (kind === "output") setCheckedIds([]);
+      else setCheckedUploadIds([]);
+      if (failed === 0) {
+        setSaveError(null);
+        setSaveNotice(`保存しました：${saved}件`);
+      } else {
+        setSaveNotice(null);
+        setSaveError(
+          saved > 0
+            ? `${saved}件を保存しましたが、${failed}件は保存できませんでした。`
+            : "保存できませんでした。通信状態を確認してください。",
+        );
+      }
     },
     onSettled: () => {
       void queryClient.invalidateQueries({ queryKey: ["savedImages"] });
@@ -17075,7 +17121,15 @@ export function App() {
                 the bottom panel (keim 2026-12-08). --- */}
             <div className="border-b border-[var(--border)] px-3 py-1.5">
               <div className="flex items-center gap-1.5">
-                <h2 className="mr-auto text-sm font-semibold">ファイルリスト</h2>
+                <h2 className="mr-auto text-sm font-semibold">
+                  {historyTab === "output"
+                    ? "生成履歴"
+                    : historyTab === "uploads"
+                      ? "アップロードファイル"
+                      : historyTab === "saved"
+                        ? "保存済みファイル"
+                        : "ダウンロード履歴（自動削除）"}
+                </h2>
               </div>
               {historyTab === "output" && activeGroup && (
                 <nav aria-label="パンくずリスト" className="mt-1.5 flex items-center gap-1 text-sm">
@@ -17160,9 +17214,9 @@ export function App() {
                     editorSel?.kind === "saved" && editorSel.id === s.id;
                   return (
                   <li key={s.id} className="border-b border-[var(--border)]">
-                    <div className="flex w-full items-center gap-2 px-3 py-2" data-preview-row={previewing || undefined} style={previewing ? { backgroundColor: "var(--surface-alt)" } : undefined}>
+                    <div className="flex w-full items-center gap-2 px-3" data-preview-row={previewing || undefined} style={previewing ? { backgroundColor: "var(--surface-alt)" } : undefined}>
                       <label
-                        className="flex shrink-0 cursor-pointer items-center gap-2 p-1"
+                        className="flex shrink-0 cursor-pointer items-center gap-2 px-1"
                         onClick={(e) => e.stopPropagation()}
                       >
                         <input
@@ -17188,9 +17242,9 @@ export function App() {
                         aria-label={`保存画像 ${s.name}`}
                       >
                         <span className="min-w-0 flex-1">
-                          <span className={`block truncate text-sm font-medium ${MONO}`}>{s.name}</span>
-                          <span className={`mt-0.5 block text-xs text-[var(--dim)] ${MONO}`}>
-                            {`seed ${s.seed}${s.sourceKind === "upload" ? " ・ アップロードから保存" : ""} ・ ${fmtTime(s.createdAt)}`}
+                          <span className={`block truncate text-base font-bold leading-tight ${MONO}`}>{s.name}</span>
+                          <span className={`block truncate text-[10px] leading-tight text-[var(--dim)] ${MONO}`}>
+                            {`${s.model ?? (s.sourceKind === "job" ? history.find((j) => j.id === s.sourceJobId)?.model : uploadImages.find((u) => u.id === s.sourceUploadId)?.model) ?? "-"} ・ ${s.width != null && s.height != null ? `${s.width}×${s.height}` : "-"} ・ ${fmtTime(s.createdAt)}`}
                           </span>
                         </span>
                       </button>
@@ -17288,7 +17342,7 @@ export function App() {
                   return (
                   <li
                     key={d.id}
-                    className="flex items-center gap-2 border-b border-[var(--border)] px-3 py-2"
+                    className="flex items-center gap-2 border-b border-[var(--border)] px-3"
                   >
                     <label className="flex shrink-0 cursor-pointer items-center gap-2">
                       <input
@@ -17308,9 +17362,9 @@ export function App() {
                       )}
                     </label>
                     <span className="min-w-0 flex-1">
-                      <span className={`block truncate text-sm font-medium ${MONO}`}>{d.fileName}</span>
-                      <span className={`mt-0.5 block text-xs text-[var(--dim)] ${MONO}`}>
-                        {`${(d.byteSize / 1024).toFixed(0)} KB ・ ${fmtTime(d.createdAt)}`}
+                      <span className={`block truncate text-base font-bold leading-tight ${MONO}`}>{d.fileName}</span>
+                      <span className={`block truncate text-[10px] leading-tight text-[var(--dim)] ${MONO}`}>
+                        {`${d.width != null && d.height != null ? `${d.width}×${d.height}` : "-"} ・ ${fmtTime(d.createdAt)}`}
                       </span>
                     </span>
                     {d.imageUrl && (
@@ -17356,9 +17410,9 @@ export function App() {
                     editorSel?.kind === "upload" && editorSel.id === u.id;
                   return (
                   <li key={u.id} className="border-b border-[var(--border)]">
-                    <div className="flex w-full items-center gap-2 px-3 py-2" data-preview-row={previewing || undefined} style={previewing ? { backgroundColor: "var(--surface-alt)" } : undefined}>
+                    <div className="flex w-full items-center gap-2 px-3" data-preview-row={previewing || undefined} style={previewing ? { backgroundColor: "var(--surface-alt)" } : undefined}>
                       <label
-                        className={`flex shrink-0 items-center gap-2 p-1 ${locked ? "" : "cursor-pointer"}`}
+                        className={`flex shrink-0 items-center gap-2 px-1 ${locked ? "" : "cursor-pointer"}`}
                         onClick={(e) => e.stopPropagation()}
                       >
                         <input
@@ -17388,9 +17442,9 @@ export function App() {
                         aria-label={`アップロード画像 ${u.fileName ?? u.storedName}`}
                       >
                         <span className="min-w-0 flex-1">
-                          <span className="block truncate text-sm font-medium">{u.fileName ?? u.storedName}</span>
-                          <span className={`mt-0.5 block text-xs text-[var(--dim)] ${MONO}`}>
-                            {`${fmtTime(u.createdAt)} ・ ${fmtBytes(u.byteSize)}`}
+                          <span className="block truncate text-base font-bold leading-tight">{u.fileName ?? u.storedName}</span>
+                          <span className={`block truncate text-[10px] leading-tight text-[var(--dim)] ${MONO}`}>
+                            {`${u.prompt?.split("\n")[0]?.trim() || "-"} ・ ${u.width != null && u.height != null ? `${u.width}×${u.height}` : "-"} ・ ${fmtTime(u.createdAt)}`}
                           </span>
                         </span>
                       </button>
@@ -17430,56 +17484,60 @@ export function App() {
                     role="tab"
                     aria-selected={historyTab === "output"}
                     onClick={() => setHistoryTab("output")}
-                    className="border border-[var(--border)] px-1.5 py-1 text-xs font-semibold whitespace-nowrap rounded-[var(--radius)]"
+                    className="flex flex-col items-center justify-center gap-0.5 border border-[var(--border)] px-1.5 py-1 text-[10px] font-semibold whitespace-nowrap rounded-[var(--radius)]"
                     style={
                       historyTab === "output"
                         ? { backgroundColor: "var(--accent)", color: "var(--accent-text)" }
                         : { backgroundColor: "var(--surface)", color: "var(--text)" }
                     }
                   >
-                    生成
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect width="18" height="18" x="3" y="3" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/></svg>
+                    <span>生成</span>
                   </button>
                   <button
                     type="button"
                     role="tab"
                     aria-selected={historyTab === "uploads"}
                     onClick={() => setHistoryTab("uploads")}
-                    className="border border-[var(--border)] px-1.5 py-1 text-xs font-semibold whitespace-nowrap rounded-[var(--radius)]"
+                    className="flex flex-col items-center justify-center gap-0.5 border border-[var(--border)] px-1.5 py-1 text-[10px] font-semibold whitespace-nowrap rounded-[var(--radius)]"
                     style={
                       historyTab === "uploads"
                         ? { backgroundColor: "var(--accent)", color: "var(--accent-text)" }
                         : { backgroundColor: "var(--surface)", color: "var(--text)" }
                     }
                   >
-                    アップロード
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m17 8-5-5-5 5"/><path d="M12 3v12"/></svg>
+                    <span>アップロード</span>
                   </button>
                   <button
                     type="button"
                     role="tab"
                     aria-selected={historyTab === "saved"}
                     onClick={() => setHistoryTab("saved")}
-                    className="border border-[var(--border)] px-1.5 py-1 text-xs font-semibold whitespace-nowrap rounded-[var(--radius)]"
+                    className="flex flex-col items-center justify-center gap-0.5 border border-[var(--border)] px-1.5 py-1 text-[10px] font-semibold whitespace-nowrap rounded-[var(--radius)]"
                     style={
                       historyTab === "saved"
                         ? { backgroundColor: "var(--accent)", color: "var(--accent-text)" }
                         : { backgroundColor: "var(--surface)", color: "var(--text)" }
                     }
                   >
-                    保存
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z"/></svg>
+                    <span>保存</span>
                   </button>
                   <button
                     type="button"
                     role="tab"
                     aria-selected={historyTab === "downloaded"}
                     onClick={() => setHistoryTab("downloaded")}
-                    className="border border-[var(--border)] px-1.5 py-1 text-xs font-semibold whitespace-nowrap rounded-[var(--radius)]"
+                    className="flex flex-col items-center justify-center gap-0.5 border border-[var(--border)] px-1.5 py-1 text-[10px] font-semibold whitespace-nowrap rounded-[var(--radius)]"
                     style={
                       historyTab === "downloaded"
                         ? { backgroundColor: "var(--accent)", color: "var(--accent-text)" }
                         : { backgroundColor: "var(--surface)", color: "var(--text)" }
                     }
                   >
-                    ダウンロード
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/><path d="M12 15V3"/></svg>
+                    <span>ダウンロード</span>
                   </button>
               </div>
               <div className="mt-2 flex items-center gap-2">
@@ -17512,7 +17570,7 @@ export function App() {
                           ? uploadImages.length === 0
                           : downloadedItems.length === 0
                   }
-                  className="h-full flex-1 rounded-full px-3 text-sm font-medium disabled:opacity-50"
+                  className="flex h-full flex-1 flex-col items-center justify-center gap-0.5 rounded-full px-2 text-[10px] font-medium whitespace-nowrap disabled:opacity-50"
                   style={{ color: "var(--text)" }}
                   aria-label={
                     (
@@ -17530,6 +17588,8 @@ export function App() {
                       : "全選択"
                   }
                 >
+                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m9 11 3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
+                  <span>
                   {(
                     historyTab === "output"
                       ? activeGroup
@@ -17543,6 +17603,33 @@ export function App() {
                   )
                     ? "全解除"
                     : "全選択"}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (historyTab === "output" || historyTab === "uploads") {
+                      saveSelected.mutate(historyTab);
+                    }
+                  }}
+                  disabled={
+                    saveSelected.isPending ||
+                    (historyTab === "output"
+                      ? !checkedIds.some(
+                          (id) =>
+                            history.find((j) => j.id === id)?.status ===
+                            "completed",
+                        )
+                      : historyTab === "uploads"
+                        ? checkedUploadIds.length === 0
+                        : true)
+                  }
+                  className="flex h-full flex-1 flex-col items-center justify-center gap-0.5 rounded-full px-2 text-[10px] font-medium whitespace-nowrap disabled:opacity-50"
+                  style={{ color: "var(--text)" }}
+                  aria-label={`選択保存（${historyTab === "output" ? checkedIds.length : historyTab === "uploads" ? checkedUploadIds.length : 0}）`}
+                >
+                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><path d="M17 21v-8H7v8"/><path d="M7 3v5h8"/></svg>
+                  <span>{`選択保存（${historyTab === "output" ? checkedIds.length : historyTab === "uploads" ? checkedUploadIds.length : 0}）`}</span>
                 </button>
                 <button
                   type="button"
@@ -17564,7 +17651,7 @@ export function App() {
                           ? checkedUploadIds.length === 0 || deleteUploads.isPending
                           : checkedDownloadedIds.length === 0 || deleteDownloaded.isPending
                   }
-                  className="h-full flex-1 rounded-full px-3 text-sm font-medium disabled:opacity-50"
+                  className="flex h-full flex-1 flex-col items-center justify-center gap-0.5 rounded-full px-2 text-[10px] font-medium whitespace-nowrap disabled:opacity-50"
                   style={{ color: "var(--err)" }}
                   aria-label={
                     historyTab === "output"
@@ -17576,7 +17663,8 @@ export function App() {
                           : `ダウンロードファイルの選択削除（${checkedDownloadedIds.length}）`
                   }
                 >
-                  {`選択削除（${historyTab === "output" ? checkedIds.length : historyTab === "saved" ? checkedSavedIds.length : historyTab === "uploads" ? checkedUploadIds.length : checkedDownloadedIds.length}）`}
+                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
+                  <span>{`選択削除（${historyTab === "output" ? checkedIds.length : historyTab === "saved" ? checkedSavedIds.length : historyTab === "uploads" ? checkedUploadIds.length : checkedDownloadedIds.length}）`}</span>
                 </button>
                 </div>
               </div>

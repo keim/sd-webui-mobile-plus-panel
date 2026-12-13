@@ -205,6 +205,10 @@ export interface DownloadedFileView {
   // client-side exports, e.g. the process pane's).
   sourceKey: string | null;
   byteSize: number;
+  // Natural pixel dimensions (null when unreadable or recorded
+  // before dimensions were stored, 2026-12-13).
+  width: number | null;
+  height: number | null;
   imageUrl: string | null;
   thumbUrl: string | null;
   createdAt: string;

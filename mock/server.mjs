@@ -351,7 +351,8 @@ function uploadView(u) {
 function downloadedView(d) {
   return {
     id: d.id, fileName: d.fileName, sourceKey: d.sourceKey,
-    byteSize: d.byteSize, imageUrl: fileUrl(d.imageKey),
+    byteSize: d.byteSize, width: d.width ?? null, height: d.height ?? null,
+    imageUrl: fileUrl(d.imageKey),
     thumbUrl: fileUrl(thumbKeyOf(d.imageKey)),
     createdAt: d.createdAt,
   };
@@ -945,6 +946,9 @@ const ACTIONS = {
     const row = {
       id, fileName, sourceKey: args.sourceKey ?? null,
       imageKey, byteSize: bytes.length, createdAt: nowIso(),
+      // PNG IHDR dimensions (the mock's fixtures are PNG).
+      width: bytes.length > 24 && bytes[1] === 0x50 ? bytes.readUInt32BE(16) : null,
+      height: bytes.length > 24 && bytes[1] === 0x50 ? bytes.readUInt32BE(20) : null,
     };
     state.downloaded.set(id, row);
     return { ok: true, item: downloadedView(row) };
