@@ -3421,6 +3421,11 @@ export function App() {
   // (declared here: the crop-overlay effect reads it to hide
   // the mask checkerboard while the result is displayed).
   const [inpaintHasResult, setInpaintHasResult] = useState(false);
+  // Process-inpaint denoise: independent of the main pane's
+  // value, initial 0.5 (keim 2026-12-13). Session state.
+  const [inpaintDenoise, setInpaintDenoise] = useState("0.5");
+  const [inpaintDenoisePopupOpen, setInpaintDenoisePopupOpen] = useState(false);
+  const [inpaintFillPopupOpen, setInpaintFillPopupOpen] = useState(false);
   // While a filter function is selected, the process area's
   // bottom inset grows so the area ends at the slider popup's
   // top edge (the "display area", keim 2026-12-06); null
@@ -5823,6 +5828,12 @@ export function App() {
       setCropUsable(true);
       return;
     }
+    // An unclosed polygon counts as NO selection (keim
+    // 2026-12-13).
+    if (!cropClosedRef.current || cropPointsRef.current.length < 3) {
+      setCropUsable(false);
+      return;
+    }
     const bb = cropPolygonBBox(cropPointsRef.current);
     setCropUsable(bb.maxX - bb.minX > 0 && bb.maxY - bb.minY > 0);
   }
@@ -8035,6 +8046,8 @@ export function App() {
     setFilterPreviewDims(null);
     setFilterFunc(null);
     setFilterBypass(false);
+    setInpaintDenoisePopupOpen(false);
+    setInpaintFillPopupOpen(false);
   }
 
   // 色補正： the suspended 色調 panel's four sliders
@@ -8344,29 +8357,20 @@ export function App() {
     return bb.maxX - bb.minX > 0 && bb.maxY - bb.minY > 0;
   }
 
-  // Selecting a filter function with no selection selects
-  // the whole layer FOR REAL (keim 2026-12-10): an actual
-  // selection is created, shown, and shared with the crop
-  // tool like any other.
+  // Selecting a filter function with no selection (an
+  // unclosed polygon counts as none) selects the whole
+  // layer as a POLYGON selection (keim 2026-12-13).
+  // Merely entering the filter tool changes nothing, and
+  // inpaint never auto-selects.
   function ensureFilterSelection() {
     if (hasUsableSelection()) return;
     const cur = drawCurrentRef.current;
     if (!cur) return;
-    const whole = document.createElement("canvas");
-    whole.width = cur.width;
-    whole.height = cur.height;
-    const wctx = whole.getContext("2d");
-    if (!wctx) return;
-    wctx.fillStyle = "#ffffff";
-    wctx.fillRect(0, 0, whole.width, whole.height);
-    cropMaskRef.current = {
-      image: whole,
-      x: 0,
-      y: 0,
-      w: cur.width,
-      h: cur.height,
-    };
-    cropPointsRef.current = [];
+    cropMaskRef.current = null;
+    cropPointsRef.current = rectSelectionPoints(
+      { x: 0, y: 0 },
+      { x: cur.width, y: cur.height },
+    );
     cropClosedRef.current = true;
     setCropClosed(true);
     updateCropUsable();
@@ -8822,7 +8826,17 @@ export function App() {
 
   function startInpaint() {
     closeFilterSession();
-    ensureFilterSelection();
+    // No auto-selection in inpaint (keim 2026-12-13): with
+    // no selection it stays unselected; an unclosed polygon
+    // is reset, a closed polygon / mask selection carries
+    // over as-is.
+    if (!hasUsableSelection() && cropPointsRef.current.length > 0) {
+      cropPointsRef.current = [];
+      cropClosedRef.current = false;
+      setCropClosed(false);
+      updateCropUsable();
+      renderCropOverlay();
+    }
     // The inpaint prompt is remembered independently of the
     // main prompt (keim 2026-12-11); it is not reset here.
     setFilterFunc("inpaint");
@@ -8914,12 +8928,16 @@ export function App() {
       maskBlur: blur,
       invert: invert ? 1 : 0,
       inpaintingFill,
+      inpaintFullRes,
+      inpaintFullResPadding: Number(inpaintFullResPadding) || 32,
       steps: Number(steps) || 20,
       cfg: Number(cfg) || 7,
       sampler,
       scheduler,
       checkpoint: activeTemplate.model,
-      denoisingStrength: Number(editorDenoise) || 0.5,
+      denoisingStrength: Number.isNaN(Number(inpaintDenoise))
+        ? 0.5
+        : Number(inpaintDenoise),
     });
   }
 
@@ -11964,6 +11982,236 @@ export function App() {
               </button>
           </div>
   );
+
+
+  // The process pane's inpaint lower row (keim 2026-12-13):
+  // 選択範囲 / ブラー / デノイズ / 処理範囲 / 埋め方.
+  // 処理範囲 and 埋め方 are the parameter pane's values
+  // (shared state, settings-persisted); デノイズ is
+  // independent of the main pane (initial 0.5) with the
+  // same stepped slider popup.
+  const renderProcessInpaintPanel = () => {
+    const fillLabels = ["塗りつぶし", "オリジナル", "潜在ノイズ", "潜在（空）"];
+    const cellCls =
+      "flex flex-col items-center justify-center gap-0.5 px-1 py-0";
+    const labelCls = "text-xs font-semibold leading-none";
+    const valueCls = "text-sm font-semibold leading-tight whitespace-nowrap";
+    return (
+      <div
+        className="relative grid shrink-0 border-t border-[var(--border)] bg-[var(--surface)]"
+        role="group"
+        aria-label="Inpaintパラメータ"
+        style={{ gridTemplateColumns: "1fr 1fr 1fr 1fr 1fr" }}
+      >
+        {maskBlurPopupOpen && (
+          <div
+            className="absolute inset-x-2 z-20 grid grid-cols-4 border border-[var(--border)] bg-[var(--surface)] py-1"
+            role="group"
+            aria-label="ブラーの選択"
+            style={{ bottom: "4rem" }}
+          >
+            {MASK_BLUR_SIZES.map((v) => {
+              const selected = (Number(maskBlur) || 0) === v;
+              return (
+                <button
+                  key={v}
+                  type="button"
+                  aria-label={`ブラー ${v}`}
+                  aria-pressed={selected}
+                  onClick={() => {
+                    markSettingsImmediate();
+                    setMaskBlur(String(v));
+                    setMaskBlurPopupOpen(false);
+                    setMaskBlurChanging(false);
+                  }}
+                  className="flex w-full items-center justify-center px-1 py-0 text-center"
+                  style={{
+                    minHeight: "2.5rem",
+                    fontWeight: selected ? 700 : 400,
+                    backgroundColor: selected
+                      ? "var(--surface-alt)"
+                      : undefined,
+                  }}
+                >
+                  <span className="text-xs">{v}</span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+        {inpaintDenoisePopupOpen && (
+          <div
+            className="absolute inset-x-2 z-20 border border-[var(--border)] bg-[var(--surface)] px-3 py-2"
+            role="dialog"
+            aria-label="インペイント デノイズ設定"
+            style={{ bottom: "4rem" }}
+          >
+            <label
+              htmlFor="inpaint-denoise-slider"
+              className="flex items-center justify-between text-sm"
+            >
+              <span>denoise（inpaint）</span>
+              <span className={MONO}>{inpaintDenoise}</span>
+            </label>
+            <div className="relative">
+              {DENOISE_TICKS.map((tick) => {
+                const frac =
+                  denoiseStepIndex(String(tick)) /
+                  (DENOISE_STEPS.length - 1);
+                return (
+                  <span
+                    key={tick}
+                    aria-hidden="true"
+                    data-denoise-tick={tick}
+                    className="pointer-events-none absolute top-1/2"
+                    style={{
+                      left: `calc(8px + (100% - 16px) * ${frac})`,
+                      width: 2,
+                      height: 12,
+                      backgroundColor: "#c9c9c9",
+                      transform: "translate(-50%, -50%)",
+                    }}
+                  />
+                );
+              })}
+              <input
+                id="inpaint-denoise-slider"
+                aria-label="インペイント デノイズ値"
+                type="range"
+                min={0}
+                max={DENOISE_STEPS.length - 1}
+                step={1}
+                value={denoiseStepIndex(inpaintDenoise)}
+                onChange={(e) =>
+                  setInpaintDenoise(
+                    String(DENOISE_STEPS[Number(e.target.value)] ?? 0.5),
+                  )
+                }
+                className="relative w-full"
+              />
+            </div>
+          </div>
+        )}
+        {inpaintFillPopupOpen && (
+          <div
+            className="absolute inset-x-2 z-20 grid grid-cols-4 border border-[var(--border)] bg-[var(--surface)] py-1"
+            role="group"
+            aria-label="埋め方の選択"
+            style={{ bottom: "4rem" }}
+          >
+            {fillLabels.map((label, v) => {
+              const selected = inpaintingFill === v;
+              return (
+                <button
+                  key={v}
+                  type="button"
+                  aria-label={`埋め方 ${label}`}
+                  aria-pressed={selected}
+                  onClick={() => {
+                    markSettingsImmediate();
+                    setInpaintingFill(v);
+                    setInpaintFillPopupOpen(false);
+                  }}
+                  className="flex w-full items-center justify-center px-1 py-0 text-center"
+                  style={{
+                    minHeight: "2.5rem",
+                    fontWeight: selected ? 700 : 400,
+                    backgroundColor: selected
+                      ? "var(--surface-alt)"
+                      : undefined,
+                  }}
+                >
+                  <span className="text-xs">{label}</span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+        <button
+          type="button"
+          aria-label="選択範囲の切り替え"
+          aria-pressed={maskMode === "not masked"}
+          onClick={() => {
+            markSettingsImmediate();
+            setMaskMode((prev) =>
+              prev === "masked" ? "not masked" : "masked",
+            );
+          }}
+          className={cellCls}
+          style={{ minHeight: "3.25rem" }}
+        >
+          <span className={labelCls}>選択範囲</span>
+          <span className={`${valueCls} ${MONO}`}>
+            {maskMode === "not masked" ? "outside" : "inside"}
+          </span>
+        </button>
+        <button
+          type="button"
+          aria-label="ブラー"
+          aria-pressed={maskBlurPopupOpen}
+          onClick={() => {
+            setInpaintDenoisePopupOpen(false);
+            setInpaintFillPopupOpen(false);
+            setMaskBlurChanging(!maskBlurPopupOpen);
+            setMaskBlurPopupOpen((v) => !v);
+          }}
+          className={cellCls}
+          style={{ minHeight: "3.25rem" }}
+        >
+          <span className={labelCls}>ブラー</span>
+          <span className={valueCls}>{maskBlur}</span>
+        </button>
+        <button
+          type="button"
+          aria-label="デノイズ"
+          aria-pressed={inpaintDenoisePopupOpen}
+          onClick={() => {
+            setMaskBlurPopupOpen(false);
+            setMaskBlurChanging(false);
+            setInpaintFillPopupOpen(false);
+            setInpaintDenoisePopupOpen((v) => !v);
+          }}
+          className={cellCls}
+          style={{ minHeight: "3.25rem" }}
+        >
+          <span className={labelCls}>デノイズ</span>
+          <span className={`${valueCls} ${MONO}`}>{inpaintDenoise}</span>
+        </button>
+        <button
+          type="button"
+          aria-label="処理範囲の切り替え"
+          aria-pressed={inpaintFullRes}
+          onClick={() => {
+            markSettingsImmediate();
+            setInpaintFullRes(!inpaintFullRes);
+          }}
+          className={cellCls}
+          style={{ minHeight: "3.25rem" }}
+        >
+          <span className={labelCls}>処理範囲</span>
+          <span className={valueCls}>
+            {inpaintFullRes ? "周辺のみ" : "全体"}
+          </span>
+        </button>
+        <button
+          type="button"
+          aria-label="埋め方"
+          aria-pressed={inpaintFillPopupOpen}
+          onClick={() => {
+            setMaskBlurPopupOpen(false);
+            setMaskBlurChanging(false);
+            setInpaintDenoisePopupOpen(false);
+            setInpaintFillPopupOpen((v) => !v);
+          }}
+          className={cellCls}
+          style={{ minHeight: "3.25rem" }}
+        >
+          <span className={labelCls}>埋め方</span>
+          <span className={valueCls}>{fillLabels[inpaintingFill]}</span>
+        </button>
+      </div>
+    );
+  };
 
   const backToEditorButton = renderBackToEditorButton(2.25);
   const inpaintBackToEditorButton = renderBackToEditorButton(3.375);
@@ -15633,7 +15881,8 @@ export function App() {
                           disabled={
                             sdInpaint.isPending ||
                             !activePainted ||
-                            !activeVisible
+                            !activeVisible ||
+                            !cropUsable
                           }
                           onClick={() => runInpaint()}
                           className="flex items-center justify-center px-1 py-0 font-semibold disabled:opacity-50"
@@ -15664,7 +15913,7 @@ export function App() {
                         className="absolute inset-x-0 z-10"
                         style={{ bottom: "4.25rem" }}
                       >
-                        {renderInpaintParamPanel()}
+                        {renderProcessInpaintPanel()}
                       </div>
                     </>
                   )}

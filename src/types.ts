@@ -347,6 +347,8 @@ export interface Actions {
       maskBlur: number;
       invert: number;
       inpaintingFill: number;
+      inpaintFullRes: boolean;
+      inpaintFullResPadding: number;
       steps: number;
       cfg: number;
       sampler: string;

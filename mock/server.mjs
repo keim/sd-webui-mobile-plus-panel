@@ -613,7 +613,12 @@ const ACTIONS = {
     return { ok: true };
   },
   sdInpaint: async (args) => {
-    state.lastSdInpaint = { prompt: args.prompt, negativePrompt: args.negativePrompt };
+    state.lastSdInpaint = {
+      prompt: args.prompt, negativePrompt: args.negativePrompt,
+      denoisingStrength: args.denoisingStrength,
+      inpaintingFill: args.inpaintingFill,
+      inpaintFullRes: args.inpaintFullRes,
+    };
     if (!args.imageBase64 || !args.maskBase64) {
       return { ok: false, error: "image and mask required" };
     }
