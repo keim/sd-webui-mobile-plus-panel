@@ -73,13 +73,13 @@ const RESIZE_MODES = [
 ] as const;
 
 // Denoise slider stops (keim spec 2026-12-13): coarse outside
-// 0.25..0.75, 0.01 steps inside that range. The slider is
+// 0.25..0.75, 0.025 steps inside that range. The slider is
 // index-based over this list; a stored value that is not a stop
 // (legacy saves) parks the thumb at the nearest stop and snaps
 // on the first move.
 const DENOISE_STEPS = [
   0, 0.1, 0.2,
-  ...Array.from({ length: 51 }, (_, i) => (25 + i) / 100),
+  ...Array.from({ length: 21 }, (_, i) => (250 + 25 * i) / 1000),
   0.8, 0.9, 1,
 ];
 // Light-gray scale ticks drawn on the denoise slider track
