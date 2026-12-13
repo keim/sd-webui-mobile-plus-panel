@@ -84,7 +84,7 @@ const DENOISE_STEPS = [
 ];
 // Light-gray scale ticks drawn on the denoise slider track
 // (keim spec 2026-12-12).
-const DENOISE_TICKS = [0.3, 0.4, 0.5, 0.6, 0.7];
+const DENOISE_TICKS = [0.1, 0.3, 0.4, 0.5, 0.6, 0.7, 0.9];
 function denoiseStepIndex(value: string): number {
   const v = Number(value);
   if (!Number.isFinite(v)) return DENOISE_STEPS.indexOf(0.5);
@@ -10087,8 +10087,10 @@ export function App() {
                       >
                         <span className="min-w-0 flex-1">
                           <span className="block truncate text-base font-bold leading-tight">{title}</span>
-                          <span className={`block truncate text-[10px] leading-tight text-[var(--dim)] ${MONO}`}>
-                            {`${jobModelLabel(j.model)} ・ ${j.width}×${j.height} ・ ${fmtTime(j.createdAt)}`}
+                          <span className={`block text-[10px] leading-tight text-[var(--dim)] ${MONO}`}>
+                            {[jobModelLabel(j.model), `${j.width}×${j.height}`, fmtTime(j.createdAt)].map((t, i) => (
+                              <span key={i} className="block truncate">{t}</span>
+                            ))}
                           </span>
                           {j.status === "failed" && (
                             <span className="mt-0.5 block text-xs" style={{ color: "var(--err)" }}>{j.error}</span>
@@ -10287,8 +10289,10 @@ export function App() {
           >
             <span className="min-w-0 flex-1">
               <span className="block truncate text-base font-bold leading-tight">{title}</span>
-              <span className="block truncate text-[10px] leading-tight text-[var(--dim)]">
-                {`グループ ・ ${members.length} 件 ・ 元画像 ${rootLabel}`}
+              <span className="block text-[10px] leading-tight text-[var(--dim)]">
+                {["グループ", `${members.length} 件`, `元画像 ${rootLabel}`].map((t, i) => (
+                  <span key={i} className="block truncate">{t}</span>
+                ))}
               </span>
             </span>
             <svg
@@ -17243,8 +17247,14 @@ export function App() {
                       >
                         <span className="min-w-0 flex-1">
                           <span className={`block truncate text-base font-bold leading-tight ${MONO}`}>{s.name}</span>
-                          <span className={`block truncate text-[10px] leading-tight text-[var(--dim)] ${MONO}`}>
-                            {`${s.model ?? (s.sourceKind === "job" ? history.find((j) => j.id === s.sourceJobId)?.model : uploadImages.find((u) => u.id === s.sourceUploadId)?.model) ?? "-"} ・ ${s.width != null && s.height != null ? `${s.width}×${s.height}` : "-"} ・ ${fmtTime(s.createdAt)}`}
+                          <span className={`block text-[10px] leading-tight text-[var(--dim)] ${MONO}`}>
+                            {[
+                              s.model ?? (s.sourceKind === "job" ? history.find((j) => j.id === s.sourceJobId)?.model : uploadImages.find((u) => u.id === s.sourceUploadId)?.model) ?? "-",
+                              s.width != null && s.height != null ? `${s.width}×${s.height}` : "-",
+                              fmtTime(s.createdAt),
+                            ].map((t, i) => (
+                              <span key={i} className="block truncate">{t}</span>
+                            ))}
                           </span>
                         </span>
                       </button>
@@ -17363,8 +17373,13 @@ export function App() {
                     </label>
                     <span className="min-w-0 flex-1">
                       <span className={`block truncate text-base font-bold leading-tight ${MONO}`}>{d.fileName}</span>
-                      <span className={`block truncate text-[10px] leading-tight text-[var(--dim)] ${MONO}`}>
-                        {`${d.width != null && d.height != null ? `${d.width}×${d.height}` : "-"} ・ ${fmtTime(d.createdAt)}`}
+                      <span className={`block text-[10px] leading-tight text-[var(--dim)] ${MONO}`}>
+                        {[
+                          d.width != null && d.height != null ? `${d.width}×${d.height}` : "-",
+                          fmtTime(d.createdAt),
+                        ].map((t, i) => (
+                          <span key={i} className="block truncate">{t}</span>
+                        ))}
                       </span>
                     </span>
                     {d.imageUrl && (
@@ -17443,8 +17458,14 @@ export function App() {
                       >
                         <span className="min-w-0 flex-1">
                           <span className="block truncate text-base font-bold leading-tight">{u.fileName ?? u.storedName}</span>
-                          <span className={`block truncate text-[10px] leading-tight text-[var(--dim)] ${MONO}`}>
-                            {`${u.prompt?.split("\n")[0]?.trim() || "-"} ・ ${u.width != null && u.height != null ? `${u.width}×${u.height}` : "-"} ・ ${fmtTime(u.createdAt)}`}
+                          <span className={`block text-[10px] leading-tight text-[var(--dim)] ${MONO}`}>
+                            {[
+                              u.prompt?.split("\n")[0]?.trim() || "-",
+                              u.width != null && u.height != null ? `${u.width}×${u.height}` : "-",
+                              fmtTime(u.createdAt),
+                            ].map((t, i) => (
+                              <span key={i} className="block truncate">{t}</span>
+                            ))}
                           </span>
                         </span>
                       </button>

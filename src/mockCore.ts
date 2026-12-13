@@ -779,7 +779,7 @@ const ACTIONS: Record<string, (args: Rec) => Promise<unknown>> = {
       resizeMode: srcJob?.resizeMode ?? null,
       loraHashes: srcJob?.loraHashes ?? srcUpload?.loraHashes ?? srcSaved?.params?.loraHashes ?? null,
       payload: null, maskSent: false,
-      resultSeed: srcJob?.resultSeed ?? srcUpload?.resultSeed ?? srcSaved?.seed ?? null,
+      resultSeed: srcJob?.resultSeed ?? srcUpload?.resultSeed ?? srcSaved?.seed ?? id,
       imageKey: `jobs/${id}.png`, displayKey: `jobs/${id}.display.jpg`,
       usedParams: JSON.stringify({
         edited: true,
