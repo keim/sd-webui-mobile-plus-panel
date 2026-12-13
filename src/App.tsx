@@ -3516,7 +3516,11 @@ export function App() {
   // value, initial 0.5 (keim 2026-12-13). Session state.
   const [inpaintDenoise, setInpaintDenoise] = useState("0.5");
   const [inpaintDenoisePopupOpen, setInpaintDenoisePopupOpen] = useState(false);
-  const [inpaintFillPopupOpen, setInpaintFillPopupOpen] = useState(false);
+  // Inpaint tool panel buttons (外挿縦/外挿横/顔認識/消しゴム):
+  // UI only for now (keim 2026-12-14), independent toggles.
+  const [inpaintToolUi, setInpaintToolUi] = useState<
+    Record<string, boolean>
+  >({});
   // While a filter function is selected, the process area's
   // bottom inset grows so the area ends at the slider popup's
   // top edge (the "display area", keim 2026-12-06); null
@@ -8138,7 +8142,6 @@ export function App() {
     setFilterFunc(null);
     setFilterBypass(false);
     setInpaintDenoisePopupOpen(false);
-    setInpaintFillPopupOpen(false);
   }
 
   // 色補正： the suspended 色調 panel's four sliders
@@ -12078,14 +12081,13 @@ export function App() {
   );
 
 
-  // The process pane's inpaint lower row (keim 2026-12-13):
-  // 選択範囲 / ブラー / デノイズ / 処理範囲 / 埋め方.
-  // 処理範囲 and 埋め方 are the parameter pane's values
-  // (shared state, settings-persisted); デノイズ is
-  // independent of the main pane (initial 0.5) with the
-  // same stepped slider popup.
+  // The lower row of the inpaint prompt popup (keim
+  // 2026-12-14): 選択範囲 / 処理範囲 / ブラー / デノイズ at
+  // 1:1:1:1. 処理範囲 is the parameter pane's value
+  // (shared, settings-persisted); デノイズ is independent
+  // of the main pane (initial 0.5). 埋め方 lives only in
+  // the parameter pane now.
   const renderProcessInpaintPanel = () => {
-    const fillLabels = ["塗りつぶし", "オリジナル", "潜在ノイズ", "潜在（空）"];
     const cellCls =
       "flex flex-col items-center justify-center gap-0.5 px-1 py-0";
     const labelCls = "text-xs font-semibold leading-none";
@@ -12095,14 +12097,14 @@ export function App() {
         className="relative grid shrink-0 border-t border-[var(--border)] bg-[var(--surface)]"
         role="group"
         aria-label="Inpaintパラメータ"
-        style={{ gridTemplateColumns: "1fr 1fr 1fr 1fr 1fr" }}
+        style={{ gridTemplateColumns: "1fr 1fr 1fr 1fr" }}
       >
         {maskBlurPopupOpen && (
           <div
             className="absolute inset-x-2 z-40 grid grid-cols-4 border border-[var(--border)] bg-[var(--surface)] py-1"
             role="group"
             aria-label="ブラーの選択"
-            style={{ bottom: "4rem" }}
+            style={{ bottom: "calc(100% + 0.25rem)" }}
           >
             {MASK_BLUR_SIZES.map((v) => {
               const selected = (Number(maskBlur) || 0) === v;
@@ -12138,7 +12140,7 @@ export function App() {
             className="absolute inset-x-2 z-40 border border-[var(--border)] bg-[var(--surface)] px-3 py-2"
             role="dialog"
             aria-label="インペイント デノイズ設定"
-            style={{ bottom: "4rem" }}
+            style={{ bottom: "calc(100% + 0.25rem)" }}
           >
             <label
               htmlFor="inpaint-denoise-slider"
@@ -12186,41 +12188,6 @@ export function App() {
             </div>
           </div>
         )}
-        {inpaintFillPopupOpen && (
-          <div
-            className="absolute inset-x-2 z-40 grid grid-cols-4 border border-[var(--border)] bg-[var(--surface)] py-1"
-            role="group"
-            aria-label="埋め方の選択"
-            style={{ bottom: "4rem" }}
-          >
-            {fillLabels.map((label, v) => {
-              const selected = inpaintingFill === v;
-              return (
-                <button
-                  key={v}
-                  type="button"
-                  aria-label={`埋め方 ${label}`}
-                  aria-pressed={selected}
-                  onClick={() => {
-                    markSettingsImmediate();
-                    setInpaintingFill(v);
-                    setInpaintFillPopupOpen(false);
-                  }}
-                  className="flex w-full items-center justify-center px-1 py-0 text-center"
-                  style={{
-                    minHeight: "2.5rem",
-                    fontWeight: selected ? 700 : 400,
-                    backgroundColor: selected
-                      ? "var(--surface-alt)"
-                      : undefined,
-                  }}
-                >
-                  <span className="text-xs">{label}</span>
-                </button>
-              );
-            })}
-          </div>
-        )}
         <button
           type="button"
           aria-label="選択範囲の切り替え"
@@ -12241,38 +12208,6 @@ export function App() {
         </button>
         <button
           type="button"
-          aria-label="ブラー"
-          aria-pressed={maskBlurPopupOpen}
-          onClick={() => {
-            setInpaintDenoisePopupOpen(false);
-            setInpaintFillPopupOpen(false);
-            setMaskBlurChanging(!maskBlurPopupOpen);
-            setMaskBlurPopupOpen((v) => !v);
-          }}
-          className={cellCls}
-          style={{ minHeight: "3.25rem" }}
-        >
-          <span className={labelCls}>ブラー</span>
-          <span className={valueCls}>{maskBlur}</span>
-        </button>
-        <button
-          type="button"
-          aria-label="デノイズ"
-          aria-pressed={inpaintDenoisePopupOpen}
-          onClick={() => {
-            setMaskBlurPopupOpen(false);
-            setMaskBlurChanging(false);
-            setInpaintFillPopupOpen(false);
-            setInpaintDenoisePopupOpen((v) => !v);
-          }}
-          className={cellCls}
-          style={{ minHeight: "3.25rem" }}
-        >
-          <span className={labelCls}>デノイズ</span>
-          <span className={`${valueCls} ${MONO}`}>{inpaintDenoise}</span>
-        </button>
-        <button
-          type="button"
           aria-label="処理範囲の切り替え"
           aria-pressed={inpaintFullRes}
           onClick={() => {
@@ -12289,20 +12224,103 @@ export function App() {
         </button>
         <button
           type="button"
-          aria-label="埋め方"
-          aria-pressed={inpaintFillPopupOpen}
+          aria-label="ブラー"
+          aria-pressed={maskBlurPopupOpen}
           onClick={() => {
-            setMaskBlurPopupOpen(false);
-            setMaskBlurChanging(false);
             setInpaintDenoisePopupOpen(false);
-            setInpaintFillPopupOpen((v) => !v);
+            setMaskBlurChanging(!maskBlurPopupOpen);
+            setMaskBlurPopupOpen((v) => !v);
           }}
           className={cellCls}
           style={{ minHeight: "3.25rem" }}
         >
-          <span className={labelCls}>埋め方</span>
-          <span className={valueCls}>{fillLabels[inpaintingFill]}</span>
+          <span className={labelCls}>ブラー</span>
+          <span className={valueCls}>{maskBlur}</span>
         </button>
+        <button
+          type="button"
+          aria-label="デノイズ"
+          aria-pressed={inpaintDenoisePopupOpen}
+          onClick={() => {
+            setMaskBlurPopupOpen(false);
+            setMaskBlurChanging(false);
+            setInpaintDenoisePopupOpen((v) => !v);
+          }}
+          className={cellCls}
+          style={{ minHeight: "3.25rem" }}
+        >
+          <span className={labelCls}>デノイズ</span>
+          <span className={`${valueCls} ${MONO}`}>{inpaintDenoise}</span>
+        </button>
+      </div>
+    );
+  };
+
+  // The inpaint tool panel (keim 2026-12-14): 1 row x 4,
+  // icon + label. UI only — toggles have no function yet.
+  const renderInpaintToolPanel = () => {
+    const tools: { id: string; label: string; icon: ReactNode }[] = [
+      {
+        id: "outpaintV",
+        label: "外挿縦",
+        icon: (
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 3v18"/><path d="m8 7 4-4 4 4"/><path d="m8 17 4 4 4-4"/></svg>
+        ),
+      },
+      {
+        id: "outpaintH",
+        label: "外挿横",
+        icon: (
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3 12h18"/><path d="m7 8-4 4 4 4"/><path d="m17 8 4 4-4 4"/></svg>
+        ),
+      },
+      {
+        id: "faceDetect",
+        label: "顔認識",
+        icon: (
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/><circle cx="12" cy="10" r="3"/><path d="M7 21c.6-2.4 2.6-4 5-4s4.4 1.6 5 4"/></svg>
+        ),
+      },
+      {
+        id: "eraser",
+        label: "消しゴム",
+        icon: (
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m7 21-4.3-4.3c-1-1-1-2.5 0-3.4l9.6-9.6c1-1 2.5-1 3.4 0l5.6 5.6c1 1 1 2.5 0 3.4L13 21"/><path d="M22 21H7"/><path d="m5 11 9 9"/></svg>
+        ),
+      },
+    ];
+    return (
+      <div
+        className="grid shrink-0 border-t border-[var(--border)] bg-[var(--surface)]"
+        role="group"
+        aria-label="インペイントパネル"
+        style={{ gridTemplateColumns: "1fr 1fr 1fr 1fr" }}
+      >
+        {tools.map((t) => {
+          const on = !!inpaintToolUi[t.id];
+          return (
+            <button
+              key={t.id}
+              type="button"
+              aria-label={t.label}
+              aria-pressed={on}
+              onClick={() =>
+                setInpaintToolUi((prev) => ({ ...prev, [t.id]: !prev[t.id] }))
+              }
+              className="flex flex-col items-center justify-center gap-0.5 px-1 py-0"
+              style={{
+                minHeight: "3.25rem",
+                backgroundColor: on ? "var(--surface-alt)" : undefined,
+                fontWeight: on ? 700 : 400,
+              }}
+            >
+              {t.icon}
+              <span className="text-[10px] font-semibold leading-none">
+                {t.label}
+              </span>
+            </button>
+          );
+        })}
       </div>
     );
   };
@@ -15931,26 +15949,27 @@ export function App() {
                   )}
                   {inpaintOpen && filterFunc === "inpaint" && (
                     <>
-                      {/* Two rows with the layer panel's gap
-                          (keim 2026-12-11): the upper row is a
-                          separate 80%-wide left-aligned bar
-                          (right 20% transparent, like the
-                          layer property popup) at bottom
-                          7.75rem; プロンプト / 生成 / 確定 at
-                          3:1:1. The lower row is 選択範囲 /
-                          ブラー / デノイズ / 処理範囲 / 埋め方
-                          (keim 2026-12-13); its popups render
-                          frontmost (keim 2026-12-14). */}
+                      {/* Prompt popup, 2 rows (keim 2026-12-14):
+                          upper プロンプト/生成/確定 at 2:1:1,
+                          lower 選択範囲/処理範囲/ブラー/
+                          デノイズ at 1:1:1:1, above the tool
+                          panel. Sub-popups render frontmost. */}
                       <div
-                        className="absolute left-0 z-20 grid border-y border-r border-[var(--border)] bg-[var(--surface)]"
+                        className="absolute inset-x-0 border-t border-[var(--border)] bg-[var(--surface)]"
                         role="group"
-                        aria-label="インペイントパネル"
+                        aria-label="インペイントプロンプト"
                         style={{
                           bottom: "7.75rem",
-                          width: "80%",
-                          gridTemplateColumns: "3fr 1fr 1fr",
+                          zIndex:
+                            maskBlurPopupOpen || inpaintDenoisePopupOpen
+                              ? 40
+                              : 20,
                         }}
                       >
+                        <div
+                          className="grid"
+                          style={{ gridTemplateColumns: "2fr 1fr 1fr" }}
+                        >
                         <button
                           type="button"
                           aria-label="インペイント用プロンプトを編集"
@@ -16002,20 +16021,14 @@ export function App() {
                         >
                           確定
                         </button>
+                        </div>
+                        {renderProcessInpaintPanel()}
                       </div>
                       <div
-                        className="absolute inset-x-0"
-                        style={{
-                          bottom: "4.25rem",
-                          zIndex:
-                            maskBlurPopupOpen ||
-                            inpaintDenoisePopupOpen ||
-                            inpaintFillPopupOpen
-                              ? 40
-                              : 10,
-                        }}
+                        className="absolute inset-x-0 z-10"
+                        style={{ bottom: "4.25rem" }}
                       >
-                        {renderProcessInpaintPanel()}
+                        {renderInpaintToolPanel()}
                       </div>
                     </>
                   )}
