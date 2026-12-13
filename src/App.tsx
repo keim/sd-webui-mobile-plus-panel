@@ -3056,7 +3056,11 @@ export function App() {
   }
 
   function onExitProcessTool(tool: ProcessTool | null) {
-    if (tool === "crop") onExitCropTool();
+    if (tool === "crop") {
+      onExitCropTool();
+      convertPolygonSelectionToMask();
+    }
+    if (tool === "filter") convertPolygonSelectionToMask();
     if (tool === "layer") {
       // Leaving the layer tool drops a bbox drag in flight
       // (an armed one rolls back to its snapshot).
@@ -3417,6 +3421,10 @@ export function App() {
   // its own session state above.
   type FilterFunc = "tone" | "dof" | "blur" | "mosaic" | "eraser" | "inpaint";
   const [filterFunc, setFilterFunc] = useState<FilterFunc | null>(null);
+  // Whether an unconfirmed SD-inpaint result is showing
+  // (declared here: the crop-overlay effect reads it to hide
+  // the mask checkerboard while the result is displayed).
+  const [inpaintHasResult, setInpaintHasResult] = useState(false);
   // While a filter function is selected, the process area's
   // bottom inset grows so the area ends at the slider popup's
   // top edge (the "display area", keim 2026-12-06); null
@@ -3475,7 +3483,8 @@ export function App() {
   // its boundary and points keep their screen size.
   useEffect(() => {
     if (cropOpen || filterOpen || inpaintOpen) renderCropOverlay();
-  }, [processZoom.transform, cropOpen, filterOpen, inpaintOpen, processBox]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [processZoom.transform, cropOpen, filterOpen, inpaintOpen, processBox, filterFunc, dofOpen, inpaintHasResult]);
   // The focus-depth focal circle is screen-sized like the
   // crop overlay: redraw it on every view change and whenever
   // the focal point moves.
@@ -5576,7 +5585,13 @@ export function App() {
       // 55% fill whitened the preview, while a checkerboard
       // stays visible over bright and dark areas alike.
       // 8 display px squares at 33% alpha (keim 2026-12-11).
-      if (mw > 0 && mh > 0) {
+      // Hidden while a filter function is selected or an
+      // inpaint generation result is showing (keim
+      // 2026-12-13) — the dashed frame below stays.
+      const hideChecker =
+        (filterOpen && (dofOpen || (filterFunc !== null && filterFunc !== "inpaint"))) ||
+        (inpaintOpen && inpaintHasResult);
+      if (!hideChecker && mw > 0 && mh > 0) {
         const tmp = document.createElement("canvas");
         tmp.width = Math.ceil(mw);
         tmp.height = Math.ceil(mh);
@@ -5801,6 +5816,34 @@ export function App() {
         ctx.clearRect(0, 0, overlay.width, overlay.height);
       }
     }
+  }
+
+  // Polygon selections are valid only in the crop tool
+  // (keim 2026-12-13): leaving it — or selecting a filter /
+  // inpaint function — converts a closed polygon into a mask
+  // selection (white stored image, mask as alpha). An
+  // unclosed polygon cannot convert and is discarded.
+  function convertPolygonSelectionToMask() {
+    if (cropPointsRef.current.length === 0) return;
+    const stored =
+      cropClosedRef.current && cropPointsRef.current.length >= 3
+        ? extractSelectionMaskStored()
+        : null;
+    cropPointsRef.current = [];
+    cropTapRef.current = null;
+    cropPointDragRef.current = null;
+    cropRectDragRef.current = null;
+    cropMoveDragRef.current = null;
+    if (stored) {
+      cropMaskRef.current = stored;
+      cropClosedRef.current = true;
+      setCropClosed(true);
+    } else {
+      cropClosedRef.current = false;
+      setCropClosed(false);
+    }
+    updateCropUsable();
+    renderCropOverlay();
   }
 
   // The closed selection is usable when its polygon's bbox
@@ -7209,7 +7252,9 @@ export function App() {
     if (drawLayerOrderRef.current.length >= DRAW_LAYER_MAX) return;
     const stored = extractSelectionMaskStored();
     if (!stored) return;
-    if (!insertStoredLayerAboveActive(stored)) return;
+    // The separated mask layer starts at 55% alpha (keim
+    // 2026-12-13) so the image stays visible through it.
+    if (!insertStoredLayerAboveActive(stored, 55)) return;
     markProcessModified();
     clearCropSelection();
     selectProcessTool("layer");
@@ -7872,6 +7917,7 @@ export function App() {
   // opaque) and make it active.
   function insertStoredLayerAboveActive(
     stored: DrawStoredImage,
+    alpha = 100,
   ): boolean {
     if (drawDrawingRef.current) cancelDrawStrokeForPinch();
     stashActiveDrawLayer();
@@ -7890,7 +7936,7 @@ export function App() {
       painted: true,
       visible: true,
       blend: "source-over",
-      alpha: 100,
+      alpha,
     });
     order.splice(activeIdx + 1, 0, id);
     drawActiveLayerRef.current = id;
@@ -7954,7 +8000,6 @@ export function App() {
   // the pass and previews the result on the input-preview
   // canvas; 確定 inserts the result as a new layer through
   // the shared filter-confirm tail.
-  const [inpaintHasResult, setInpaintHasResult] = useState(false);
   const inpaintResultRef = useRef<HTMLCanvasElement | null>(null);
   // Where the running inpaint's payload was cropped from,
   // and whether it targets the outside of the selection:
@@ -8335,14 +8380,27 @@ export function App() {
   // selection is created, shown, and shared with the crop
   // tool like any other.
   function ensureFilterSelection() {
+    // A polygon selection becomes a mask selection here:
+    // polygons are crop-tool only (keim 2026-12-13).
+    convertPolygonSelectionToMask();
     if (hasUsableSelection()) return;
     const cur = drawCurrentRef.current;
     if (!cur) return;
-    cropMaskRef.current = null;
-    cropPointsRef.current = rectSelectionPoints(
-      { x: 0, y: 0 },
-      { x: cur.width, y: cur.height },
-    );
+    const whole = document.createElement("canvas");
+    whole.width = cur.width;
+    whole.height = cur.height;
+    const wctx = whole.getContext("2d");
+    if (!wctx) return;
+    wctx.fillStyle = "#ffffff";
+    wctx.fillRect(0, 0, whole.width, whole.height);
+    cropMaskRef.current = {
+      image: whole,
+      x: 0,
+      y: 0,
+      w: cur.width,
+      h: cur.height,
+    };
+    cropPointsRef.current = [];
     cropClosedRef.current = true;
     setCropClosed(true);
     updateCropUsable();
