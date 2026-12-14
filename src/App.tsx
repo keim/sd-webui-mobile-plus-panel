@@ -3531,6 +3531,7 @@ export function App() {
   // top edge (the "display area", keim 2026-12-06); null
   // keeps the default menu-only inset.
   const [filterAreaInsetPx, setFilterAreaInsetPx] = useState<number | null>(null);
+  const [aiAreaInsetPx, setAiAreaInsetPx] = useState<number | null>(null);
   const filterSourceRef = useRef<HTMLCanvasElement | null>(null);
   const [filterPreviewDims, setFilterPreviewDims] = useState<{ w: number; h: number } | null>(null);
   const [filterPreviewVersion, setFilterPreviewVersion] = useState(0);
@@ -3657,6 +3658,43 @@ export function App() {
     return () => observer.disconnect();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab, filterFunc]);
+  // AI popup display area (keim 2026-12-14): like the
+  // filter functions, showing/hiding the AI popup makes
+  // the region up to its top edge the display area and
+  // resets the preview position to fit; hiding restores
+  // the full area and refits again.
+  const aiFitPrevRef = useRef(false);
+  useEffect(() => {
+    if (tab !== "process") return;
+    const open = inpaintOpen && inpaintFunc != null;
+    const changed = aiFitPrevRef.current !== open;
+    aiFitPrevRef.current = open;
+    if (!open) {
+      setAiAreaInsetPx(null);
+      if (changed) processZoom.resetView();
+      return;
+    }
+    const area = processBoxRef.current;
+    const popup = document.querySelector<HTMLElement>("[data-ai-popup]");
+    if (!area || !popup || !area.offsetParent) return;
+    const parent = area.offsetParent as HTMLElement;
+    const update = () => {
+      const px = Math.max(
+        0,
+        Math.round(
+          parent.getBoundingClientRect().bottom -
+            popup.getBoundingClientRect().top,
+        ),
+      );
+      setAiAreaInsetPx(px);
+    };
+    update();
+    if (changed) processZoom.resetView();
+    const observer = new ResizeObserver(update);
+    observer.observe(popup);
+    return () => observer.disconnect();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab, inpaintOpen, inpaintFunc]);
   // The active layer's bbox overlay is screen-sized like the
   // crop overlay: redraw on view changes and on the layer UI
   // syncs that follow every bbox recalculation (stroke
@@ -6981,6 +7019,7 @@ export function App() {
     filterOpen ||
     layerOpen ||
     cropOpen ||
+    inpaintOpen ||
     downloadOpen;
 
   const clearProcessTapWait = () => {
@@ -15305,7 +15344,9 @@ export function App() {
                       bottom:
                         filterAreaInsetPx != null
                           ? `${filterAreaInsetPx}px`
-                          : sizeAreaInsetPx != null
+                          : aiAreaInsetPx != null
+                            ? `${aiAreaInsetPx}px`
+                            : sizeAreaInsetPx != null
                             ? `${sizeAreaInsetPx}px`
                             : "calc(3.875rem + env(safe-area-inset-bottom))",
                     }}
@@ -15590,7 +15631,8 @@ export function App() {
                         a thumbnail activates that layer; the
                         active layer is told apart by its frame
                         thickness alone (3px black vs 1px). */}
-                    {(drawOpen || cropOpen || layerOpen || inpaintOpen ||
+                    {(drawOpen || cropOpen || layerOpen ||
+                      (inpaintOpen && !inpaintFunc) ||
                       (filterOpen && !filterFunc)) && (
                     <div
                       role="group"
@@ -16331,6 +16373,7 @@ export function App() {
                         <div
                           className="absolute inset-x-0 border-t border-[var(--border)] bg-[var(--surface)]"
                           role="group"
+                          data-ai-popup="true"
                           aria-label="AIポップアップ"
                           style={{
                             bottom: "7.75rem",
@@ -16524,14 +16567,14 @@ export function App() {
                               : undefined,
                         }}
                       >
-                        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                           <path d="M12 22C6.49 22 2 17.51 2 12S6.49 2 12 2s10 4.04 10 9c0 3.31-2.69 6-6 6h-1.77c-.28 0-.5.22-.5.5 0 .12.05.23.13.33.41.47.64 1.06.64 1.67A2.5 2.5 0 0 1 12 22z" />
                           <circle cx="13.5" cy="6.5" r="1" fill="currentColor" stroke="none" />
                           <circle cx="17.5" cy="10.5" r="1" fill="currentColor" stroke="none" />
                           <circle cx="8.5" cy="7.5" r="1" fill="currentColor" stroke="none" />
                           <circle cx="6.5" cy="12.5" r="1" fill="currentColor" stroke="none" />
                         </svg>
-                        <span className="text-xs font-semibold leading-none">色補正</span>
+                        <span className="text-[10px] font-semibold leading-none">色補正</span>
                       </button>
                       <button
                         type="button"
@@ -16551,14 +16594,14 @@ export function App() {
                               : undefined,
                         }}
                       >
-                        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                           <path d="M3 7V5a2 2 0 0 1 2-2h2" />
                           <path d="M17 3h2a2 2 0 0 1 2 2v2" />
                           <path d="M21 17v2a2 2 0 0 1-2 2h-2" />
                           <path d="M7 21H5a2 2 0 0 1-2-2v-2" />
                           <circle cx="12" cy="12" r="3" />
                         </svg>
-                        <span className="text-xs font-semibold leading-none">焦点深度</span>
+                        <span className="text-[10px] font-semibold leading-none">焦点深度</span>
                       </button>
                       <button
                         type="button"
@@ -16575,10 +16618,10 @@ export function App() {
                               : undefined,
                         }}
                       >
-                        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                           <path d="M12 22a7 7 0 0 0 7-7c0-2-1-3.9-3-5.5s-3.5-4-4-6.5c-.5 2.5-2 4.9-4 6.5C6 11.1 5 13 5 15a7 7 0 0 0 7 7z" />
                         </svg>
-                        <span className="text-xs font-semibold leading-none">ブラー</span>
+                        <span className="text-[10px] font-semibold leading-none">ブラー</span>
                       </button>
                       <button
                         type="button"
@@ -16595,13 +16638,13 @@ export function App() {
                               : undefined,
                         }}
                       >
-                        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                           <rect x="3" y="3" width="8" height="8" />
                           <rect x="13" y="3" width="8" height="8" />
                           <rect x="3" y="13" width="8" height="8" />
                           <rect x="13" y="13" width="8" height="8" fill="currentColor" stroke="none" />
                         </svg>
-                        <span className="text-xs font-semibold leading-none">モザイク</span>
+                        <span className="text-[10px] font-semibold leading-none">モザイク</span>
                       </button>
                     </div>
                   )}
