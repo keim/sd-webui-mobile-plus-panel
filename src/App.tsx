@@ -3529,6 +3529,12 @@ export function App() {
   // function); 確定 creates the layer and hides the popup.
   type InpaintFunc = "inpaint" | "outpaint" | "face" | "eraser";
   const [inpaintFunc, setInpaintFunc] = useState<InpaintFunc | null>(null);
+  // Face-recognition ranges (keim 2026-12-15): kept apart
+  // from the selection, each toggled by its checkbox, valid
+  // until the face function closes.
+  const [faceBoxes, setFaceBoxes] = useState<
+    { x: number; y: number; w: number; h: number; selected: boolean }[]
+  >([]);
   const [outpaintBand, setOutpaintBand] = useState(128);
   const [outpaintDirPopupOpen, setOutpaintDirPopupOpen] = useState(false);
   const [outpaintDir, setOutpaintDir] = useState<
@@ -3594,7 +3600,7 @@ export function App() {
   useEffect(() => {
     if (cropOpen || filterOpen || inpaintOpen) renderCropOverlay();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [processZoom.transform, cropOpen, filterOpen, inpaintOpen, processBox, filterFunc, dofOpen, inpaintHasResult]);
+  }, [processZoom.transform, cropOpen, filterOpen, inpaintOpen, processBox, filterFunc, dofOpen, inpaintHasResult, inpaintFunc]);
   // The focus-depth focal circle is screen-sized like the
   // crop overlay: redraw it on every view change and whenever
   // the focal point moves.
@@ -5721,6 +5727,8 @@ export function App() {
     }
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, aw, ah);
+    // Selection hidden in outpaint / face (keim 2026-12-15).
+    if (inpaintFunc === "outpaint" || inpaintFunc === "face") return;
     const points = cropPointsRef.current;
     const maskSel = cropMaskRef.current;
     if ((points.length === 0 && !maskSel) || disp.width <= 0) return;
@@ -9083,6 +9091,7 @@ export function App() {
     setOutpaintPreview(null);
     setInpaintDenoisePopupOpen(false);
     setOutpaintDirPopupOpen(false);
+    setFaceBoxes([]);
     setMaskBlurPopupOpen(false);
     setMaskBlurChanging(false);
     setInpaintFunc((prev) => (prev === f ? null : f));
@@ -9251,37 +9260,15 @@ export function App() {
         showCropNotice("顔が見つかりませんでした");
         return;
       }
-      const mask = document.createElement("canvas");
-      mask.width = cur.width;
-      mask.height = cur.height;
-      const mctx = mask.getContext("2d");
-      if (!mctx) return;
-      mctx.fillStyle = "#ffffff";
-      for (const f of res.faces) {
-        mctx.beginPath();
-        mctx.ellipse(
-          (f.x + f.w / 2) * cur.width,
-          (f.y + f.h / 2) * cur.height,
-          (f.w / 2) * cur.width,
-          (f.h / 2) * cur.height,
-          0,
-          0,
-          Math.PI * 2,
-        );
-        mctx.fill();
-      }
-      cropMaskRef.current = {
-        image: mask,
-        x: 0,
-        y: 0,
-        w: cur.width,
-        h: cur.height,
-      };
-      cropPointsRef.current = [];
-      cropClosedRef.current = true;
-      setCropClosed(true);
-      updateCropUsable();
-      renderCropOverlay();
+      setFaceBoxes(
+        res.faces.map((f) => ({
+          x: f.x * cur.width,
+          y: f.y * cur.height,
+          w: f.w * cur.width,
+          h: f.h * cur.height,
+          selected: true,
+        })),
+      );
       showCropNotice(`顔を${res.faces.length}件検出しました`);
     },
     onError: () => showCropNotice("顔認識に失敗しました"),
@@ -9319,6 +9306,32 @@ export function App() {
   // frame and sends it whole. 選択範囲/ブラー are the
   // Inpaint pane's shared values; the negative prompt is
   // the common one.
+  // Face generate (keim 2026-12-15): only the checked face
+  // ranges become the selection for inpainting.
+  function runFaceInpaint() {
+    const cur = drawCurrentRef.current;
+    if (!cur) return;
+    const selected = faceBoxes.filter((b) => b.selected);
+    if (selected.length === 0) return;
+    const mask = document.createElement("canvas");
+    mask.width = cur.width;
+    mask.height = cur.height;
+    const mctx = mask.getContext("2d");
+    if (!mctx) return;
+    mctx.fillStyle = "#ffffff";
+    for (const b of selected) {
+      mctx.beginPath();
+      mctx.ellipse(b.x + b.w / 2, b.y + b.h / 2, b.w / 2, b.h / 2, 0, 0, Math.PI * 2);
+      mctx.fill();
+    }
+    cropMaskRef.current = { image: mask, x: 0, y: 0, w: cur.width, h: cur.height };
+    cropPointsRef.current = [];
+    cropClosedRef.current = true;
+    setCropClosed(true);
+    updateCropUsable();
+    runInpaint();
+  }
+
   function runInpaint() {
     if (sdInpaint.isPending) return;
     if (drawLayerOrderRef.current.length >= DRAW_LAYER_MAX) {
@@ -15716,6 +15729,60 @@ export function App() {
                         style={{ width: "100%", height: "100%" }}
                       />
                     )}
+                    {inpaintOpen && inpaintFunc === "outpaint" && drawNatural && displayNatural && drawRect && (
+                      <div
+                        aria-hidden="true"
+                        data-outpaint-outline="true"
+                        className="pointer-events-none absolute border-2 border-dashed border-[var(--accent)]"
+                        style={{
+                          left: drawRect.left + ((128 - (outpaintDir === "left" ? outpaintBand : 0)) / displayNatural.w) * drawRect.w,
+                          top: drawRect.top + ((128 - (outpaintDir === "up" ? outpaintBand : 0)) / displayNatural.h) * drawRect.h,
+                          width: ((drawNatural.w + (outpaintDir === "left" || outpaintDir === "right" ? outpaintBand : 0)) / displayNatural.w) * drawRect.w,
+                          height: ((drawNatural.h + (outpaintDir === "up" || outpaintDir === "down" ? outpaintBand : 0)) / displayNatural.h) * drawRect.h,
+                          transform: processZoom.transform,
+                        }}
+                      />
+                    )}
+                    {inpaintOpen && inpaintFunc === "face" && drawNatural &&
+                      faceBoxes.map((b, i) => (
+                        <button
+                          key={i}
+                          type="button"
+                          aria-label={`顔認識範囲 ${i + 1}`}
+                          aria-pressed={b.selected}
+                          onClick={() =>
+                            setFaceBoxes((prev) =>
+                              prev.map((x, j) => (j === i ? { ...x, selected: !x.selected } : x)),
+                            )
+                          }
+                          className="absolute border-2 border-dashed"
+                          style={{
+                            left: contentRect.left + (b.x / drawNatural.w) * contentRect.w,
+                            top: contentRect.top + (b.y / drawNatural.h) * contentRect.h,
+                            width: (b.w / drawNatural.w) * contentRect.w,
+                            height: (b.h / drawNatural.h) * contentRect.h,
+                            borderColor: b.selected ? "var(--accent)" : "rgba(128,128,128,0.8)",
+                            background: b.selected ? "rgba(255,255,255,0.08)" : "transparent",
+                            transform: processZoom.transform,
+                            padding: 0,
+                            minHeight: 0,
+                          }}
+                        >
+                          <span
+                            aria-hidden="true"
+                            className="absolute flex items-center justify-center border"
+                            style={{
+                              right: 2, top: 2, width: 18, height: 18,
+                              fontSize: 13, lineHeight: 1,
+                              background: b.selected ? "var(--accent)" : "rgba(255,255,255,0.85)",
+                              color: b.selected ? "#fff" : "transparent",
+                              borderColor: "var(--accent)",
+                            }}
+                          >
+                            ✓
+                          </span>
+                        </button>
+                      ))}
                     <canvas
                       ref={drawBBoxOverlayRef}
                       data-draw-bbox-overlay="true"
@@ -16578,13 +16645,15 @@ export function App() {
                                 sdInpaint.isPending ||
                                 !activePainted ||
                                 !activeVisible ||
-                                (inpaintFunc !== "outpaint" && !cropUsable)
+                                (inpaintFunc === "face"
+                                  ? !faceBoxes.some((b) => b.selected)
+                                  : inpaintFunc !== "outpaint" && !cropUsable)
                               }
-                              onClick={() =>
-                                inpaintFunc === "outpaint"
-                                  ? runOutpaint()
-                                  : runInpaint()
-                              }
+                              onClick={() => {
+                                if (inpaintFunc === "outpaint") runOutpaint();
+                                else if (inpaintFunc === "face") runFaceInpaint();
+                                else runInpaint();
+                              }}
                               className="flex items-center justify-center px-1 py-0 font-semibold disabled:opacity-50"
                               style={{
                                 minHeight: "2rem",
