@@ -8144,7 +8144,7 @@ export function App() {
     blur: number;
     // Outpaint: the result is the expanded canvas; confirm
     // grows the working size by (dx, dy) shift.
-    outpaint?: { dx: number; dy: number; w: number; h: number };
+    outpaint?: { dx: number; dy: number; w: number; h: number; expanded?: boolean };
   } | null>(null);
   // Eraser-from-inpaint-panel previews its result for 確定
   // instead of inserting immediately (keim 2026-12-14).
@@ -8169,24 +8169,25 @@ export function App() {
           if (!octx) return;
           octx.drawImage(img, 0, 0, out.width, out.height);
           inpaintResultRef.current = out;
-          const disp = drawPreviewRef.current;
-          if (disp) {
+          // Expand the working size right away (keim
+          // 2026-12-14): the whole image including the
+          // stretched band is shown, and the size plate
+          // follows drawNatural. 確定 then only inserts
+          // the result layer.
+          expandWorkingSizeForOutpaint(run.outpaint);
+          run.outpaint.expanded = true;
+          const drawPreview = () => {
+            const disp = drawPreviewRef.current;
+            if (!disp) return;
             const dctx = disp.getContext("2d");
-            if (dctx) {
-              dctx.clearRect(0, 0, disp.width, disp.height);
-              dctx.drawImage(
-                out,
-                run.outpaint.dx,
-                run.outpaint.dy,
-                disp.width,
-                disp.height,
-                0,
-                0,
-                disp.width,
-                disp.height,
-              );
-            }
-          }
+            if (!dctx) return;
+            dctx.clearRect(0, 0, disp.width, disp.height);
+            dctx.drawImage(out, 0, 0, disp.width, disp.height);
+          };
+          drawPreview();
+          // The preview canvas resizes with drawNatural on
+          // the next render; redraw once it has.
+          requestAnimationFrame(drawPreview);
           setInpaintHasResult(true);
           return;
         }
@@ -9150,9 +9151,7 @@ export function App() {
   // the expanded result in as a new layer above the active.
   function expandWorkingSizeForOutpaint(
     out: { dx: number; dy: number; w: number; h: number },
-    result: HTMLCanvasElement,
   ): boolean {
-    if (drawLayerOrderRef.current.length >= DRAW_LAYER_MAX) return false;
     if (drawDrawingRef.current) cancelDrawStrokeForPinch();
     stashActiveDrawLayer();
     const shift: AffineMatrix = {
@@ -9196,13 +9195,7 @@ export function App() {
     drawReloadPendingRef.current = true;
     setDrawNatural({ w: out.w, h: out.h });
     processZoom.resetView();
-    return insertStoredLayerAboveActive({
-      image: result,
-      x: 0,
-      y: 0,
-      w: out.w,
-      h: out.h,
-    });
+    return true;
   }
 
   // 顔認識 範囲生成 (keim 2026-12-14): face boxes from the
@@ -9392,7 +9385,18 @@ export function App() {
     if (!out) return;
     const run = inpaintRunRef.current;
     if (run?.outpaint) {
-      if (!expandWorkingSizeForOutpaint(run.outpaint, out)) {
+      if (!run.outpaint.expanded) {
+        expandWorkingSizeForOutpaint(run.outpaint);
+      }
+      if (
+        !insertStoredLayerAboveActive({
+          image: out,
+          x: 0,
+          y: 0,
+          w: run.outpaint.w,
+          h: run.outpaint.h,
+        })
+      ) {
         showCropNotice("レイヤーが上限に達しています");
         return;
       }
@@ -12867,7 +12871,10 @@ export function App() {
   // the Inpaint pane shows NO name plate (neither the file name
   // nor the size), so its painting surface stays unobstructed.
   const imageNamePlate = (positionCls: string, hideName = false) => {
-    if (hideName && !editorNatural) return null;
+    // In the process pane (hideName) the plate shows the
+    // working size, so outpaint expansion updates it.
+    const plateNatural = hideName ? drawNatural : editorNatural;
+    if (hideName && !plateNatural) return null;
     return (
       <div
         className={`pointer-events-none absolute top-0 max-w-[70%] px-1.5 py-1 ${positionCls}`}
@@ -12878,9 +12885,9 @@ export function App() {
             {editorImageName}
           </span>
         )}
-        {editorNatural && (
+        {plateNatural && (
           <span className={`block truncate text-[10px] leading-tight ${MONO}`}>
-            {`（${editorNatural.w} x ${editorNatural.h}）`}
+            {`（${plateNatural.w} x ${plateNatural.h}）`}
           </span>
         )}
       </div>
