@@ -3512,6 +3512,12 @@ export function App() {
   // (declared here: the crop-overlay effect reads it to hide
   // the mask checkerboard while the result is displayed).
   const [inpaintHasResult, setInpaintHasResult] = useState(false);
+  // Outpaint result preview (keim 2026-12-14): the whole
+  // expanded image is displayed, but the working size only
+  // grows at 確定.
+  const [outpaintPreview, setOutpaintPreview] = useState<{
+    dx: number; dy: number; w: number; h: number;
+  } | null>(null);
   // Process-inpaint denoise: independent of the main pane's
   // value, initial 0.5 (keim 2026-12-13). Session state.
   const [inpaintDenoise, setInpaintDenoise] = useState("0.5");
@@ -8169,13 +8175,10 @@ export function App() {
           if (!octx) return;
           octx.drawImage(img, 0, 0, out.width, out.height);
           inpaintResultRef.current = out;
-          // Expand the working size right away (keim
-          // 2026-12-14): the whole image including the
-          // stretched band is shown, and the size plate
-          // follows drawNatural. 確定 then only inserts
-          // the result layer.
-          expandWorkingSizeForOutpaint(run.outpaint);
-          run.outpaint.expanded = true;
+          // Show the whole expanded image (keim
+          // 2026-12-14) without growing the working size
+          // yet — that happens at 確定.
+          setOutpaintPreview({ ...run.outpaint });
           const drawPreview = () => {
             const disp = drawPreviewRef.current;
             if (!disp) return;
@@ -8185,7 +8188,7 @@ export function App() {
             dctx.drawImage(out, 0, 0, disp.width, disp.height);
           };
           drawPreview();
-          // The preview canvas resizes with drawNatural on
+          // The preview canvas resizes for the expanded display on
           // the next render; redraw once it has.
           requestAnimationFrame(drawPreview);
           setInpaintHasResult(true);
@@ -8230,6 +8233,7 @@ export function App() {
     if (inpaintResultRef.current) discardDrawPreview();
     inpaintResultRef.current = null;
     setInpaintHasResult(false);
+    setOutpaintPreview(null);
     filterSourceRef.current = null;
     filterPreviewResultRef.current = null;
     setFilterPreviewDims(null);
@@ -9048,6 +9052,7 @@ export function App() {
     inpaintResultRef.current = null;
     inpaintRunRef.current = null;
     setInpaintHasResult(false);
+    setOutpaintPreview(null);
     setInpaintDenoisePopupOpen(false);
     setMaskBlurPopupOpen(false);
     setMaskBlurChanging(false);
@@ -9385,9 +9390,7 @@ export function App() {
     if (!out) return;
     const run = inpaintRunRef.current;
     if (run?.outpaint) {
-      if (!run.outpaint.expanded) {
-        expandWorkingSizeForOutpaint(run.outpaint);
-      }
+      expandWorkingSizeForOutpaint(run.outpaint);
       if (
         !insertStoredLayerAboveActive({
           image: out,
@@ -9411,6 +9414,7 @@ export function App() {
     inpaintResultRef.current = null;
     inpaintRunRef.current = null;
     setInpaintHasResult(false);
+    setOutpaintPreview(null);
     setInpaintFunc(null);
     setFilterFunc("inpaint");
   }
@@ -13932,8 +13936,9 @@ export function App() {
   // drawn (object-contain) area inside the process image area,
   // computed with the same letterbox math as maskRect.
   let drawRect: { left: number; top: number; w: number; h: number } | null = null;
-  if (processBox && drawNatural && processBox.w > 0 && processBox.h > 0) {
-    const aspect = drawNatural.w / drawNatural.h;
+  const displayNatural = outpaintPreview ?? drawNatural;
+  if (processBox && displayNatural && processBox.w > 0 && processBox.h > 0) {
+    const aspect = displayNatural.w / displayNatural.h;
     let w = processBox.w;
     let h = w / aspect;
     if (h > processBox.h) {
@@ -13947,6 +13952,18 @@ export function App() {
       h,
     };
   }
+  // Where the current working-size content sits inside
+  // drawRect (offset by the outpaint band while its result
+  // preview is showing; identical otherwise).
+  const contentRect =
+    drawRect && drawNatural && outpaintPreview
+      ? {
+          left: drawRect.left + (outpaintPreview.dx / outpaintPreview.w) * drawRect.w,
+          top: drawRect.top + (outpaintPreview.dy / outpaintPreview.h) * drawRect.h,
+          w: (drawNatural.w / outpaintPreview.w) * drawRect.w,
+          h: (drawNatural.h / outpaintPreview.h) * drawRect.h,
+        }
+      : (drawRect ?? { left: 0, top: 0, w: 0, h: 0 });
   // The draw brush diameter is specified in image pixels; the
   // sample circle's on-screen size follows the displayed image
   // size and the pinch zoom.
@@ -15407,10 +15424,10 @@ export function App() {
                         height={drawNatural.h}
                         className="absolute"
                         style={{
-                          left: drawRect.left,
-                          top: drawRect.top,
-                          width: drawRect.w,
-                          height: drawRect.h,
+                          left: contentRect.left,
+                          top: contentRect.top,
+                          width: contentRect.w,
+                          height: contentRect.h,
                           pointerEvents: "none",
                           transform: processZoom.transform,
                         }}
@@ -15425,10 +15442,10 @@ export function App() {
                         height={drawNatural.h}
                         className="absolute"
                         style={{
-                          left: drawRect.left,
-                          top: drawRect.top,
-                          width: drawRect.w,
-                          height: drawRect.h,
+                          left: contentRect.left,
+                          top: contentRect.top,
+                          width: contentRect.w,
+                          height: contentRect.h,
                           pointerEvents: "none",
                           transform: processZoom.transform,
                           // The preview is a selection-masked
@@ -15447,8 +15464,8 @@ export function App() {
                         ref={drawPreviewRef}
                         data-draw-preview-canvas="true"
                         aria-label="描画エリア"
-                        width={drawNatural.w}
-                        height={drawNatural.h}
+                        width={outpaintPreview?.w ?? drawNatural.w}
+                        height={outpaintPreview?.h ?? drawNatural.h}
                         onPointerDown={dofOpen ? onDofPointerDown : cropOpen || layerOpen || inpaintOpen || (filterOpen && !filterFunc) ? onCropPointerDown : onDrawPointerDown}
                         onPointerMove={dofOpen ? onDofPointerMove : cropOpen || layerOpen || inpaintOpen || (filterOpen && !filterFunc) ? onCropPointerMove : onDrawPointerMove}
                         onPointerUp={dofOpen ? onDofPointerUp : cropOpen || layerOpen || inpaintOpen || (filterOpen && !filterFunc) ? onCropPointerUp : onDrawPointerUp}
@@ -15493,10 +15510,10 @@ export function App() {
                             height={drawNatural.h}
                             className="absolute"
                             style={{
-                              left: drawRect.left,
-                              top: drawRect.top,
-                              width: drawRect.w,
-                              height: drawRect.h,
+                              left: contentRect.left,
+                              top: contentRect.top,
+                              width: contentRect.w,
+                              height: contentRect.h,
                               pointerEvents: "none",
                               transform: processZoom.transform,
                               opacity: l.alpha / 100,
@@ -15518,10 +15535,10 @@ export function App() {
                         height={dofPreviewDims.h}
                         className="absolute"
                         style={{
-                          left: drawRect.left,
-                          top: drawRect.top,
-                          width: drawRect.w,
-                          height: drawRect.h,
+                          left: contentRect.left,
+                          top: contentRect.top,
+                          width: contentRect.w,
+                          height: contentRect.h,
                           pointerEvents: "none",
                           transform: processZoom.transform,
                           visibility: dofBypass ? "hidden" : undefined,
@@ -15540,10 +15557,10 @@ export function App() {
                         height={filterPreviewDims.h}
                         className="absolute"
                         style={{
-                          left: drawRect.left,
-                          top: drawRect.top,
-                          width: drawRect.w,
-                          height: drawRect.h,
+                          left: contentRect.left,
+                          top: contentRect.top,
+                          width: contentRect.w,
+                          height: contentRect.h,
                           visibility: filterBypass ? "hidden" : undefined,
                           pointerEvents: "none",
                           transform: processZoom.transform,
