@@ -12535,6 +12535,12 @@ export function App() {
         確定
       </button>
     );
+    const dirIcons: Record<string, ReactNode> = {
+      up: <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg>,
+      down: <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 5v14"/><path d="m19 12-7 7-7-7"/></svg>,
+      left: <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M19 12H5"/><path d="m12 19-7-7 7-7"/></svg>,
+      right: <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg>,
+    };
     let cells: ReactNode[] = [];
     if (inpaintFunc === "inpaint") {
       cells = [
@@ -12572,7 +12578,9 @@ export function App() {
           style={{ minHeight: "2.5rem" }}
         >
           <span className={labelCls}>伸張方向</span>
-          <span className={valueCls}>{dirLabels[outpaintDir]}</span>
+          <span aria-label={dirLabels[outpaintDir]}>
+            {dirIcons[outpaintDir]}
+          </span>
         </button>,
         <button
           key="band"
@@ -12633,12 +12641,6 @@ export function App() {
         blank, blank, blank,
       ];
     }
-    const dirIcons: Record<string, ReactNode> = {
-      up: <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg>,
-      down: <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 5v14"/><path d="m19 12-7 7-7-7"/></svg>,
-      left: <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M19 12H5"/><path d="m12 19-7-7 7-7"/></svg>,
-      right: <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg>,
-    };
     return (
       <div className="relative shrink-0">
         {inpaintFunc === "outpaint" && outpaintDirPopupOpen && (
@@ -14048,7 +14050,17 @@ export function App() {
   // drawn (object-contain) area inside the process image area,
   // computed with the same letterbox math as maskRect.
   let drawRect: { left: number; top: number; w: number; h: number } | null = null;
-  const displayNatural = outpaintPreview ?? drawNatural;
+  // Outpaint centering (keim 2026-12-14): reserve 128px of
+  // space on every side for the expansion.
+  const outpaintMargin =
+    inpaintOpen && inpaintFunc === "outpaint" ? 128 : 0;
+  const displayBase = outpaintPreview ?? drawNatural;
+  const displayNatural = displayBase
+    ? {
+        w: displayBase.w + outpaintMargin * 2,
+        h: displayBase.h + outpaintMargin * 2,
+      }
+    : null;
   if (processBox && displayNatural && processBox.w > 0 && processBox.h > 0) {
     const aspect = displayNatural.w / displayNatural.h;
     let w = processBox.w;
@@ -14068,14 +14080,29 @@ export function App() {
   // drawRect (offset by the outpaint band while its result
   // preview is showing; identical otherwise).
   const contentRect =
-    drawRect && drawNatural && outpaintPreview
+    drawRect && drawNatural && displayNatural && (outpaintPreview || outpaintMargin)
       ? {
-          left: drawRect.left + (outpaintPreview.dx / outpaintPreview.w) * drawRect.w,
-          top: drawRect.top + (outpaintPreview.dy / outpaintPreview.h) * drawRect.h,
-          w: (drawNatural.w / outpaintPreview.w) * drawRect.w,
-          h: (drawNatural.h / outpaintPreview.h) * drawRect.h,
+          left:
+            drawRect.left +
+            (((outpaintPreview?.dx ?? 0) + outpaintMargin) / displayNatural.w) *
+              drawRect.w,
+          top:
+            drawRect.top +
+            (((outpaintPreview?.dy ?? 0) + outpaintMargin) / displayNatural.h) *
+              drawRect.h,
+          w: (drawNatural.w / displayNatural.w) * drawRect.w,
+          h: (drawNatural.h / displayNatural.h) * drawRect.h,
         }
       : (drawRect ?? { left: 0, top: 0, w: 0, h: 0 });
+  const previewRect =
+    drawRect && displayNatural && outpaintMargin
+      ? {
+          left: drawRect.left + (outpaintMargin / displayNatural.w) * drawRect.w,
+          top: drawRect.top + (outpaintMargin / displayNatural.h) * drawRect.h,
+          w: ((displayNatural.w - outpaintMargin * 2) / displayNatural.w) * drawRect.w,
+          h: ((displayNatural.h - outpaintMargin * 2) / displayNatural.h) * drawRect.h,
+        }
+      : drawRect;
   // The draw brush diameter is specified in image pixels; the
   // sample circle's on-screen size follows the displayed image
   // size and the pinch zoom.
@@ -15578,14 +15605,15 @@ export function App() {
                         aria-label="描画エリア"
                         width={outpaintPreview?.w ?? drawNatural.w}
                         height={outpaintPreview?.h ?? drawNatural.h}
+                        data-outpaint-margin={outpaintMargin || undefined}
                         onPointerDown={dofOpen ? onDofPointerDown : cropOpen || layerOpen || inpaintOpen || (filterOpen && !filterFunc) ? onCropPointerDown : onDrawPointerDown}
                         onPointerMove={dofOpen ? onDofPointerMove : cropOpen || layerOpen || inpaintOpen || (filterOpen && !filterFunc) ? onCropPointerMove : onDrawPointerMove}
                         onPointerUp={dofOpen ? onDofPointerUp : cropOpen || layerOpen || inpaintOpen || (filterOpen && !filterFunc) ? onCropPointerUp : onDrawPointerUp}
                         onPointerCancel={dofOpen ? onDofPointerCancel : cropOpen || layerOpen || inpaintOpen || (filterOpen && !filterFunc) ? onCropPointerCancel : onDrawPointerCancel}
                         className="absolute"
                         style={{
-                          left: drawRect.left,
-                          top: drawRect.top,
+                          left: previewRect?.left ?? drawRect.left,
+                          top: previewRect?.top ?? drawRect.top,
                           width: drawRect.w,
                           height: drawRect.h,
                           touchAction: "none",
