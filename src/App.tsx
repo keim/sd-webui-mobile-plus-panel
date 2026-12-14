@@ -3516,11 +3516,16 @@ export function App() {
   // value, initial 0.5 (keim 2026-12-13). Session state.
   const [inpaintDenoise, setInpaintDenoise] = useState("0.5");
   const [inpaintDenoisePopupOpen, setInpaintDenoisePopupOpen] = useState(false);
-  // Inpaint tool panel buttons (外挿縦/外挿横/顔認識/消しゴム):
-  // UI only for now (keim 2026-12-14), independent toggles.
-  const [inpaintToolUi, setInpaintToolUi] = useState<
-    Record<string, boolean>
-  >({});
+  // Inpaint panel functions (keim 2026-12-14): インペイント /
+  // アウトペイント / 顔認識 / 消しゴム. Entering the inpaint
+  // tool shows the panel with NO popup; selecting a function
+  // shows the popup (upper row fixed, lower row per
+  // function); 確定 creates the layer and hides the popup.
+  type InpaintFunc = "inpaint" | "outpaint" | "face" | "eraser";
+  const [inpaintFunc, setInpaintFunc] = useState<InpaintFunc | null>(null);
+  const [outpaintDir, setOutpaintDir] = useState<
+    "up" | "down" | "left" | "right"
+  >("up");
   // While a filter function is selected, the process area's
   // bottom inset grows so the area ends at the slider popup's
   // top edge (the "display area", keim 2026-12-06); null
@@ -7946,6 +7951,20 @@ export function App() {
         if (!octx) return;
         octx.drawImage(img, 0, 0, out.width, out.height);
         applySelectionMask(out, cur.width, cur.height);
+        if (eraserPreviewRef.current) {
+          eraserPreviewRef.current = false;
+          inpaintResultRef.current = out;
+          const disp = drawPreviewRef.current;
+          if (disp) {
+            const dctx = disp.getContext("2d");
+            if (dctx) {
+              dctx.clearRect(0, 0, disp.width, disp.height);
+              dctx.drawImage(out, 0, 0, disp.width, disp.height);
+            }
+          }
+          setInpaintHasResult(true);
+          return;
+        }
         if (!insertResultLayerAboveActive(out)) {
           showCropNotice("消しゴムの結果が空でした");
           return;
@@ -8084,7 +8103,13 @@ export function App() {
     rect: { x: number; y: number; w: number; h: number };
     invert: boolean;
     blur: number;
+    // Outpaint: the result is the expanded canvas; confirm
+    // grows the working size by (dx, dy) shift.
+    outpaint?: { dx: number; dy: number; w: number; h: number };
   } | null>(null);
+  // Eraser-from-inpaint-panel previews its result for 確定
+  // instead of inserting immediately (keim 2026-12-14).
+  const eraserPreviewRef = useRef(false);
   const sdInpaint = useMutation({
     mutationFn: (args: ApiRequest<"sdInpaint">) => api.sdInpaint(args),
     onSuccess: (res) => {
@@ -8096,12 +8121,41 @@ export function App() {
       img.onload = () => {
         const cur = drawCurrentRef.current;
         if (!cur) return;
+        const run = inpaintRunRef.current;
+        if (run?.outpaint) {
+          const out = document.createElement("canvas");
+          out.width = run.outpaint.w;
+          out.height = run.outpaint.h;
+          const octx = out.getContext("2d");
+          if (!octx) return;
+          octx.drawImage(img, 0, 0, out.width, out.height);
+          inpaintResultRef.current = out;
+          const disp = drawPreviewRef.current;
+          if (disp) {
+            const dctx = disp.getContext("2d");
+            if (dctx) {
+              dctx.clearRect(0, 0, disp.width, disp.height);
+              dctx.drawImage(
+                out,
+                run.outpaint.dx,
+                run.outpaint.dy,
+                disp.width,
+                disp.height,
+                0,
+                0,
+                disp.width,
+                disp.height,
+              );
+            }
+          }
+          setInpaintHasResult(true);
+          return;
+        }
         const out = document.createElement("canvas");
         out.width = cur.width;
         out.height = cur.height;
         const octx = out.getContext("2d");
         if (!octx) return;
-        const run = inpaintRunRef.current;
         if (run) {
           octx.drawImage(
             img,
@@ -8933,7 +8987,271 @@ export function App() {
     }
     // The inpaint prompt is remembered independently of the
     // main prompt (keim 2026-12-11); it is not reset here.
+    // Panel shows, popup stays hidden until a function is
+    // selected (keim 2026-12-14).
+    setInpaintFunc(null);
     setFilterFunc("inpaint");
+  }
+
+  // Inpaint generation size from the crop (keim 2026-12-14):
+  // keep the crop aspect, long edge into 768..1472 (upscale
+  // at most 3x), short edge at least 384, rounded to 64.
+  function inpaintGenSize(cropW: number, cropH: number) {
+    const round64 = (v: number) => Math.max(64, Math.round(v / 64) * 64);
+    const long = Math.max(cropW, cropH);
+    let scale = 1;
+    if (long < 768) scale = Math.min(768 / long, 3);
+    else if (long > 1472) scale = 1472 / long;
+    let w = cropW * scale;
+    let h = cropH * scale;
+    const short = Math.min(w, h);
+    if (short < 384) {
+      const up = 384 / short;
+      w *= up;
+      h *= up;
+    }
+    return { genWidth: round64(w), genHeight: round64(h) };
+  }
+
+  function selectInpaintFunc(f: InpaintFunc) {
+    if (inpaintResultRef.current) discardDrawPreview();
+    inpaintResultRef.current = null;
+    inpaintRunRef.current = null;
+    setInpaintHasResult(false);
+    setInpaintDenoisePopupOpen(false);
+    setMaskBlurPopupOpen(false);
+    setMaskBlurChanging(false);
+    setInpaintFunc((prev) => (prev === f ? null : f));
+  }
+
+  // Outpaint （アウトペイント, keim 2026-12-14): own
+  // implementation, one direction, 128px band filled by
+  // edge stretch, mask = band + 2x blur bite into the
+  // image, mask-neighborhood processing (full_res, padding
+  // 32), strip generation size (width = image width rounded
+  // to 64, height = clamp(4x128, 384, 512) = 512; swapped
+  // for left/right).
+  function runOutpaint() {
+    if (sdInpaint.isPending) return;
+    if (drawLayerOrderRef.current.length >= DRAW_LAYER_MAX) {
+      showCropNotice("レイヤーが上限に達しています");
+      return;
+    }
+    const cur = drawCurrentRef.current;
+    if (!cur) return;
+    const composite = renderCompositeThroughActive();
+    if (!composite) return;
+    const band = 128;
+    const blur = Number(maskBlur) || 0;
+    const dx = outpaintDir === "left" ? band : 0;
+    const dy = outpaintDir === "up" ? band : 0;
+    const W = cur.width + (outpaintDir === "left" || outpaintDir === "right" ? band : 0);
+    const H = cur.height + (outpaintDir === "up" || outpaintDir === "down" ? band : 0);
+    const canvas = document.createElement("canvas");
+    canvas.width = W;
+    canvas.height = H;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, W, H);
+    ctx.drawImage(composite, dx, dy);
+    // Edge stretch into the band.
+    if (outpaintDir === "up") {
+      ctx.drawImage(composite, 0, 0, cur.width, 1, 0, 0, cur.width, band);
+    } else if (outpaintDir === "down") {
+      ctx.drawImage(composite, 0, cur.height - 1, cur.width, 1, 0, cur.height, cur.width, band);
+    } else if (outpaintDir === "left") {
+      ctx.drawImage(composite, 0, 0, 1, cur.height, 0, 0, band, cur.height);
+    } else {
+      ctx.drawImage(composite, cur.width - 1, 0, 1, cur.height, cur.width, 0, band, cur.height);
+    }
+    const mask = document.createElement("canvas");
+    mask.width = W;
+    mask.height = H;
+    const mctx = mask.getContext("2d");
+    if (!mctx) return;
+    mctx.fillStyle = "#000000";
+    mctx.fillRect(0, 0, W, H);
+    mctx.fillStyle = "#ffffff";
+    const bite = blur * 2;
+    if (outpaintDir === "up") mctx.fillRect(0, 0, W, band + bite);
+    else if (outpaintDir === "down") mctx.fillRect(0, cur.height - bite, W, band + bite);
+    else if (outpaintDir === "left") mctx.fillRect(0, 0, band + bite, H);
+    else mctx.fillRect(cur.width - bite, 0, band + bite, H);
+    const round64 = (v: number) => Math.max(64, Math.round(v / 64) * 64);
+    const vertical = outpaintDir === "up" || outpaintDir === "down";
+    inpaintRunRef.current = {
+      rect: { x: 0, y: 0, w: W, h: H },
+      invert: false,
+      blur,
+      outpaint: { dx, dy, w: W, h: H },
+    };
+    const imageUrl = canvas.toDataURL("image/jpeg", 0.9);
+    const maskUrl = mask.toDataURL("image/png");
+    sdInpaint.mutate({
+      imageBase64: imageUrl.slice(imageUrl.indexOf(",") + 1),
+      maskBase64: maskUrl.slice(maskUrl.indexOf(",") + 1),
+      prompt: resolveRandomChoices(
+        appendStyleTemplate(
+          substituteTemplateParams(inpaintPrompt ?? prompt, templateValues),
+          substituteTemplateParams(stylePromptTemplate, templateValues),
+        ),
+      ),
+      negativePrompt: composedNegative,
+      maskBlur: blur,
+      invert: 0,
+      inpaintingFill,
+      inpaintFullRes: true,
+      inpaintFullResPadding: 32,
+      genWidth: vertical ? round64(cur.width) : 512,
+      genHeight: vertical ? 512 : round64(cur.height),
+      steps: Number(steps) || 20,
+      cfg: Number(cfg) || 7,
+      sampler,
+      scheduler,
+      checkpoint: activeTemplate.model,
+      denoisingStrength: Number.isNaN(Number(inpaintDenoise))
+        ? 0.5
+        : Number(inpaintDenoise),
+    });
+  }
+
+  // 確定 for outpaint: grow the working size, shift every
+  // layer (and the selection) by the band offset, and put
+  // the expanded result in as a new layer above the active.
+  function expandWorkingSizeForOutpaint(
+    out: { dx: number; dy: number; w: number; h: number },
+    result: HTMLCanvasElement,
+  ): boolean {
+    if (drawLayerOrderRef.current.length >= DRAW_LAYER_MAX) return false;
+    if (drawDrawingRef.current) cancelDrawStrokeForPinch();
+    stashActiveDrawLayer();
+    const shift: AffineMatrix = {
+      a: 1, b: 0, c: 0, d: 1, e: out.dx, f: out.dy,
+    };
+    for (const data of drawLayerDataRef.current.values()) {
+      if (data.cutout) {
+        data.cutout = {
+          ...data.cutout,
+          affine: affineCompose(shift, data.cutout.affine),
+        };
+      } else if (data.stored) {
+        data.cutout = {
+          image: data.stored.image,
+          x: data.stored.x,
+          y: data.stored.y,
+          affine: shift,
+        };
+        data.stored = null;
+      }
+      if (data.bbox) {
+        data.bbox = {
+          minX: data.bbox.minX + out.dx,
+          minY: data.bbox.minY + out.dy,
+          maxX: data.bbox.maxX + out.dx,
+          maxY: data.bbox.maxY + out.dy,
+        };
+      }
+    }
+    cropPointsRef.current = cropPointsRef.current.map((pt) => ({
+      x: pt.x + out.dx,
+      y: pt.y + out.dy,
+    }));
+    if (cropMaskRef.current) {
+      cropMaskRef.current = {
+        ...cropMaskRef.current,
+        x: cropMaskRef.current.x + out.dx,
+        y: cropMaskRef.current.y + out.dy,
+      };
+    }
+    drawReloadPendingRef.current = true;
+    setDrawNatural({ w: out.w, h: out.h });
+    processZoom.resetView();
+    return insertStoredLayerAboveActive({
+      image: result,
+      x: 0,
+      y: 0,
+      w: out.w,
+      h: out.h,
+    });
+  }
+
+  // 顔認識 範囲生成 (keim 2026-12-14): face boxes from the
+  // backend become the mask selection (union of ellipses).
+  const detectFaces = useMutation({
+    mutationFn: (args: ApiRequest<"detectFaces">) => api.detectFaces(args),
+    onSuccess: (res) => {
+      const cur = drawCurrentRef.current;
+      if (!cur) return;
+      if (!res.ok || !res.faces) {
+        showCropNotice(
+          res.error === "imgutils_unavailable"
+            ? "顔認識が利用できません（dghs-imgutils がインストールされていません）"
+            : "顔認識に失敗しました",
+        );
+        return;
+      }
+      if (res.faces.length === 0) {
+        showCropNotice("顔が見つかりませんでした");
+        return;
+      }
+      const mask = document.createElement("canvas");
+      mask.width = cur.width;
+      mask.height = cur.height;
+      const mctx = mask.getContext("2d");
+      if (!mctx) return;
+      mctx.fillStyle = "#ffffff";
+      for (const f of res.faces) {
+        mctx.beginPath();
+        mctx.ellipse(
+          (f.x + f.w / 2) * cur.width,
+          (f.y + f.h / 2) * cur.height,
+          (f.w / 2) * cur.width,
+          (f.h / 2) * cur.height,
+          0,
+          0,
+          Math.PI * 2,
+        );
+        mctx.fill();
+      }
+      cropMaskRef.current = {
+        image: mask,
+        x: 0,
+        y: 0,
+        w: cur.width,
+        h: cur.height,
+      };
+      cropPointsRef.current = [];
+      cropClosedRef.current = true;
+      setCropClosed(true);
+      updateCropUsable();
+      renderCropOverlay();
+      showCropNotice(`顔を${res.faces.length}件検出しました`);
+    },
+    onError: () => showCropNotice("顔認識に失敗しました"),
+  });
+
+  function runFaceDetect() {
+    if (detectFaces.isPending) return;
+    const cur = drawCurrentRef.current;
+    if (!cur) return;
+    const composite = renderCompositeThroughActive();
+    if (!composite) return;
+    const scale = Math.min(1, 1024 / Math.max(cur.width, cur.height));
+    const sw = Math.max(1, Math.round(cur.width * scale));
+    const sh = Math.max(1, Math.round(cur.height * scale));
+    const send = document.createElement("canvas");
+    send.width = sw;
+    send.height = sh;
+    const sctx = send.getContext("2d");
+    if (!sctx) return;
+    sctx.fillStyle = "#ffffff";
+    sctx.fillRect(0, 0, sw, sh);
+    sctx.drawImage(composite, 0, 0, sw, sh);
+    const url = send.toDataURL("image/jpeg", 0.85);
+    detectFaces.mutate({
+      imageBase64: url.slice(url.indexOf(",") + 1),
+    });
   }
 
   // 生成： build the payloads — the composite through the
@@ -8959,9 +9277,9 @@ export function App() {
     if (!stored) return;
     const invert = maskMode === "not masked";
     const blur = Number(maskBlur) || 0;
-    // Crop margin is 3x the blur (keim 2026-12-11): at 1x
-    // the seam still read as a hard break.
-    const margin = blur * 3;
+    // Crop margin is 3x the blur, at least 32px (keim
+    // 2026-12-11 / 2026-12-14).
+    const margin = Math.max(blur * 3, 32);
     const rect = invert
       ? { x: 0, y: 0, w: cur.width, h: cur.height }
       : (() => {
@@ -9022,8 +9340,11 @@ export function App() {
       maskBlur: blur,
       invert: invert ? 1 : 0,
       inpaintingFill,
-      inpaintFullRes,
-      inpaintFullResPadding: Number(inpaintFullResPadding) || 32,
+      // The payload is already the mask-neighborhood crop;
+      // generation size follows the crop (keim 2026-12-14).
+      inpaintFullRes: false,
+      inpaintFullResPadding: 32,
+      ...inpaintGenSize(rect.w, rect.h),
       steps: Number(steps) || 20,
       cfg: Number(cfg) || 7,
       sampler,
@@ -9040,13 +9361,25 @@ export function App() {
   function confirmInpaint() {
     const out = inpaintResultRef.current;
     if (!out) return;
-    if (!insertResultLayerAboveActive(out)) {
+    const run = inpaintRunRef.current;
+    if (run?.outpaint) {
+      if (!expandWorkingSizeForOutpaint(run.outpaint, out)) {
+        showCropNotice("レイヤーが上限に達しています");
+        return;
+      }
+    } else if (!insertResultLayerAboveActive(out)) {
       showCropNotice("レイヤーが上限に達しています");
       return;
     }
     markProcessModified();
-    closeFilterSession();
-    selectProcessTool("layer");
+    // 確定 creates the layer and hides the popup; the panel
+    // stays (keim 2026-12-14).
+    if (inpaintResultRef.current) discardDrawPreview();
+    inpaintResultRef.current = null;
+    inpaintRunRef.current = null;
+    setInpaintHasResult(false);
+    setInpaintFunc(null);
+    setFilterFunc("inpaint");
   }
 
   // Pointer-up for a pen stroke: the accumulated path is stroked
@@ -12081,24 +12414,142 @@ export function App() {
   );
 
 
-  // The lower row of the inpaint prompt popup (keim
-  // 2026-12-14): 選択範囲 / 処理範囲 / ブラー / デノイズ at
-  // 1:1:1:1. 処理範囲 is the parameter pane's value
-  // (shared, settings-persisted); デノイズ is independent
-  // of the main pane (initial 0.5). 埋め方 lives only in
-  // the parameter pane now.
-  const renderProcessInpaintPanel = () => {
+  // Inpaint popup lower row (keim 2026-12-14): 5 columns,
+  // per function, 確定 (red) at the right end.
+  const renderInpaintPopupLower = () => {
     const cellCls =
       "flex flex-col items-center justify-center gap-0.5 px-1 py-0";
     const labelCls = "text-xs font-semibold leading-none";
     const valueCls = "text-sm font-semibold leading-tight whitespace-nowrap";
+    const blank = <span aria-hidden="true" />;
+    const confirmBtn = (
+      <button
+        type="button"
+        aria-label="インペイントを確定"
+        disabled={!inpaintHasResult}
+        onClick={() => confirmInpaint()}
+        className="flex items-center justify-center px-1 py-0 font-semibold disabled:opacity-50"
+        style={{
+          minHeight: "2.9rem",
+          margin: "0.25rem",
+          borderRadius: "var(--radius)",
+          background: "var(--accent2)",
+          color: "var(--on-accent2)",
+        }}
+      >
+        確定
+      </button>
+    );
+    let cells: ReactNode[] = [];
+    if (inpaintFunc === "inpaint") {
+      cells = [
+        <button
+          key="sel"
+          type="button"
+          aria-label="選択範囲の切り替え"
+          aria-pressed={maskMode === "not masked"}
+          onClick={() => {
+            markSettingsImmediate();
+            setMaskMode((prev) =>
+              prev === "masked" ? "not masked" : "masked",
+            );
+          }}
+          className={cellCls}
+          style={{ minHeight: "3.25rem" }}
+        >
+          <span className={labelCls}>選択範囲</span>
+          <span className={`${valueCls} ${MONO}`}>
+            {maskMode === "not masked" ? "outside" : "inside"}
+          </span>
+        </button>,
+        blank, blank, blank,
+      ];
+    } else if (inpaintFunc === "outpaint") {
+      const dirs: { id: typeof outpaintDir; label: string; icon: ReactNode }[] = [
+        { id: "up", label: "上", icon: <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg> },
+        { id: "down", label: "下", icon: <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 5v14"/><path d="m19 12-7 7-7-7"/></svg> },
+        { id: "left", label: "左", icon: <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M19 12H5"/><path d="m12 19-7-7 7-7"/></svg> },
+        { id: "right", label: "右", icon: <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg> },
+      ];
+      cells = dirs.map((d) => (
+        <button
+          key={d.id}
+          type="button"
+          aria-label={`アウトペイント方向 ${d.label}`}
+          aria-pressed={outpaintDir === d.id}
+          onClick={() => setOutpaintDir(d.id)}
+          className={cellCls}
+          style={{
+            minHeight: "3.25rem",
+            backgroundColor:
+              outpaintDir === d.id ? "var(--surface-alt)" : undefined,
+            fontWeight: outpaintDir === d.id ? 700 : 400,
+          }}
+        >
+          {d.icon}
+          <span className="text-[10px] font-semibold leading-none">{d.label}</span>
+        </button>
+      ));
+    } else if (inpaintFunc === "face") {
+      cells = [
+        <button
+          key="face"
+          type="button"
+          aria-label="範囲生成"
+          disabled={detectFaces.isPending || !activePainted || !activeVisible}
+          onClick={() => runFaceDetect()}
+          className={`${cellCls} disabled:opacity-50`}
+          style={{ minHeight: "3.25rem" }}
+        >
+          <span className={labelCls}>
+            {detectFaces.isPending ? "検出中" : "範囲生成"}
+          </span>
+        </button>,
+        blank, blank, blank,
+      ];
+    } else if (inpaintFunc === "eraser") {
+      cells = [
+        <button
+          key="erase"
+          type="button"
+          aria-label="消去"
+          disabled={lamaInpaint.isPending || !activePainted || !activeVisible || !cropUsable}
+          onClick={() => {
+            eraserPreviewRef.current = true;
+            confirmEraser();
+          }}
+          className={`${cellCls} disabled:opacity-50`}
+          style={{ minHeight: "3.25rem" }}
+        >
+          <span className={labelCls}>
+            {lamaInpaint.isPending ? "消去中" : "消去"}
+          </span>
+        </button>,
+        blank, blank, blank,
+      ];
+    }
     return (
       <div
         className="relative grid shrink-0 border-t border-[var(--border)] bg-[var(--surface)]"
         role="group"
         aria-label="Inpaintパラメータ"
-        style={{ gridTemplateColumns: "1fr 1fr 1fr 1fr" }}
+        style={{ gridTemplateColumns: "1fr 1fr 1fr 1fr 1fr" }}
       >
+        {cells}
+        {confirmBtn}
+      </div>
+    );
+  };
+
+  // Blur / denoise cells of the popup upper row, with their
+  // sub-popups (frontmost, above the popup).
+  const renderInpaintBlurDenoiseCells = () => {
+    const cellCls =
+      "flex flex-col items-center justify-center gap-0.5 px-1 py-0";
+    const labelCls = "text-xs font-semibold leading-none";
+    const valueCls = "text-sm font-semibold leading-tight whitespace-nowrap";
+    return (
+      <>
         {maskBlurPopupOpen && (
           <div
             className="absolute inset-x-2 z-40 grid grid-cols-4 border border-[var(--border)] bg-[var(--surface)] py-1"
@@ -12190,40 +12641,6 @@ export function App() {
         )}
         <button
           type="button"
-          aria-label="選択範囲の切り替え"
-          aria-pressed={maskMode === "not masked"}
-          onClick={() => {
-            markSettingsImmediate();
-            setMaskMode((prev) =>
-              prev === "masked" ? "not masked" : "masked",
-            );
-          }}
-          className={cellCls}
-          style={{ minHeight: "3.25rem" }}
-        >
-          <span className={labelCls}>選択範囲</span>
-          <span className={`${valueCls} ${MONO}`}>
-            {maskMode === "not masked" ? "outside" : "inside"}
-          </span>
-        </button>
-        <button
-          type="button"
-          aria-label="処理範囲の切り替え"
-          aria-pressed={inpaintFullRes}
-          onClick={() => {
-            markSettingsImmediate();
-            setInpaintFullRes(!inpaintFullRes);
-          }}
-          className={cellCls}
-          style={{ minHeight: "3.25rem" }}
-        >
-          <span className={labelCls}>処理範囲</span>
-          <span className={valueCls}>
-            {inpaintFullRes ? "周辺のみ" : "全体"}
-          </span>
-        </button>
-        <button
-          type="button"
           aria-label="ブラー"
           aria-pressed={maskBlurPopupOpen}
           onClick={() => {
@@ -12252,30 +12669,31 @@ export function App() {
           <span className={labelCls}>デノイズ</span>
           <span className={`${valueCls} ${MONO}`}>{inpaintDenoise}</span>
         </button>
-      </div>
+      </>
     );
   };
 
-  // The inpaint tool panel (keim 2026-12-14): 1 row x 4,
-  // icon + label. UI only — toggles have no function yet.
+  // The inpaint panel (keim 2026-12-14): 1 row x 4,
+  // インペイント / アウトペイント / 顔認識 / 消しゴム,
+  // icon + label. Selecting one shows the popup.
   const renderInpaintToolPanel = () => {
-    const tools: { id: string; label: string; icon: ReactNode }[] = [
+    const tools: { id: InpaintFunc; label: string; icon: ReactNode }[] = [
       {
-        id: "outpaintV",
-        label: "外挿縦",
+        id: "inpaint",
+        label: "インペイント",
         icon: (
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 3v18"/><path d="m8 7 4-4 4 4"/><path d="m8 17 4 4 4-4"/></svg>
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m15 4 5 5L8 21H3v-5Z"/><path d="m13 6 5 5"/></svg>
         ),
       },
       {
-        id: "outpaintH",
-        label: "外挿横",
+        id: "outpaint",
+        label: "アウトペイント",
         icon: (
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3 12h18"/><path d="m7 8-4 4 4 4"/><path d="m17 8 4 4-4 4"/></svg>
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M15 3h6v6"/><path d="m21 3-7 7"/><path d="M9 21H3v-6"/><path d="m3 21 7-7"/></svg>
         ),
       },
       {
-        id: "faceDetect",
+        id: "face",
         label: "顔認識",
         icon: (
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/><circle cx="12" cy="10" r="3"/><path d="M7 21c.6-2.4 2.6-4 5-4s4.4 1.6 5 4"/></svg>
@@ -12297,16 +12715,14 @@ export function App() {
         style={{ gridTemplateColumns: "1fr 1fr 1fr 1fr" }}
       >
         {tools.map((t) => {
-          const on = !!inpaintToolUi[t.id];
+          const on = inpaintFunc === t.id;
           return (
             <button
               key={t.id}
               type="button"
-              aria-label={t.label}
+              aria-label={`${t.label}機能`}
               aria-pressed={on}
-              onClick={() =>
-                setInpaintToolUi((prev) => ({ ...prev, [t.id]: !prev[t.id] }))
-              }
+              onClick={() => selectInpaintFunc(t.id)}
               className="flex flex-col items-center justify-center gap-0.5 px-1 py-0"
               style={{
                 minHeight: "3.25rem",
@@ -15949,27 +16365,30 @@ export function App() {
                   )}
                   {inpaintOpen && filterFunc === "inpaint" && (
                     <>
-                      {/* Prompt popup, 2 rows (keim 2026-12-14):
-                          upper プロンプト/生成/確定 at 2:1:1,
-                          lower 選択範囲/処理範囲/ブラー/
-                          デノイズ at 1:1:1:1, above the tool
-                          panel. Sub-popups render frontmost. */}
-                      <div
-                        className="absolute inset-x-0 border-t border-[var(--border)] bg-[var(--surface)]"
-                        role="group"
-                        aria-label="インペイントプロンプト"
-                        style={{
-                          bottom: "7.75rem",
-                          zIndex:
-                            maskBlurPopupOpen || inpaintDenoisePopupOpen
-                              ? 40
-                              : 20,
-                        }}
-                      >
+                      {/* Panel + popup (keim 2026-12-14): the
+                          panel shows on tool entry with the
+                          popup hidden; selecting a function
+                          shows the popup — upper row fixed
+                          プロンプト/ブラー/デノイズ/生成 at
+                          2:1:1:1 （生成 black-inverted), lower
+                          row per function with 確定 (red). */}
+                      {inpaintFunc !== null && (
                         <div
-                          className="grid"
-                          style={{ gridTemplateColumns: "2fr 1fr 1fr" }}
+                          className="absolute inset-x-0 border-t border-[var(--border)] bg-[var(--surface)]"
+                          role="group"
+                          aria-label="インペイントプロンプト"
+                          style={{
+                            bottom: "7.75rem",
+                            zIndex:
+                              maskBlurPopupOpen || inpaintDenoisePopupOpen
+                                ? 40
+                                : 20,
+                          }}
                         >
+                          <div
+                            className="relative grid"
+                            style={{ gridTemplateColumns: "2fr 1fr 1fr 1fr" }}
+                          >
                         <button
                           type="button"
                           aria-label="インペイント用プロンプトを編集"
@@ -15988,42 +16407,38 @@ export function App() {
                             </span>
                           )}
                         </button>
-                        <button
-                          type="button"
-                          aria-label="インペイント生成"
-                          disabled={
-                            sdInpaint.isPending ||
-                            !activePainted ||
-                            !activeVisible ||
-                            !cropUsable
-                          }
-                          onClick={() => runInpaint()}
-                          className="flex items-center justify-center px-1 py-0 font-semibold disabled:opacity-50"
-                          style={{ minHeight: "3.25rem", borderLeft: "1px solid var(--border)" }}
-                        >
-                          <span className="text-xs font-semibold leading-none">
-                            {sdInpaint.isPending ? "生成中" : "生成"}
-                          </span>
-                        </button>
-                        <button
-                          type="button"
-                          aria-label="インペイントを確定"
-                          disabled={!inpaintHasResult}
-                          onClick={() => confirmInpaint()}
-                          className="flex items-center justify-center px-1 py-0 font-semibold disabled:opacity-50"
-                          style={{
-                            minHeight: "2.9rem",
-                            margin: "0.25rem",
-                            borderRadius: "var(--radius)",
-                            background: "var(--accent2)",
-                            color: "var(--on-accent2)",
-                          }}
-                        >
-                          確定
-                        </button>
+                            {renderInpaintBlurDenoiseCells()}
+                            <button
+                              type="button"
+                              aria-label="インペイント生成"
+                              disabled={
+                                sdInpaint.isPending ||
+                                !activePainted ||
+                                !activeVisible ||
+                                (inpaintFunc === "inpaint" && !cropUsable) ||
+                                inpaintFunc === "face" ||
+                                inpaintFunc === "eraser"
+                              }
+                              onClick={() =>
+                                inpaintFunc === "outpaint"
+                                  ? runOutpaint()
+                                  : runInpaint()
+                              }
+                              className="flex items-center justify-center px-1 py-0 font-semibold disabled:opacity-50"
+                              style={{
+                                minHeight: "3.25rem",
+                                backgroundColor: "#000000",
+                                color: "#ffffff",
+                              }}
+                            >
+                              <span className="text-xs font-semibold leading-none">
+                                {sdInpaint.isPending ? "生成中" : "生成"}
+                              </span>
+                            </button>
+                          </div>
+                          {renderInpaintPopupLower()}
                         </div>
-                        {renderProcessInpaintPanel()}
-                      </div>
+                      )}
                       <div
                         className="absolute inset-x-0 z-10"
                         style={{ bottom: "4.25rem" }}

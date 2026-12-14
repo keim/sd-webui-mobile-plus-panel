@@ -355,8 +355,29 @@ export interface Actions {
       scheduler: string;
       checkpoint: string;
       denoisingStrength: number;
+      // Client-computed generation size (keim 2026-12-14);
+      // absent = the sent image's size.
+      genWidth?: number;
+      genHeight?: number;
     };
     response: { ok: boolean; error?: string; imageBase64?: string };
+  };
+  // Anime face detection (imgutils in the aux worker, keim
+  // 2026-12-14): normalized boxes the client turns into the
+  // mask selection.
+  detectFaces: {
+    request: { imageBase64: string };
+    response: {
+      ok: boolean;
+      error?: string;
+      faces?: {
+        x: number;
+        y: number;
+        w: number;
+        h: number;
+        confidence: number;
+      }[];
+    };
   };
   // Fired (fire-and-forget) when the process pane is left: the
   // backend shuts the auxiliary inference worker down so the

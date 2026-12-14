@@ -618,6 +618,7 @@ const ACTIONS = {
       denoisingStrength: args.denoisingStrength,
       inpaintingFill: args.inpaintingFill,
       inpaintFullRes: args.inpaintFullRes,
+      genWidth: args.genWidth, genHeight: args.genHeight,
     };
     if (!args.imageBase64 || !args.maskBase64) {
       return { ok: false, error: "image and mask required" };
@@ -625,6 +626,14 @@ const ACTIONS = {
     await new Promise((r) => setTimeout(r, 500));
     const bytes = await readFile(join(FIXTURES, "sample-2.png"));
     return { ok: true, imageBase64: bytes.toString("base64") };
+  },
+  detectFaces: async (args) => {
+    if (!args.imageBase64) return { ok: false, error: "image required" };
+    await new Promise((r) => setTimeout(r, 300));
+    return {
+      ok: true,
+      faces: [{ x: 0.35, y: 0.15, w: 0.3, h: 0.25, confidence: 0.95 }],
+    };
   },
   lamaInpaint: async (args) => {
     if (!state.lamaAvailable) {
