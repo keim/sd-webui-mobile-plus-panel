@@ -8155,6 +8155,19 @@ export function App() {
   // Eraser-from-inpaint-panel previews its result for 確定
   // instead of inserting immediately (keim 2026-12-14).
   const eraserPreviewRef = useRef(false);
+  // The preview canvas bitmap resizes when the outpaint
+  // preview display starts (clearing it); redraw the result
+  // after that render (keim 2026-12-14).
+  useEffect(() => {
+    if (!outpaintPreview) return;
+    const out = inpaintResultRef.current;
+    const disp = drawPreviewRef.current;
+    if (!out || !disp) return;
+    const dctx = disp.getContext("2d");
+    if (!dctx) return;
+    dctx.clearRect(0, 0, disp.width, disp.height);
+    dctx.drawImage(out, 0, 0, disp.width, disp.height);
+  }, [outpaintPreview]);
   const sdInpaint = useMutation({
     mutationFn: (args: ApiRequest<"sdInpaint">) => api.sdInpaint(args),
     onSuccess: (res) => {
@@ -9945,6 +9958,23 @@ export function App() {
     setMaskBlurPopupOpen(false);
     switchDrawTool("pen");
     resetDrawLayer();
+    // Re-measure the working size from the source even when
+    // the same image is reopened: outpaint / layer cutout
+    // may have resized it during the previous visit, and
+    // the identity check in the sizing effect would
+    // otherwise keep the old size (keim 2026-12-14).
+    {
+      const sizingUrl = processSource?.imageUrl ?? processSource?.displayUrl;
+      if (sizingUrl) {
+        const img = new Image();
+        img.onload = () => {
+          if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+            setDrawNatural({ w: img.naturalWidth, h: img.naturalHeight });
+          }
+        };
+        img.src = sizingUrl;
+      }
+    }
     setEditError(null);
   }
 
