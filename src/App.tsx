@@ -3529,6 +3529,8 @@ export function App() {
   // function); 確定 creates the layer and hides the popup.
   type InpaintFunc = "inpaint" | "outpaint" | "face" | "eraser";
   const [inpaintFunc, setInpaintFunc] = useState<InpaintFunc | null>(null);
+  const [outpaintBand, setOutpaintBand] = useState(128);
+  const [outpaintDirPopupOpen, setOutpaintDirPopupOpen] = useState(false);
   const [outpaintDir, setOutpaintDir] = useState<
     "up" | "down" | "left" | "right"
   >("up");
@@ -3744,7 +3746,16 @@ export function App() {
   // prompt. The text pane edits whichever target it was
   // entered for; the auxiliary panel, undo history and cursor
   // all follow the target.
-  const [inpaintPrompt, setInpaintPrompt] = useState<string | null>(null);
+  // Each AI function remembers its own prompt (keim
+  // 2026-12-14); null = starts from the main prompt.
+  const [aiPrompts, setAiPrompts] = useState<
+    Record<InpaintFunc, string | null>
+  >({ inpaint: null, outpaint: null, face: null, eraser: null });
+  const inpaintPrompt = aiPrompts[inpaintFunc ?? "inpaint"];
+  const setInpaintPrompt = (value: string) => {
+    const func = inpaintFunc ?? "inpaint";
+    setAiPrompts((prev) => ({ ...prev, [func]: value }));
+  };
   const [textTarget, setTextTarget] = useState<"main" | "inpaint">("main");
   const [inpaintUndoState, setInpaintUndoState] = useState<{
     entries: string[];
@@ -9067,6 +9078,7 @@ export function App() {
     setInpaintHasResult(false);
     setOutpaintPreview(null);
     setInpaintDenoisePopupOpen(false);
+    setOutpaintDirPopupOpen(false);
     setMaskBlurPopupOpen(false);
     setMaskBlurChanging(false);
     setInpaintFunc((prev) => (prev === f ? null : f));
@@ -9089,7 +9101,7 @@ export function App() {
     if (!cur) return;
     const composite = renderCompositeThroughActive();
     if (!composite) return;
-    const band = 128;
+    const band = outpaintBand;
     const blur = Number(maskBlur) || 0;
     const dx = outpaintDir === "left" ? band : 0;
     const dy = outpaintDir === "up" ? band : 0;
@@ -9311,8 +9323,20 @@ export function App() {
     }
     const cur = drawCurrentRef.current;
     if (!cur) return;
-    const composite = renderCompositeThroughActive();
+    let composite = renderCompositeThroughActive();
     if (!composite) return;
+    // Eraser inpaint (keim 2026-12-14): the base includes
+    // the layer produced by 消去 (its preview result).
+    if (inpaintFunc === "eraser" && inpaintResultRef.current) {
+      const merged = document.createElement("canvas");
+      merged.width = composite.width;
+      merged.height = composite.height;
+      const mctx = merged.getContext("2d");
+      if (!mctx) return;
+      mctx.drawImage(composite, 0, 0);
+      mctx.drawImage(inpaintResultRef.current, 0, 0);
+      composite = merged;
+    }
     const stored = extractSelectionMaskStored();
     if (!stored) return;
     const invert = maskMode === "not masked";
@@ -12532,31 +12556,35 @@ export function App() {
         blank, blank, blank,
       ];
     } else if (inpaintFunc === "outpaint") {
-      const dirs: { id: typeof outpaintDir; label: string; icon: ReactNode }[] = [
-        { id: "up", label: "上", icon: <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg> },
-        { id: "down", label: "下", icon: <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 5v14"/><path d="m19 12-7 7-7-7"/></svg> },
-        { id: "left", label: "左", icon: <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M19 12H5"/><path d="m12 19-7-7 7-7"/></svg> },
-        { id: "right", label: "右", icon: <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg> },
-      ];
-      cells = dirs.map((d) => (
+      const dirLabels = { up: "上", down: "下", left: "左", right: "右" } as const;
+      cells = [
         <button
-          key={d.id}
+          key="dir"
           type="button"
-          aria-label={`アウトペイント方向 ${d.label}`}
-          aria-pressed={outpaintDir === d.id}
-          onClick={() => setOutpaintDir(d.id)}
+          aria-label="伸張方向"
+          aria-expanded={outpaintDirPopupOpen}
+          onClick={() => setOutpaintDirPopupOpen((v) => !v)}
           className={cellCls}
-          style={{
-            minHeight: "2.5rem",
-            backgroundColor:
-              outpaintDir === d.id ? "var(--surface-alt)" : undefined,
-            fontWeight: outpaintDir === d.id ? 700 : 400,
-          }}
+          style={{ minHeight: "2.5rem" }}
         >
-          {d.icon}
-          <span className="text-[10px] font-semibold leading-none">{d.label}</span>
-        </button>
-      ));
+          <span className={labelCls}>伸張方向</span>
+          <span className={valueCls}>{dirLabels[outpaintDir]}</span>
+        </button>,
+        <button
+          key="band"
+          type="button"
+          aria-label="伸張幅"
+          onClick={() =>
+            setOutpaintBand((v) => (v === 32 ? 64 : v === 64 ? 128 : 32))
+          }
+          className={cellCls}
+          style={{ minHeight: "2.5rem" }}
+        >
+          <span className={labelCls}>伸張幅</span>
+          <span className={`${valueCls} ${MONO}`}>{outpaintBand}px</span>
+        </button>,
+        blank, blank,
+      ];
     } else if (inpaintFunc === "face") {
       cells = [
         <button
@@ -12595,15 +12623,59 @@ export function App() {
         blank, blank, blank,
       ];
     }
+    const dirIcons: Record<string, ReactNode> = {
+      up: <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg>,
+      down: <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 5v14"/><path d="m19 12-7 7-7-7"/></svg>,
+      left: <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M19 12H5"/><path d="m12 19-7-7 7-7"/></svg>,
+      right: <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg>,
+    };
     return (
-      <div
-        className="relative grid shrink-0 border-t border-[var(--border)] bg-[var(--surface)]"
-        role="group"
-        aria-label="Inpaintパラメータ"
-        style={{ gridTemplateColumns: "1fr 1fr 1fr 1fr 1fr" }}
-      >
-        {cells}
-        {confirmBtn}
+      <div className="relative shrink-0">
+        {inpaintFunc === "outpaint" && outpaintDirPopupOpen && (
+          <div
+            className="absolute inset-x-0 z-40 grid border-t border-[var(--border)] bg-[var(--surface)]"
+            role="group"
+            aria-label="伸張方向の選択"
+            style={{
+              bottom: "100%",
+              gridTemplateColumns: "1fr 1fr 1fr 1fr",
+            }}
+          >
+            {(["up", "down", "left", "right"] as const).map((d) => (
+              <button
+                key={d}
+                type="button"
+                aria-label={`アウトペイント方向 ${{ up: "上", down: "下", left: "左", right: "右" }[d]}`}
+                aria-pressed={outpaintDir === d}
+                onClick={() => {
+                  setOutpaintDir(d);
+                  setOutpaintDirPopupOpen(false);
+                }}
+                className={cellCls}
+                style={{
+                  minHeight: "2.5rem",
+                  backgroundColor:
+                    outpaintDir === d ? "var(--surface-alt)" : undefined,
+                  fontWeight: outpaintDir === d ? 700 : 400,
+                }}
+              >
+                {dirIcons[d]}
+                <span className="text-[10px] font-semibold leading-none">
+                  {{ up: "上", down: "下", left: "左", right: "右" }[d]}
+                </span>
+              </button>
+            ))}
+          </div>
+        )}
+        <div
+          className="relative grid border-t border-[var(--border)] bg-[var(--surface)]"
+          role="group"
+          aria-label="Inpaintパラメータ"
+          style={{ gridTemplateColumns: "1fr 1fr 1fr 1fr 1fr" }}
+        >
+          {cells}
+          {confirmBtn}
+        </div>
       </div>
     );
   };
@@ -16467,9 +16539,7 @@ export function App() {
                                 sdInpaint.isPending ||
                                 !activePainted ||
                                 !activeVisible ||
-                                (inpaintFunc === "inpaint" && !cropUsable) ||
-                                inpaintFunc === "face" ||
-                                inpaintFunc === "eraser"
+                                (inpaintFunc !== "outpaint" && !cropUsable)
                               }
                               onClick={() =>
                                 inpaintFunc === "outpaint"
