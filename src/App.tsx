@@ -8922,16 +8922,6 @@ export function App() {
     return out;
   }
 
-  function startEraser() {
-    if (filterFunc === "eraser") {
-      closeFilterSession();
-      return;
-    }
-    closeFilterSession();
-    ensureFilterSelection();
-    setFilterFunc("eraser");
-  }
-
   // 消しゴムの確定： build the payloads — the composite
   // through the active layer over white as JPEG, the
   // selection as a grayscale mask PNG, both capped at a
@@ -12419,8 +12409,8 @@ export function App() {
   const renderInpaintPopupLower = () => {
     const cellCls =
       "flex flex-col items-center justify-center gap-0.5 px-1 py-0";
-    const labelCls = "text-xs font-semibold leading-none";
-    const valueCls = "text-sm font-semibold leading-tight whitespace-nowrap";
+    const labelCls = "text-[10px] font-semibold leading-none";
+    const valueCls = "text-xs font-semibold leading-tight whitespace-nowrap";
     const blank = <span aria-hidden="true" />;
     const confirmBtn = (
       <button
@@ -12430,7 +12420,7 @@ export function App() {
         onClick={() => confirmInpaint()}
         className="flex items-center justify-center px-1 py-0 font-semibold disabled:opacity-50"
         style={{
-          minHeight: "2.9rem",
+          minHeight: "2rem",
           margin: "0.25rem",
           borderRadius: "var(--radius)",
           background: "var(--accent2)",
@@ -12455,7 +12445,7 @@ export function App() {
             );
           }}
           className={cellCls}
-          style={{ minHeight: "3.25rem" }}
+          style={{ minHeight: "2.5rem" }}
         >
           <span className={labelCls}>選択範囲</span>
           <span className={`${valueCls} ${MONO}`}>
@@ -12480,7 +12470,7 @@ export function App() {
           onClick={() => setOutpaintDir(d.id)}
           className={cellCls}
           style={{
-            minHeight: "3.25rem",
+            minHeight: "2.5rem",
             backgroundColor:
               outpaintDir === d.id ? "var(--surface-alt)" : undefined,
             fontWeight: outpaintDir === d.id ? 700 : 400,
@@ -12499,7 +12489,7 @@ export function App() {
           disabled={detectFaces.isPending || !activePainted || !activeVisible}
           onClick={() => runFaceDetect()}
           className={`${cellCls} disabled:opacity-50`}
-          style={{ minHeight: "3.25rem" }}
+          style={{ minHeight: "2.5rem" }}
         >
           <span className={labelCls}>
             {detectFaces.isPending ? "検出中" : "範囲生成"}
@@ -12519,7 +12509,7 @@ export function App() {
             confirmEraser();
           }}
           className={`${cellCls} disabled:opacity-50`}
-          style={{ minHeight: "3.25rem" }}
+          style={{ minHeight: "2.5rem" }}
         >
           <span className={labelCls}>
             {lamaInpaint.isPending ? "消去中" : "消去"}
@@ -12546,8 +12536,8 @@ export function App() {
   const renderInpaintBlurDenoiseCells = () => {
     const cellCls =
       "flex flex-col items-center justify-center gap-0.5 px-1 py-0";
-    const labelCls = "text-xs font-semibold leading-none";
-    const valueCls = "text-sm font-semibold leading-tight whitespace-nowrap";
+    const labelCls = "text-[10px] font-semibold leading-none";
+    const valueCls = "text-xs font-semibold leading-tight whitespace-nowrap";
     return (
       <>
         {maskBlurPopupOpen && (
@@ -12649,7 +12639,7 @@ export function App() {
             setMaskBlurPopupOpen((v) => !v);
           }}
           className={cellCls}
-          style={{ minHeight: "3.25rem" }}
+          style={{ minHeight: "2.5rem" }}
         >
           <span className={labelCls}>ブラー</span>
           <span className={valueCls}>{maskBlur}</span>
@@ -12664,7 +12654,7 @@ export function App() {
             setInpaintDenoisePopupOpen((v) => !v);
           }}
           className={cellCls}
-          style={{ minHeight: "3.25rem" }}
+          style={{ minHeight: "2.5rem" }}
         >
           <span className={labelCls}>デノイズ</span>
           <span className={`${valueCls} ${MONO}`}>{inpaintDenoise}</span>
@@ -12711,7 +12701,7 @@ export function App() {
       <div
         className="grid shrink-0 border-t border-[var(--border)] bg-[var(--surface)]"
         role="group"
-        aria-label="インペイントパネル"
+        aria-label="AIパネル"
         style={{ gridTemplateColumns: "1fr 1fr 1fr 1fr" }}
       >
         {tools.map((t) => {
@@ -16055,7 +16045,7 @@ export function App() {
                                 aria-label="色補正を確定"
                                 onClick={() => confirmFilter("tone")}
                                 className="flex items-center justify-center px-1 py-0 font-semibold"
-                                style={{ minHeight: "2.25rem", margin: "0.25rem", borderRadius: "var(--radius)", background: "var(--accent2)", color: "var(--on-accent2)" }}
+                                style={{ minHeight: "2rem", margin: "0.25rem", borderRadius: "var(--radius)", background: "var(--accent2)", color: "var(--on-accent2)" }}
                               >
                                 確定
                               </button>
@@ -16238,7 +16228,7 @@ export function App() {
                             aria-label="ブラーを確定"
                             onClick={() => confirmFilter("blur")}
                             className="flex items-center justify-center px-1 py-0 font-semibold"
-                            style={{ minHeight: "2.25rem", margin: "0.25rem", borderRadius: "var(--radius)", background: "var(--accent2)", color: "var(--on-accent2)" }}
+                            style={{ minHeight: "2rem", margin: "0.25rem", borderRadius: "var(--radius)", background: "var(--accent2)", color: "var(--on-accent2)" }}
                           >
                             確定
                           </button>
@@ -16320,46 +16310,11 @@ export function App() {
                             aria-label="モザイクを確定"
                             onClick={() => confirmFilter("mosaic")}
                             className="flex items-center justify-center px-1 py-0 font-semibold"
-                            style={{ minHeight: "2.25rem", margin: "0.25rem", borderRadius: "var(--radius)", background: "var(--accent2)", color: "var(--on-accent2)" }}
+                            style={{ minHeight: "2rem", margin: "0.25rem", borderRadius: "var(--radius)", background: "var(--accent2)", color: "var(--on-accent2)" }}
                           >
                             確定
                           </button>
                         </div>
-                      </div>
-                    </div>
-                  )}
-                  {filterOpen && filterFunc === "eraser" && (
-                    <div
-                      className="absolute inset-x-0 z-20 grid border-t border-[var(--border)] bg-[var(--surface)]"
-                      role="group"
-                      data-filter-popup="true"
-                      aria-label="消しゴムの調整"
-                      style={{ bottom: "7.75rem" }}
-                    >
-                      {/* No parameters (keim 2026-12-06):
-                          the active layer's alpha is the
-                          mask, the layer below is the target;
-                          the single row carries only 確定. */}
-                      <div
-                        className="grid"
-                        style={{ gridTemplateColumns: "1fr 3fr 1fr", minHeight: "2.25rem" }}
-                      >
-                        <span className="self-center whitespace-nowrap px-2 font-semibold" style={{ fontSize: "0.7rem" }}>
-                          消しゴム
-                        </span>
-                        <span className="self-center text-xs" style={{ color: "var(--muted, #888)" }}>
-                          選択範囲を消去
-                        </span>
-                        <button
-                          type="button"
-                          aria-label="消しゴムを確定"
-                          disabled={lamaInpaint.isPending}
-                          onClick={() => confirmEraser()}
-                          className="flex items-center justify-center px-1 py-0 font-semibold disabled:opacity-50"
-                          style={{ minHeight: "2.25rem", margin: "0.25rem", borderRadius: "var(--radius)", background: "var(--accent2)", color: "var(--on-accent2)" }}
-                        >
-                          確定
-                        </button>
                       </div>
                     </div>
                   )}
@@ -16376,7 +16331,7 @@ export function App() {
                         <div
                           className="absolute inset-x-0 border-t border-[var(--border)] bg-[var(--surface)]"
                           role="group"
-                          aria-label="インペイントプロンプト"
+                          aria-label="AIポップアップ"
                           style={{
                             bottom: "7.75rem",
                             zIndex:
@@ -16396,8 +16351,8 @@ export function App() {
                             setTextTarget("inpaint");
                             switchTab("text");
                           }}
-                          className="min-w-0 overflow-hidden whitespace-nowrap px-2 py-0 text-left text-xs text-[var(--text)]"
-                          style={{ minHeight: "3.25rem" }}
+                          className="min-w-0 overflow-hidden whitespace-nowrap px-2 py-0 text-left text-[11px] text-[var(--text)]"
+                          style={{ minHeight: "2.5rem" }}
                         >
                           {(inpaintPrompt ?? prompt).trim() !== "" ? (
                             inpaintPrompt ?? prompt
@@ -16426,7 +16381,9 @@ export function App() {
                               }
                               className="flex items-center justify-center px-1 py-0 font-semibold disabled:opacity-50"
                               style={{
-                                minHeight: "3.25rem",
+                                minHeight: "2rem",
+                                margin: "0.25rem",
+                                borderRadius: "var(--radius)",
                                 backgroundColor: "#000000",
                                 color: "#ffffff",
                               }}
@@ -16537,7 +16494,7 @@ export function App() {
                             aria-label="焦点深度を確定"
                             onClick={() => confirmDof()}
                             className="flex items-center justify-center px-1 py-0 font-semibold"
-                            style={{ minHeight: "2.25rem", margin: "0.25rem", borderRadius: "var(--radius)", background: "var(--accent2)", color: "var(--on-accent2)" }}
+                            style={{ minHeight: "2rem", margin: "0.25rem", borderRadius: "var(--radius)", background: "var(--accent2)", color: "var(--on-accent2)" }}
                           >
                             確定
                           </button>
@@ -16549,8 +16506,8 @@ export function App() {
                     <div
                       className="absolute inset-x-0 z-10 grid border-t border-[var(--border)] bg-[var(--surface)]"
                       role="group"
-                      aria-label="フィルタパネル"
-                      style={{ bottom: "4.25rem", gridTemplateColumns: "repeat(5, minmax(0, 1fr))" }}
+                      aria-label="フィルターパネル"
+                      style={{ bottom: "4.25rem", gridTemplateColumns: "repeat(4, minmax(0, 1fr))" }}
                     >
                       <button
                         type="button"
@@ -16645,33 +16602,6 @@ export function App() {
                           <rect x="13" y="13" width="8" height="8" fill="currentColor" stroke="none" />
                         </svg>
                         <span className="text-xs font-semibold leading-none">モザイク</span>
-                      </button>
-<button
-                        type="button"
-                        aria-label="消しゴム"
-                        aria-pressed={filterFunc === "eraser"}
-                        disabled={
-                          lamaInpaint.isPending ||
-                          drawLayers.length >= DRAW_LAYER_MAX ||
-                          !activePainted ||
-                          !activeVisible
-                        }
-                        onClick={() => startEraser()}
-                        className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 disabled:opacity-50"
-                        style={{
-                          minHeight: "3.25rem",
-                          backgroundColor:
-                            filterFunc === "eraser"
-                              ? "var(--surface-alt)"
-                              : undefined,
-                        }}
-                      >
-                        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                          <path d="m7 21-4.3-4.3c-1-1-1-2.5 0-3.4l9.6-9.6c1-1 2.5-1 3.4 0l5.6 5.6c1 1 1 2.5 0 3.4L13 21" />
-                          <path d="M22 21H7" />
-                          <path d="m5 11 9 9" />
-                        </svg>
-                        <span className="text-xs font-semibold leading-none">消しゴム</span>
                       </button>
                     </div>
                   )}
@@ -16768,7 +16698,7 @@ export function App() {
                     <div
                       className="absolute inset-x-0 z-10 border-t border-[var(--border)] bg-[var(--surface)]"
                       role="group"
-                      aria-label="切り抜きパネル"
+                      aria-label="切抜パネル"
                       style={{ bottom: "4.25rem" }}
                     >
                       <div className="grid grid-cols-6">
@@ -17182,7 +17112,7 @@ export function App() {
                     </button>
                     <button
                       type="button"
-                      aria-label="切り抜き"
+                      aria-label="切抜"
                       aria-pressed={cropOpen}
                       onClick={() => selectProcessTool("crop")}
                       className="flex items-center justify-center rounded-full disabled:opacity-50"
@@ -17201,7 +17131,7 @@ export function App() {
                     </button>
                     <button
                       type="button"
-                      aria-label="フィルタ"
+                      aria-label="フィルター"
                       aria-pressed={filterOpen}
                       onClick={() => selectProcessTool("filter")}
                       data-filter-icon="sliders"
@@ -17231,7 +17161,7 @@ export function App() {
                     </button>
                     <button
                       type="button"
-                      aria-label="インペイント"
+                      aria-label="AI"
                       aria-pressed={inpaintOpen}
                       onClick={() => selectProcessTool("inpaint")}
                       className="flex items-center justify-center rounded-full disabled:opacity-50"
