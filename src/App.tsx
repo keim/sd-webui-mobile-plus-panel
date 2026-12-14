@@ -3749,11 +3749,15 @@ export function App() {
   // Each AI function remembers its own prompt (keim
   // 2026-12-14); null = starts from the main prompt.
   const [aiPrompts, setAiPrompts] = useState<
-    Record<InpaintFunc, string | null>
-  >({ inpaint: null, outpaint: null, face: null, eraser: null });
-  const inpaintPrompt = aiPrompts[inpaintFunc ?? "inpaint"];
+    Record<Exclude<InpaintFunc, "eraser">, string | null>
+  >({ inpaint: null, outpaint: null, face: null });
+  const inpaintPrompt =
+    inpaintFunc === "eraser"
+      ? null
+      : aiPrompts[inpaintFunc ?? "inpaint"];
   const setInpaintPrompt = (value: string) => {
     const func = inpaintFunc ?? "inpaint";
+    if (func === "eraser") return;
     setAiPrompts((prev) => ({ ...prev, [func]: value }));
   };
   const [textTarget, setTextTarget] = useState<"main" | "inpaint">("main");
@@ -12613,10 +12617,16 @@ export function App() {
             eraserPreviewRef.current = true;
             confirmEraser();
           }}
-          className={`${cellCls} disabled:opacity-50`}
-          style={{ minHeight: "2.5rem" }}
+          className="flex items-center justify-center px-1 py-0 font-semibold disabled:opacity-50"
+          style={{
+            minHeight: "2rem",
+            margin: "0.25rem",
+            borderRadius: "var(--radius)",
+            backgroundColor: "#000000",
+            color: "#ffffff",
+          }}
         >
-          <span className={labelCls}>
+          <span className="text-xs font-semibold leading-none">
             {lamaInpaint.isPending ? "消去中" : "消去"}
           </span>
         </button>,
@@ -16509,6 +16519,7 @@ export function App() {
                                 : 20,
                           }}
                         >
+                          {inpaintFunc !== "eraser" && (
                           <div
                             className="relative grid"
                             style={{ gridTemplateColumns: "2fr 1fr 1fr 1fr" }}
@@ -16560,6 +16571,7 @@ export function App() {
                               </span>
                             </button>
                           </div>
+                          )}
                           {renderInpaintPopupLower()}
                         </div>
                       )}
