@@ -998,15 +998,6 @@ function parseAspectPart(part: string): number {
 // Returns null when the block size is empty, non-numeric, or <= 0 —
 // the original's guard in _applyAspectSelection, in which case the
 // caller must not recalculate.
-// The reduced "W:H" text of a pixel size (for the generate
-// row's aspect line when no aspect preset is selected).
-function reduceAspectRatio(w: number, h: number): string {
-  const gcd = (a: number, b: number): number =>
-    b === 0 ? a : gcd(b, a % b);
-  const g = gcd(w, h) || 1;
-  return `${w / g}:${h / g}`;
-}
-
 function calculateAspectSize(
   sizeKey: string,
   pixelSize: number,
@@ -12391,17 +12382,6 @@ export function App() {
   // size) with the pixel count in parentheses. The pixel
   // count is sqrt(total pixels) rounded at the ones digit
   // (to the nearest ten), shown with a "p" suffix.
-  const widthNum = Number(width);
-  const heightNum = Number(height);
-  const aspectText =
-    sizeKey ??
-    (widthNum > 0 && heightNum > 0
-      ? reduceAspectRatio(widthNum, heightNum)
-      : "—");
-  const pixelCountText =
-    widthNum > 0 && heightNum > 0
-      ? `${Math.round(Math.sqrt(widthNum * heightNum) / 10) * 10}p`
-      : null;
 
   // Round 「<」 back button: the return route to the Editor hub,
   // placed at the top-right of the Inpaint image area and at the
@@ -18762,7 +18742,6 @@ export function App() {
                   </button>
               </div>
               <div className="mt-2 flex items-center gap-2">
-                {listBackButton}
                 <div
                   role="group"
                   aria-label="リスト操作パネル"
@@ -18888,6 +18867,7 @@ export function App() {
                   <span>{`選択削除（${historyTab === "output" ? checkedIds.length : historyTab === "saved" ? checkedSavedIds.length : historyTab === "uploads" ? checkedUploadIds.length : checkedDownloadedIds.length}）`}</span>
                 </button>
                 </div>
+                {listBackButton}
               </div>
             </div>
           </section>
@@ -18991,14 +18971,15 @@ export function App() {
                     setImg2imgChecked(true);
                   }
                 }}
-                className="flex h-full min-w-0 items-center justify-center rounded-full px-1 py-0"
-                style={
-                  img2imgChecked
-                    ? { backgroundColor: "var(--accent)", color: "var(--accent-text)" }
-                    : undefined
-                }
+                className="flex h-full min-w-0 flex-col items-center justify-center gap-0.5 rounded-full px-1 py-0 text-[var(--text)]"
               >
-                <span className={`truncate text-xs font-semibold ${MONO}`}>{modeSideLabel}</span>
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="m17 2 4 4-4 4" />
+                  <path d="M3 11v-1a4 4 0 0 1 4-4h14" />
+                  <path d="m7 22-4-4 4-4" />
+                  <path d="M21 13v1a4 4 0 0 1-4 4H3" />
+                </svg>
+                <span className={`max-w-full truncate text-[10px] font-semibold leading-tight ${MONO}`}>{modeSideLabel}</span>
               </button>
               <button
                 type="button"
@@ -19008,7 +18989,7 @@ export function App() {
                   setTextTarget("main");
                   switchTab("text");
                 }}
-                className="flex h-full items-center justify-center rounded-full text-[var(--text)]"
+                className="flex h-full flex-col items-center justify-center gap-0.5 rounded-full text-[var(--text)]"
               >
                 {promptFocused ? (
                   <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -19022,6 +19003,7 @@ export function App() {
                     <path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M6 14h.01M18 14h.01M9 14h6" />
                   </svg>
                 )}
+                <span className="text-[10px] font-semibold leading-tight">プロンプト</span>
               </button>
               <div className="flex h-full items-center justify-center">
                 <button
@@ -19050,17 +19032,16 @@ export function App() {
                 aria-haspopup="dialog"
                 aria-expanded={sizePopupOpen}
                 onClick={() => setSizePopupOpen((v) => !v)}
-                className="relative flex h-full min-w-0 items-center justify-center rounded-full px-1 text-[var(--text)]"
+                className="relative flex h-full min-w-0 flex-col items-center justify-center gap-0.5 rounded-full px-1 text-[var(--text)]"
               >
-                <span className="flex min-w-0 flex-col items-center leading-tight">
-                  <span className={`max-w-full truncate text-xs font-medium ${MONO}`}>
-                    {`${width}x${height}`}
-                  </span>
-                  <span className={`max-w-full truncate text-[9px] text-[var(--dim)] ${MONO}`}>
-                    {pixelCountText != null
-                      ? `${aspectText}（${pixelCountText}）`
-                      : aspectText}
-                  </span>
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M15 3h6v6" />
+                  <path d="m21 3-7 7" />
+                  <path d="m3 21 7-7" />
+                  <path d="M9 21H3v-6" />
+                </svg>
+                <span className={`max-w-full truncate text-[10px] font-semibold leading-tight ${MONO}`}>
+                  {`${width}x${height}`}
                 </span>
                 {sizeMismatch && (
                   <span
@@ -19078,11 +19059,12 @@ export function App() {
                   setHistoryTab("saved");
                   switchTab("history");
                 }}
-                className="flex h-full items-center justify-center rounded-full text-[var(--text)]"
+                className="flex h-full flex-col items-center justify-center gap-0.5 rounded-full text-[var(--text)]"
               >
-                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                   <path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z" />
                 </svg>
+                <span className="text-[10px] font-semibold leading-tight">保存リスト</span>
               </button>
             </div>
           </div>
