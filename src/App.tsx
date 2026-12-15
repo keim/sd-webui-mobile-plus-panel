@@ -11831,10 +11831,13 @@ export function App() {
     mutationFn: (ids: number[]) => api.restoreTrash({ ids }),
     onSuccess: () => {
       setCheckedTrashIds([]);
-      void queryClient.invalidateQueries({ queryKey: ["trash"] });
-      void queryClient.invalidateQueries({ queryKey: ["jobs"] });
-      void queryClient.invalidateQueries({ queryKey: ["uploadImages"] });
-      void queryClient.invalidateQueries({ queryKey: ["savedImages"] });
+      // Refresh the destination lists and the main pane's
+      // side thumbnails (keim 2026-12-15): refetch, not just
+      // invalidate, so restored items appear immediately.
+      void queryClient.refetchQueries({ queryKey: ["trash"] });
+      void queryClient.refetchQueries({ queryKey: ["jobs"] });
+      void queryClient.refetchQueries({ queryKey: ["uploadImages"] });
+      void queryClient.refetchQueries({ queryKey: ["savedImages"] });
     },
   });
   const deleteTrash = useMutation({
