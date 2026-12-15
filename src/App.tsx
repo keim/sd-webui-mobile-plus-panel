@@ -13342,9 +13342,7 @@ export function App() {
               strokeLinejoin="round"
               aria-hidden="true"
             >
-              <path d="M15.2 3a2 2 0 0 1 1.4.6l3.8 3.8a2 2 0 0 1 .6 1.4V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z" />
-              <path d="M17 21v-7a1 1 0 0 0-1-1H8a1 1 0 0 0-1 1v7" />
-              <path d="M7 3v4a1 1 0 0 0 1 1h7" />
+              <path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z" />
             </svg>
           </button>
           <button
@@ -13838,9 +13836,7 @@ export function App() {
                       style={menuRowStyle}
                     >
                       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="shrink-0">
-                        <path d="M15.2 3a2 2 0 0 1 1.4.6l3.8 3.8a2 2 0 0 1 .6 1.4V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z" />
-                        <path d="M17 21v-7a1 1 0 0 0-1-1H8a1 1 0 0 0-1 1v7" />
-                        <path d="M7 3v4a1 1 0 0 0 1 1h7" />
+                        <path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z" />
                       </svg>
                       <span>保存</span>
                     </button>
@@ -13963,9 +13959,7 @@ export function App() {
                         style={floatBtnStyle}
                       >
                         <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                          <path d="M15.2 3a2 2 0 0 1 1.4.6l3.8 3.8a2 2 0 0 1 .6 1.4V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z" />
-                          <path d="M17 21v-7a1 1 0 0 0-1-1H8a1 1 0 0 0-1 1v7" />
-                          <path d="M7 3v4a1 1 0 0 0 1 1h7" />
+                          <path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z" />
                         </svg>
                       </button>
                       <button
@@ -14028,9 +14022,7 @@ export function App() {
                 }}
               >
                 <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <path d="M15.2 3a2 2 0 0 1 1.4.6l3.8 3.8a2 2 0 0 1 .6 1.4V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z" />
-                  <path d="M17 21v-7a1 1 0 0 0-1-1H8a1 1 0 0 0-1 1v7" />
-                  <path d="M7 3v4a1 1 0 0 0 1 1h7" />
+                  <path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z" />
                 </svg>
               </button>
             </div>
@@ -18971,7 +18963,7 @@ export function App() {
                     setImg2imgChecked(true);
                   }
                 }}
-                className="flex h-full min-w-0 flex-col items-center justify-start gap-1 rounded-full px-1 text-[var(--text)]" style={{ paddingTop: "0.45rem" }}
+                className="flex h-full min-w-0 flex-col items-center justify-start gap-1 rounded-full px-1 text-[var(--text)]" style={{ paddingTop: "0.6rem" }}
               >
                 {modeSideLabel === "txt2img" ? (
                   <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -19000,7 +18992,7 @@ export function App() {
                   setTextTarget("main");
                   switchTab("text");
                 }}
-                className="flex h-full flex-col items-center justify-start gap-1 rounded-full text-[var(--text)]" style={{ paddingTop: "0.45rem" }}
+                className="flex h-full flex-col items-center justify-start gap-1 rounded-full text-[var(--text)]" style={{ paddingTop: "0.6rem" }}
               >
                 <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                   <rect x="2" y="4" width="20" height="11" rx="2" />
@@ -19036,7 +19028,7 @@ export function App() {
                 aria-haspopup="dialog"
                 aria-expanded={sizePopupOpen}
                 onClick={() => setSizePopupOpen((v) => !v)}
-                className="relative flex h-full min-w-0 flex-col items-center justify-start gap-1 rounded-full px-1 text-[var(--text)]" style={{ paddingTop: "0.45rem" }}
+                className="relative flex h-full min-w-0 flex-col items-center justify-start gap-1 rounded-full px-1 text-[var(--text)]" style={{ paddingTop: "0.6rem" }}
               >
                 {(() => {
                   // Aspect-ratio rectangle icon (keim
@@ -19073,7 +19065,7 @@ export function App() {
                   setHistoryTab("saved");
                   switchTab("history");
                 }}
-                className="flex h-full flex-col items-center justify-start gap-1 rounded-full text-[var(--text)]" style={{ paddingTop: "0.45rem" }}
+                className="flex h-full flex-col items-center justify-start gap-1 rounded-full text-[var(--text)]" style={{ paddingTop: "0.6rem" }}
               >
                 <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                   <path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z" />
