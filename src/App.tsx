@@ -15091,54 +15091,80 @@ export function App() {
               {editorPopup != null && (
                 <div className="absolute inset-x-0 bottom-full z-20">{editorPopupContent}</div>
               )}
+              {img2imgChecked && (
+                <div
+                  className="grid"
+                  style={{ gridTemplateColumns: "4fr 1fr" }}
+                >
+                  <div
+                    className="flex flex-col justify-center bg-[var(--surface)] px-3"
+                    style={{ minHeight: "2.5rem" }}
+                  >
+                    <label htmlFor="denoise-slider" className="flex items-center justify-between text-[10px] leading-tight text-[var(--dim)]">
+                      <span>デノイズ</span>
+                      <span className={MONO}>{editorDenoise}</span>
+                    </label>
+                    <div className="relative">
+                      {DENOISE_TICKS.map((tick) => {
+                        const frac =
+                          denoiseStepIndex(String(tick)) / (DENOISE_STEPS.length - 1);
+                        return (
+                          <span
+                            key={tick}
+                            aria-hidden="true"
+                            data-denoise-tick={tick}
+                            className="pointer-events-none absolute top-1/2"
+                            style={{
+                              left: `calc(8px + (100% - 16px) * ${frac})`,
+                              width: 2,
+                              height: 12,
+                              backgroundColor: "#c9c9c9",
+                              transform: "translate(-50%, -50%)",
+                            }}
+                          />
+                        );
+                      })}
+                      <input
+                        {...FIELD_PROPS.createJob.denoisingStrength}
+                        id="denoise-slider"
+                        aria-label="img2img デノイズ値"
+                        type="range"
+                        min={0}
+                        max={DENOISE_STEPS.length - 1}
+                        step={1}
+                        value={denoiseStepIndex(editorDenoise)}
+                        onChange={(e) =>
+                          setEditorDenoise(String(DENOISE_STEPS[Number(e.target.value)] ?? 0.5))
+                        }
+                        onBlur={flushSettingsSave}
+                        className="relative w-full"
+                      />
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    aria-label="リサイズ方法選択"
+                    aria-haspopup="dialog"
+                    aria-expanded={editorPopup === "resize"}
+                    onClick={() => toggleEditorPopup("resize")}
+                    disabled={maskPainted}
+                    className="flex flex-col items-center justify-center bg-[var(--surface)] px-1 py-0 disabled:opacity-40"
+                    style={{ minHeight: "2.5rem", borderLeft: "1px solid var(--border)" }}
+                  >
+                    <span className="text-[10px] leading-tight text-[var(--dim)]">リサイズ</span>
+                    <span className="text-sm font-semibold leading-tight">{maskPainted ? "Crop" : RESIZE_MODES[resizeMode]?.label}</span>
+                  </button>
+                </div>
+              )}
               <div
                 className="grid"
                 role="group"
                 aria-label="操作パネル"
-                style={{ gridTemplateColumns: "repeat(4, minmax(0, 1fr))" }}
+                style={{
+                  gridTemplateColumns: "1fr 3fr 1fr",
+                  borderTop: img2imgChecked ? "1px solid var(--border)" : undefined,
+                }}
               >
-                <span aria-hidden="true" style={{ minHeight: "2.5rem" }} />
-                <button
-                  type="button"
-                  aria-label="デノイズ設定"
-                  aria-haspopup="dialog"
-                  aria-expanded={editorPopup === "denoise"}
-                  onClick={() => toggleEditorPopup("denoise")}
-                  disabled={!img2imgChecked}
-                  className="flex flex-col items-center justify-center bg-[var(--surface)] px-1 py-0 disabled:opacity-40"
-                  style={{ minHeight: "2.5rem", borderLeft: "1px solid var(--border)" }}
-                >
-                  <span className="text-[10px] leading-tight text-[var(--dim)]">デノイズ</span>
-                  <span className={`text-sm font-semibold leading-tight ${MONO}`}>{editorDenoise}</span>
-                </button>
-                <button
-                  type="button"
-                  aria-label="リサイズ方法選択"
-                  aria-haspopup="dialog"
-                  aria-expanded={editorPopup === "resize"}
-                  onClick={() => toggleEditorPopup("resize")}
-                  disabled={!img2imgChecked || maskPainted}
-                  className="flex flex-col items-center justify-center bg-[var(--surface)] px-1 py-0 disabled:opacity-40"
-                  style={{ minHeight: "2.5rem", borderLeft: "1px solid var(--border)" }}
-                >
-                  <span className="text-[10px] leading-tight text-[var(--dim)]">リサイズ</span>
-                  <span className="text-sm font-semibold leading-tight">{img2imgChecked && maskPainted ? "Crop" : RESIZE_MODES[resizeMode]?.label}</span>
-                </button>
-                <button
-                  type="button"
-                  aria-label="リストペインへ移動"
-                  onClick={() => {
-                    setHistoryTab("output");
-                    setListGroup(null);
-                    switchTab("history");
-                  }}
-                  className="flex flex-col items-center justify-center bg-[var(--surface)] px-1 py-0"
-                  style={{ minHeight: "2.5rem", borderLeft: "1px solid var(--border)" }}
-                >
-                  <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                    <path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01" />
-                  </svg>
-                </button>
                 <button
                   type="button"
                   aria-label="テンプレート選択"
@@ -15146,7 +15172,7 @@ export function App() {
                   aria-expanded={editorPopup === "model"}
                   onClick={() => toggleEditorPopup("model")}
                   className="flex flex-col items-center justify-center bg-[var(--surface)] px-1 py-0"
-                  style={{ minHeight: "2.5rem", borderTop: "1px solid var(--border)" }}
+                  style={{ minHeight: "2.5rem" }}
                 >
                   <span className="text-[10px] leading-tight text-[var(--dim)]">テンプレート</span>
                   <span className="max-w-full truncate text-sm font-semibold leading-tight">{activeTemplate.title}</span>
@@ -15158,26 +15184,23 @@ export function App() {
                   aria-expanded={editorPopup === "style"}
                   onClick={() => toggleEditorPopup("style")}
                   className="flex flex-col items-center justify-center bg-[var(--surface)] px-1 py-0"
-                  style={{ minHeight: "2.5rem", borderLeft: "1px solid var(--border)", borderTop: "1px solid var(--border)" }}
+                  style={{ minHeight: "2.5rem", borderLeft: "1px solid var(--border)" }}
                 >
                   <span className="text-[10px] leading-tight text-[var(--dim)]">調整</span>
-                  <span className={`text-sm font-semibold leading-tight ${MONO}`}>{styleSummary(styleParams, templateValues) || "なし"}</span>
+                  <span className={`max-w-full truncate text-sm font-semibold leading-tight ${MONO}`}>{styleSummary(styleParams, templateValues) || "なし"}</span>
                 </button>
-                <span
-                  aria-hidden="true"
-                  style={{ minHeight: "2.5rem", borderLeft: "1px solid var(--border)", borderTop: "1px solid var(--border)" }}
-                />
                 <button
                   type="button"
                   aria-label="パラメータペインへ移動"
                   onClick={() => switchTab("parameters")}
                   className="flex flex-col items-center justify-center bg-[var(--surface)] px-1 py-0"
-                  style={{ minHeight: "2.5rem", borderLeft: "1px solid var(--border)", borderTop: "1px solid var(--border)" }}
+                  style={{ minHeight: "2.5rem", borderLeft: "1px solid var(--border)" }}
                 >
                   <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                     <circle cx="12" cy="12" r="3" />
                     <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z" />
                   </svg>
+                  <span className="text-[10px] leading-tight text-[var(--dim)]">設定</span>
                 </button>
               </div>
             </div>
