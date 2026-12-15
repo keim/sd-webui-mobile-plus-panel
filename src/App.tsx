@@ -19002,19 +19002,12 @@ export function App() {
                 }}
                 className="flex h-full flex-col items-center justify-center gap-0.5 rounded-full text-[var(--text)]"
               >
-                {promptFocused ? (
-                  <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                    <rect x="2" y="4" width="20" height="11" rx="2" />
-                    <path d="M6 8h.01M10 8h.01M14 8h.01M18 8h.01M7 11.5h10" />
-                    <path d="M8 18.5l4 3 4-3" />
-                  </svg>
-                ) : (
-                  <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                    <rect x="2" y="6" width="20" height="12" rx="2" />
-                    <path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M6 14h.01M18 14h.01M9 14h6" />
-                  </svg>
-                )}
-                <span className="text-[10px] font-semibold leading-tight">プロンプト</span>
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <rect x="2" y="4" width="20" height="11" rx="2" />
+                  <path d="M6 8h.01M10 8h.01M14 8h.01M18 8h.01M7 11.5h10" />
+                  <path d="M8 18.5l4 3 4-3" />
+                </svg>
+                <span className="text-[10px] font-semibold leading-tight">prompt</span>
               </button>
               <div className="flex h-full items-center justify-center">
                 <button
@@ -19085,7 +19078,7 @@ export function App() {
                 <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                   <path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z" />
                 </svg>
-                <span className="text-[10px] font-semibold leading-tight">保存リスト</span>
+                <span className="text-[10px] font-semibold leading-tight">archives</span>
               </button>
             </div>
           </div>
