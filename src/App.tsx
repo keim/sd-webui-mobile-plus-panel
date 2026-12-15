@@ -13838,7 +13838,7 @@ export function App() {
                       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="shrink-0">
                         <path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z" />
                       </svg>
-                      <span>保存</span>
+                      <span>アーカイブ</span>
                     </button>
                   )}
                   {canSaveDelete && (
@@ -18222,7 +18222,7 @@ export function App() {
                     : historyTab === "uploads"
                       ? "アップロードファイル"
                       : historyTab === "saved"
-                        ? "保存済みファイル"
+                        ? "アーカイブ一覧"
                         : "ダウンロード履歴（自動削除）"}
                 </h2>
               </div>
@@ -18715,7 +18715,7 @@ export function App() {
                     }
                   >
                     <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z"/></svg>
-                    <span>保存</span>
+                    <span>アーカイブ</span>
                   </button>
                   <button
                     type="button"
@@ -18818,10 +18818,10 @@ export function App() {
                   }
                   className="flex h-full flex-1 flex-col items-center justify-center gap-0.5 rounded-full px-2 text-[10px] font-medium whitespace-nowrap disabled:opacity-50"
                   style={{ color: "var(--text)" }}
-                  aria-label={`選択保存（${historyTab === "output" ? checkedIds.length : historyTab === "uploads" ? checkedUploadIds.length : 0}）`}
+                  aria-label={`アーカイブ（${historyTab === "output" ? checkedIds.length : historyTab === "uploads" ? checkedUploadIds.length : 0}）`}
                 >
                   <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><path d="M17 21v-8H7v8"/><path d="M7 3v5h8"/></svg>
-                  <span>{`選択保存（${historyTab === "output" ? checkedIds.length : historyTab === "uploads" ? checkedUploadIds.length : 0}）`}</span>
+                  <span>{`アーカイブ（${historyTab === "output" ? checkedIds.length : historyTab === "uploads" ? checkedUploadIds.length : 0}）`}</span>
                 </button>
                 <button
                   type="button"
@@ -19070,7 +19070,7 @@ export function App() {
                 <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                   <path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z" />
                 </svg>
-                <span className="text-[10px] font-semibold leading-tight">保存リスト</span>
+                <span className="text-[10px] font-semibold leading-tight">アーカイブ</span>
               </button>
             </div>
           </div>
