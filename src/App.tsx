@@ -18990,7 +18990,7 @@ export function App() {
                     <path d="m14.5 12.5 5-5a2.12 2.12 0 1 0-3-3l-5 5-1 4 4-1z" />
                   </svg>
                 )}
-                <span className={`max-w-full truncate text-[10px] font-semibold leading-tight ${MONO}`}>{modeSideLabel}</span>
+                <span className="max-w-full truncate text-[10px] font-semibold leading-tight">{modeSideLabel}</span>
               </button>
               <button
                 type="button"
@@ -19054,7 +19054,7 @@ export function App() {
                     </svg>
                   );
                 })()}
-                <span className={`max-w-full truncate text-[10px] font-semibold leading-tight ${MONO}`}>
+                <span className="max-w-full truncate text-[10px] font-semibold leading-tight">
                   {`${width}x${height}`}
                 </span>
                 {sizeMismatch && (
