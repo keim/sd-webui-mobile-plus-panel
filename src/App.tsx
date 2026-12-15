@@ -12553,7 +12553,7 @@ export function App() {
         aria-label="インペイントを確定"
         disabled={!inpaintHasResult}
         onClick={() => confirmInpaint()}
-        className="flex items-center justify-center px-1 py-0 font-semibold disabled:opacity-50"
+        className="flex items-center justify-center px-1 py-0 text-xs font-semibold disabled:opacity-50"
         style={{
           minHeight: "2rem",
           margin: "0.25rem",
@@ -12655,7 +12655,7 @@ export function App() {
             eraserPreviewRef.current = true;
             confirmEraser();
           }}
-          className="flex items-center justify-center px-1 py-0 font-semibold disabled:opacity-50"
+          className="flex items-center justify-center px-1 py-0 text-xs font-semibold disabled:opacity-50"
           style={{
             minHeight: "2rem",
             margin: "0.25rem",
@@ -16324,7 +16324,7 @@ export function App() {
                                 type="button"
                                 aria-label="色補正をリセット"
                                 onClick={() => resetFilterTone()}
-                                className="flex items-center justify-center px-1 py-0 font-semibold"
+                                className="flex items-center justify-center px-1 py-0 text-xs font-semibold"
                                 style={{ minHeight: "2.25rem" }}
                               >
                                 リセット
@@ -16334,7 +16334,7 @@ export function App() {
                                 type="button"
                                 aria-label="色補正を確定"
                                 onClick={() => confirmFilter("tone")}
-                                className="flex items-center justify-center px-1 py-0 font-semibold"
+                                className="flex items-center justify-center px-1 py-0 text-xs font-semibold"
                                 style={{ minHeight: "2rem", margin: "0.25rem", borderRadius: "var(--radius)", background: "var(--accent2)", color: "var(--on-accent2)" }}
                               >
                                 確定
@@ -16517,7 +16517,7 @@ export function App() {
                             type="button"
                             aria-label="ブラーを確定"
                             onClick={() => confirmFilter("blur")}
-                            className="flex items-center justify-center px-1 py-0 font-semibold"
+                            className="flex items-center justify-center px-1 py-0 text-xs font-semibold"
                             style={{ minHeight: "2rem", margin: "0.25rem", borderRadius: "var(--radius)", background: "var(--accent2)", color: "var(--on-accent2)" }}
                           >
                             確定
@@ -16599,7 +16599,7 @@ export function App() {
                             type="button"
                             aria-label="モザイクを確定"
                             onClick={() => confirmFilter("mosaic")}
-                            className="flex items-center justify-center px-1 py-0 font-semibold"
+                            className="flex items-center justify-center px-1 py-0 text-xs font-semibold"
                             style={{ minHeight: "2rem", margin: "0.25rem", borderRadius: "var(--radius)", background: "var(--accent2)", color: "var(--on-accent2)" }}
                           >
                             確定
@@ -16671,7 +16671,7 @@ export function App() {
                                 else if (inpaintFunc === "face") runFaceInpaint();
                                 else runInpaint();
                               }}
-                              className="flex items-center justify-center px-1 py-0 font-semibold disabled:opacity-50"
+                              className="flex items-center justify-center px-1 py-0 text-xs font-semibold disabled:opacity-50"
                               style={{
                                 minHeight: "2rem",
                                 margin: "0.25rem",
@@ -16786,7 +16786,7 @@ export function App() {
                             type="button"
                             aria-label="焦点深度を確定"
                             onClick={() => confirmDof()}
-                            className="flex items-center justify-center px-1 py-0 font-semibold"
+                            className="flex items-center justify-center px-1 py-0 text-xs font-semibold"
                             style={{ minHeight: "2rem", margin: "0.25rem", borderRadius: "var(--radius)", background: "var(--accent2)", color: "var(--on-accent2)" }}
                           >
                             確定
