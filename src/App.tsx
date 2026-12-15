@@ -5538,7 +5538,14 @@ export function App() {
     const tctx = tmp.getContext("2d");
     if (!tctx) return;
     drawInactiveLayerData(tctx, below);
+    // Merge reflects the layer's blend mode and alpha
+    // (keim 2026-12-15).
+    tctx.save();
+    tctx.globalAlpha = Math.max(0, Math.min(100, activeData.alpha)) / 100;
+    tctx.globalCompositeOperation =
+      activeData.blend as GlobalCompositeOperation;
     tctx.drawImage(canvas, 0, 0);
+    tctx.restore();
     let bbox: DrawBBox | null = null;
     for (const b of [below.bbox, drawBBoxRef.current]) {
       if (!b) continue;
@@ -16667,6 +16674,11 @@ export function App() {
                                   : inpaintFunc !== "outpaint" && !cropUsable)
                               }
                               onClick={() => {
+                                // Generate closes the blur/denoise
+                                // popups (keim 2026-12-15).
+                                setMaskBlurPopupOpen(false);
+                                setMaskBlurChanging(false);
+                                setInpaintDenoisePopupOpen(false);
                                 if (inpaintFunc === "outpaint") runOutpaint();
                                 else if (inpaintFunc === "face") runFaceInpaint();
                                 else runInpaint();
