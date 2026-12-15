@@ -19034,12 +19034,22 @@ export function App() {
                 onClick={() => setSizePopupOpen((v) => !v)}
                 className="relative flex h-full min-w-0 flex-col items-center justify-center gap-0.5 rounded-full px-1 text-[var(--text)]"
               >
-                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <path d="M15 3h6v6" />
-                  <path d="m21 3-7 7" />
-                  <path d="m3 21 7-7" />
-                  <path d="M9 21H3v-6" />
-                </svg>
+                {(() => {
+                  // Aspect-ratio rectangle icon (keim
+                  // 2026-12-15): the rect shape follows the
+                  // current size (portrait / square /
+                  // landscape).
+                  const wn = Number(width) || 1;
+                  const hn = Number(height) || 1;
+                  const scale = 18 / Math.max(wn, hn);
+                  const rw = Math.max(6, wn * scale);
+                  const rh = Math.max(6, hn * scale);
+                  return (
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+                      <rect x={(24 - rw) / 2} y={(24 - rh) / 2} width={rw} height={rh} rx="1" />
+                    </svg>
+                  );
+                })()}
                 <span className={`max-w-full truncate text-[10px] font-semibold leading-tight ${MONO}`}>
                   {`${width}x${height}`}
                 </span>
