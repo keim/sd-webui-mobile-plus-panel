@@ -1508,7 +1508,7 @@ function findPromptTextMatch(
 // parseTemplatesBundle.
 type SettingsSnapshot = {
   promptTemplate: string;
-  // The art-style prompt template （画風プロンプトテンプレート,
+  // The art-style prompt template （画風テンプレート,
   // 2026-12-12), composed after the positive prompt.
   stylePromptTemplate: string;
   templateValues: Record<string, TemplateValue>;
@@ -3041,6 +3041,14 @@ export function App() {
   // output history ("output") and the saved-image list ("saved").
   // Pane-local state only — not part of the hub navigation.
   const [historyTab, setHistoryTab] = useState<"output" | "saved" | "uploads" | "downloaded">("output");
+  const [paramTab, setParamTab] = useState<"template" | "generate" | "other">("template");
+  // 加工 button entry (keim 2026-12-15): new layer + draw tool.
+  const processDrawEntryRef = useRef(false);
+  const openProcessForDraw = () => {
+    processDrawEntryRef.current = true;
+    setProcessSource(editorSource);
+    switchTab("process");
+  };
   // Output-tab grouping (2026-12-05): consecutive jobs in
   // the list sharing a rootRef fold into one folder row;
   // opening it shows only that run's members (captured at
@@ -10023,6 +10031,11 @@ export function App() {
     setMaskBlurPopupOpen(false);
     switchDrawTool("pen");
     resetDrawLayer();
+    if (processDrawEntryRef.current) {
+      processDrawEntryRef.current = false;
+      addDrawLayer();
+      setDrawOpen(true);
+    }
     // Re-measure the working size from the source even when
     // the same image is reopened: outpaint / layer cutout
     // may have resized it during the previous visit, and
@@ -13671,7 +13684,7 @@ export function App() {
                 (editorSource.kind === "upload" &&
                   editorSource.uploadId != null);
               const itemCount =
-                3 + (editorSource.imageUrl ? 1 : 0) + (canSaveDelete ? 2 : 0);
+                4 + (editorSource.imageUrl ? 1 : 0) + (canSaveDelete ? 2 : 0);
               const menuRowClass =
                 "flex w-full items-center gap-3 px-3 py-0 text-left text-sm disabled:opacity-50";
               const menuRowStyle = { minHeight: "2.75rem" } as const;
@@ -13783,6 +13796,23 @@ export function App() {
                       <path d="M12 8h.01" />
                     </svg>
                     <span>詳細情報</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    aria-label="加工"
+                    onClick={() => {
+                      closeEditorImageMenu();
+                      openProcessForDraw();
+                    }}
+                    className={menuRowClass}
+                    style={menuRowStyle}
+                  >
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="shrink-0">
+                      <path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z" />
+                      <path d="m15 5 4 4" />
+                    </svg>
+                    <span>加工</span>
                   </button>
                   {editorSource.imageUrl && (
                     <DownloadButton
@@ -13922,6 +13952,21 @@ export function App() {
                     <div className="absolute bottom-2 right-2 z-10 flex gap-2">
                       <button
                         type="button"
+                        aria-label="加工"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          openProcessForDraw();
+                        }}
+                        className={`${floatBtnClass} border-[var(--border)] bg-[var(--surface)] text-[var(--text)]`}
+                        style={floatBtnStyle}
+                      >
+                        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                          <path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z" />
+                          <path d="m15 5 4 4" />
+                        </svg>
+                      </button>
+                      <button
+                        type="button"
                         aria-label="画像を保存"
                         disabled={saveImage.isPending || saveUpload.isPending}
                         onClick={(e) => {
@@ -13966,6 +14011,21 @@ export function App() {
               "already saved". */}
           {editorSource.kind === "saved" && (
             <div className="absolute bottom-2 right-2 z-10 flex gap-2">
+              <button
+                type="button"
+                aria-label="加工"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  openProcessForDraw();
+                }}
+                className="flex items-center justify-center border rounded-[var(--radius)] border-[var(--border)] bg-[var(--surface)] text-[var(--text)]"
+                style={{ width: "2.7rem", height: "2.7rem", minHeight: "2.7rem" }}
+              >
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z" />
+                  <path d="m15 5 4 4" />
+                </svg>
+              </button>
               <button
                 type="button"
                 aria-label="画像を保存"
@@ -17842,7 +17902,7 @@ export function App() {
             aria-label="生成パラメータ"
             className="relative grid h-full min-h-0 min-w-0"
             style={{
-              gridTemplateRows: "1fr auto",
+              gridTemplateRows: "1fr auto auto",
               gridTemplateColumns: "minmax(0, 1fr)",
             }}
           >
@@ -17854,6 +17914,7 @@ export function App() {
                 update its entries. 複製 duplicates the active
                 template (with the live values) and switches to
                 the copy; 削除 removes it after a confirmation. */}
+            {paramTab === "template" && (
             <div className="mb-2">
               <div className="mb-1 flex items-center justify-between gap-2">
                 <span className={labelCls}>テンプレート</span>
@@ -17921,10 +17982,10 @@ export function App() {
                   </select>
                 </div>
                 <div>
-                  <label htmlFor="prompt-template" className={labelCls}>ポジティブプロンプトテンプレート</label>
+                  <label htmlFor="prompt-template" className={labelCls}>生成テンプレート</label>
                   <textarea
                     id="prompt-template"
-                    aria-label="ポジティブプロンプトテンプレート"
+                    aria-label="生成テンプレート"
                     value={templateTextDraft}
                     onChange={(e) => { setTemplateTextDraft(e.target.value); setTemplateFieldsError(null); }}
                     className={`${inputCls} resize-none`}
@@ -17932,14 +17993,14 @@ export function App() {
                   />
                 </div>
                 <div>
-                  <label htmlFor="style-prompt-template" className={labelCls}>画風プロンプトテンプレート</label>
+                  <label htmlFor="style-prompt-template" className={labelCls}>画風テンプレート</label>
                   <textarea
                     id="style-prompt-template"
-                    aria-label="画風プロンプトテンプレート"
+                    aria-label="画風テンプレート"
                     value={styleTemplateTextDraft}
                     onChange={(e) => { setStyleTemplateTextDraft(e.target.value); setTemplateFieldsError(null); }}
                     className={`${inputCls} resize-none`}
-                    style={{ height: "5rem" }}
+                    style={{ height: "7.5rem" }}
                   />
                 </div>
               </div>
@@ -17949,11 +18010,13 @@ export function App() {
                 </p>
               )}
             </div>
+            )}
             {/* Save index: browser-managed (see the state block at
                 the workspace query). Editing commits to the
                 server on blur via setSaveIndex. Not a per-model
                 setting — the reset button below does not touch
                 it. */}
+            {paramTab === "other" && (
             <div className="mb-2">
               <label htmlFor="save-index" className={labelCls}>現在の保存インデクス値</label>
               <input
@@ -17967,7 +18030,9 @@ export function App() {
                 className={inputCls}
               />
             </div>
+            )}
             <div className="grid gap-2">
+              {paramTab === "template" && (
               <div>
                 <label htmlFor="negative-prompt" className={labelCls}>ネガティブプロンプト</label>
                 <textarea
@@ -17984,45 +18049,12 @@ export function App() {
                   style={{ height: "7.5rem" }}
                 />
               </div>
+              )}
+              {paramTab === "generate" && (
+              <>
+
 
               <div>
-                <span className={labelCls}>seed</span>
-                <div className="flex gap-1">
-                  <input
-                    {...FIELD_PROPS.createJob.seed}
-                    id="seed-value"
-                    aria-label="seed の値"
-                    inputMode="numeric"
-                    value={seedText}
-                    onChange={(e) => setSeedText(e.target.value)}
-                    onBlur={flushSettingsSave}
-                    className={`${inputCls} ${MONO} flex-1`}
-                  />
-                  <button
-                    type="button"
-                    aria-pressed={seedPinned}
-                    aria-label="seed をピン留め"
-                    onClick={() => {
-                      markSettingsImmediate();
-                      setSeedPinned((v) => !v);
-                    }}
-                    className="flex items-center px-2.5"
-                    style={{
-                      border: "1px solid var(--border)",
-                      ...(seedPinned
-                        ? { backgroundColor: "var(--accent)", color: "var(--accent-text)" }
-                        : { backgroundColor: "var(--surface)" }),
-                    }}
-                  >
-                    <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" fillRule="evenodd" aria-hidden="true">
-                      <path d="M12 2a7 7 0 0 0-7 7c0 5.2 7 13 7 13s7-7.8 7-13a7 7 0 0 0-7-7zm0 9.5A2.5 2.5 0 1 1 12 6.5a2.5 2.5 0 0 1 0 5z" />
-                    </svg>
-                  </button>
-                </div>
-              </div>
-
-              <details>
-                <summary className="cursor-pointer text-sm font-medium py-1">詳細設定</summary>
                 <div className="mt-1 grid grid-cols-2 gap-2">
                   <div>
                     <label htmlFor="steps" className="block text-xs text-[var(--dim)] mb-1">Steps</label>
@@ -18094,9 +18126,78 @@ export function App() {
                 >
                   選択中のテンプレートをデフォルトに戻す
                 </button>
-              </details>
+              </div>
+                            <div>
+                <span className={labelCls}>seed</span>
+                <div className="flex gap-1">
+                  <input
+                    {...FIELD_PROPS.createJob.seed}
+                    id="seed-value"
+                    aria-label="seed の値"
+                    inputMode="numeric"
+                    value={seedText}
+                    onChange={(e) => setSeedText(e.target.value)}
+                    onBlur={flushSettingsSave}
+                    className={`${inputCls} ${MONO} flex-1`}
+                  />
+                  <button
+                    type="button"
+                    aria-pressed={seedPinned}
+                    aria-label="seed をピン留め"
+                    onClick={() => {
+                      markSettingsImmediate();
+                      setSeedPinned((v) => !v);
+                    }}
+                    className="flex items-center px-2.5"
+                    style={{
+                      border: "1px solid var(--border)",
+                      ...(seedPinned
+                        ? { backgroundColor: "var(--accent)", color: "var(--accent-text)" }
+                        : { backgroundColor: "var(--surface)" }),
+                    }}
+                  >
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" fillRule="evenodd" aria-hidden="true">
+                      <path d="M12 2a7 7 0 0 0-7 7c0 5.2 7 13 7 13s7-7.8 7-13a7 7 0 0 0-7-7zm0 9.5A2.5 2.5 0 1 1 12 6.5a2.5 2.5 0 0 1 0 5z" />
+                    </svg>
+                  </button>
+                </div>
+              </div>
+              </>
+              )}
 
             </div>
+            </div>
+            {/* Tab area above the back row, fixed layout
+                (keim 2026-12-15). */}
+            <div
+              role="tablist"
+              aria-label="設定タブ"
+              className="grid grid-cols-3 border-t border-[var(--border)] bg-[var(--surface)]"
+            >
+              {(
+                [
+                  ["template", "テンプレート"],
+                  ["generate", "生成"],
+                  ["other", "その他"],
+                ] as const
+              ).map(([id, label]) => (
+                <button
+                  key={id}
+                  type="button"
+                  role="tab"
+                  aria-selected={paramTab === id}
+                  onClick={() => setParamTab(id)}
+                  className="flex items-center justify-center px-1 py-0 text-sm font-semibold"
+                  style={{
+                    minHeight: "2.75rem",
+                    backgroundColor:
+                      paramTab === id ? "var(--surface-alt)" : undefined,
+                    color: paramTab === id ? "var(--text)" : "var(--dim)",
+                  }}
+                >
+                  {label}
+                </button>
+              ))}
             </div>
             {/* Back / reload row, fixed at the bottom
                 (keim 2026-12-11). */}
@@ -18947,13 +19048,14 @@ export function App() {
                 </svg>
               )}
             </button>
+            <div className="relative" style={{ height: "3.2rem" }}>
             <button
               type="button"
               aria-label="生成"
               onClick={submit}
               disabled={createJob.isPending || prompt.trim() === ""}
-              className="flex min-w-0 flex-col items-center justify-center gap-0.5 rounded-full shadow-md disabled:opacity-50"
-              style={{ backgroundColor: "var(--accent2)", color: "var(--on-accent2)", width: "100%", height: "3.2rem", minHeight: "3.2rem", justifySelf: "stretch" }}
+              className="absolute left-0 top-1/2 flex min-w-0 -translate-y-1/2 flex-col items-center justify-center gap-0.5 shadow-md disabled:opacity-50"
+              style={{ backgroundColor: "var(--accent2)", color: "var(--on-accent2)", width: "100%", aspectRatio: "1", borderRadius: "50%" }}
             >
               <svg className="shrink-0" width="22" height="22" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
                 <path d="M8 5.5v13l11-6.5z" />
@@ -18965,6 +19067,7 @@ export function App() {
                 </span>
               )}
             </button>
+            </div>
             <button
               ref={sizeToggleRef}
               type="button"
