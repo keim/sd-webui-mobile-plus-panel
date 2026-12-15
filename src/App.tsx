@@ -18971,7 +18971,7 @@ export function App() {
                     setImg2imgChecked(true);
                   }
                 }}
-                className="flex h-full min-w-0 flex-col items-center justify-start gap-0.5 rounded-full px-1 text-[var(--text)]" style={{ paddingTop: "0.45rem" }}
+                className="flex h-full min-w-0 flex-col items-center justify-start gap-1 rounded-full px-1 text-[var(--text)]" style={{ paddingTop: "0.45rem" }}
               >
                 {modeSideLabel === "txt2img" ? (
                   <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -19000,7 +19000,7 @@ export function App() {
                   setTextTarget("main");
                   switchTab("text");
                 }}
-                className="flex h-full flex-col items-center justify-start gap-0.5 rounded-full text-[var(--text)]" style={{ paddingTop: "0.45rem" }}
+                className="flex h-full flex-col items-center justify-start gap-1 rounded-full text-[var(--text)]" style={{ paddingTop: "0.45rem" }}
               >
                 <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                   <rect x="2" y="4" width="20" height="11" rx="2" />
@@ -19016,7 +19016,7 @@ export function App() {
                   onClick={submit}
                   disabled={createJob.isPending || prompt.trim() === ""}
                   className="flex flex-col items-center justify-center gap-0 shadow-md disabled:opacity-50"
-                  style={{ backgroundColor: "var(--accent2)", color: "var(--on-accent2)", width: "3.84rem", height: "3.84rem", minHeight: "3.84rem", borderRadius: "50%", transform: "translateY(-0.57rem)" }}
+                  style={{ backgroundColor: "var(--accent2)", color: "var(--on-accent2)", width: "3.84rem", height: "3.84rem", minHeight: "3.84rem", borderRadius: "50%", transform: "translateY(-1.4rem)" }}
                 >
                   <svg className="shrink-0" width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
                     <path d="M8 5.5v13l11-6.5z" />
@@ -19036,7 +19036,7 @@ export function App() {
                 aria-haspopup="dialog"
                 aria-expanded={sizePopupOpen}
                 onClick={() => setSizePopupOpen((v) => !v)}
-                className="relative flex h-full min-w-0 flex-col items-center justify-start gap-0.5 rounded-full px-1 text-[var(--text)]" style={{ paddingTop: "0.45rem" }}
+                className="relative flex h-full min-w-0 flex-col items-center justify-start gap-1 rounded-full px-1 text-[var(--text)]" style={{ paddingTop: "0.45rem" }}
               >
                 {(() => {
                   // Aspect-ratio rectangle icon (keim
@@ -19073,7 +19073,7 @@ export function App() {
                   setHistoryTab("saved");
                   switchTab("history");
                 }}
-                className="flex h-full flex-col items-center justify-start gap-0.5 rounded-full text-[var(--text)]" style={{ paddingTop: "0.45rem" }}
+                className="flex h-full flex-col items-center justify-start gap-1 rounded-full text-[var(--text)]" style={{ paddingTop: "0.45rem" }}
               >
                 <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                   <path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z" />
