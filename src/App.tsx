@@ -18949,8 +18949,12 @@ export function App() {
               stays tappable while the popup is open. */}
           <div className="px-3 py-2" style={{ position: "relative", zIndex: 50 }}>
             <div
-              className="grid items-center rounded-full border border-[var(--border)] bg-[var(--surface)] shadow-md"
-              style={{ gridTemplateColumns: "repeat(5, minmax(0, 1fr))", height: "3.6rem" }}
+              className="grid items-center rounded-full border border-[var(--border)] shadow-md"
+              style={{
+                gridTemplateColumns: "repeat(5, minmax(0, 1fr))",
+                height: "3.6rem",
+                backgroundColor: img2imgChecked ? "#dbeafe" : "#fee2e2",
+              }}
             >
               <button
                 type="button"
