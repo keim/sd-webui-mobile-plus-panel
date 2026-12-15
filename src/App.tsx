@@ -3717,7 +3717,7 @@ export function App() {
   useEffect(() => {
     if (tab === "process") renderDrawBBoxOverlay();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [processZoom.transform, processBox, drawLayers, activeDrawLayerId, tab, cropOpen, layerOpen]);
+  }, [processZoom.transform, processBox, drawLayers, activeDrawLayerId, tab, cropOpen, layerOpen, inpaintFunc, outpaintPreview]);
   useEffect(() => {
     if (tab === "process") paintUpperDrawLayers();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -9061,6 +9061,7 @@ export function App() {
     // selected (keim 2026-12-14).
     setInpaintFunc(null);
     setFilterFunc("inpaint");
+    normalizeProcessPreview();
   }
 
   // Inpaint generation size from the crop (keim 2026-12-14):
@@ -9083,6 +9084,21 @@ export function App() {
     return { genWidth: round64(w), genHeight: round64(h) };
   }
 
+  // Normalize every preview display (keim 2026-12-15): each
+  // AI function may change how the image is displayed
+  // (outpaint margin/outline, face ranges, hidden
+  // selection), so on function initialization all canvas
+  // composites and screen-sized overlays are redrawn from
+  // the current state after the render settles.
+  function normalizeProcessPreview() {
+    requestAnimationFrame(() => {
+      rebuildDrawComposites();
+      paintUpperDrawLayers();
+      renderCropOverlay();
+      renderDrawBBoxOverlay();
+    });
+  }
+
   function selectInpaintFunc(f: InpaintFunc) {
     if (inpaintResultRef.current) discardDrawPreview();
     inpaintResultRef.current = null;
@@ -9095,6 +9111,7 @@ export function App() {
     setMaskBlurPopupOpen(false);
     setMaskBlurChanging(false);
     setInpaintFunc((prev) => (prev === f ? null : f));
+    normalizeProcessPreview();
   }
 
   // Outpaint （アウトペイント, keim 2026-12-14): own
