@@ -19008,7 +19008,15 @@ export function App() {
                   onClick={submit}
                   disabled={createJob.isPending || prompt.trim() === ""}
                   className="flex flex-col items-center justify-center gap-0 shadow-md disabled:opacity-50"
-                  style={{ backgroundColor: "var(--accent2)", color: "var(--on-accent2)", width: "4rem", height: "4rem", minHeight: "4rem", borderRadius: "50%", transform: "translateY(-1rem)" }}
+                  style={{
+                    backgroundColor: img2imgChecked ? "#2563eb" : "var(--accent2)",
+                    color: "var(--on-accent2)",
+                    width: "4rem",
+                    height: "4rem",
+                    minHeight: "4rem",
+                    borderRadius: img2imgChecked ? "1rem" : "50%",
+                    transform: "translateY(-1rem)",
+                  }}
                 >
                   <svg className="shrink-0" width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
                     <path d="M8 5.5v13l11-6.5z" />
