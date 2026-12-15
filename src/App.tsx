@@ -1907,6 +1907,14 @@ export function App() {
     () => downloadedQuery.data?.items ?? [],
     [downloadedQuery.data],
   );
+  const trashQuery = useQuery({
+    queryKey: ["trash"],
+    queryFn: () => api.listTrash({}),
+  });
+  const trashItems = useMemo(
+    () => trashQuery.data?.items ?? [],
+    [trashQuery.data],
+  );
   // Upload library (the History pane's 「アップロード」 tab, and
   // half of the Editor side preview column's merged list): one
   // record per uploaded image, accumulated server-side.
@@ -3031,7 +3039,7 @@ export function App() {
   // The History pane's top tabs switch its list between the normal
   // output history ("output") and the saved-image list ("saved").
   // Pane-local state only — not part of the hub navigation.
-  const [historyTab, setHistoryTab] = useState<"output" | "saved" | "uploads" | "downloaded">("output");
+  const [historyTab, setHistoryTab] = useState<"output" | "saved" | "uploads" | "downloaded" | "trash">("output");
   const [paramTab, setParamTab] = useState<"template" | "generate" | "other">("template");
   // 加工 button entry (keim 2026-12-15): new layer + draw tool.
   const processDrawEntryRef = useRef(false);
@@ -3052,6 +3060,9 @@ export function App() {
   // Opening the downloaded tab always refetches: copies
   // recorded since the last fetch must show up.
   useEffect(() => {
+    if (tab === "history" && historyTab === "trash") {
+      void queryClient.invalidateQueries({ queryKey: ["trash"] });
+    }
     if (tab === "history" && historyTab === "downloaded") {
       void downloadedQuery.refetch();
     }
@@ -3064,6 +3075,7 @@ export function App() {
   const [showSavedDeleteConfirm, setShowSavedDeleteConfirm] = useState(false);
   const [savedDeleteError, setSavedDeleteError] = useState<string | null>(null);
   const [checkedDownloadedIds, setCheckedDownloadedIds] = useState<number[]>([]);
+  const [checkedTrashIds, setCheckedTrashIds] = useState<number[]>([]);
   const [showDownloadedDeleteConfirm, setShowDownloadedDeleteConfirm] = useState(false);
   const [downloadedDeleteError, setDownloadedDeleteError] = useState<string | null>(null);
   // Save feedback: after a successful save, the assigned
@@ -11815,6 +11827,35 @@ export function App() {
     );
   }
 
+  const restoreTrash = useMutation({
+    mutationFn: (ids: number[]) => api.restoreTrash({ ids }),
+    onSuccess: () => {
+      setCheckedTrashIds([]);
+      void queryClient.invalidateQueries({ queryKey: ["trash"] });
+      void queryClient.invalidateQueries({ queryKey: ["jobs"] });
+      void queryClient.invalidateQueries({ queryKey: ["uploadImages"] });
+      void queryClient.invalidateQueries({ queryKey: ["savedImages"] });
+    },
+  });
+  const deleteTrash = useMutation({
+    mutationFn: (ids: number[]) => api.deleteTrash({ ids }),
+    onSuccess: () => {
+      setCheckedTrashIds([]);
+      void queryClient.invalidateQueries({ queryKey: ["trash"] });
+    },
+  });
+  const allTrashSelected =
+    trashItems.length > 0 &&
+    trashItems.every((t) => checkedTrashIds.includes(t.id));
+  function toggleCheckedTrash(id: number, checked: boolean) {
+    setCheckedTrashIds((prev) =>
+      checked ? [...prev, id] : prev.filter((x) => x !== id),
+    );
+  }
+  function toggleSelectAllTrash() {
+    setCheckedTrashIds(allTrashSelected ? [] : trashItems.map((t) => t.id));
+  }
+
   const allSavedSelected =
     savedImages.length > 0 &&
     savedImages.every((s) => checkedSavedIds.includes(s.id));
@@ -18246,7 +18287,9 @@ export function App() {
                       ? "アップロードファイル"
                       : historyTab === "saved"
                         ? "アーカイブ一覧"
-                        : "ダウンロード履歴（自動削除）"}
+                        : historyTab === "trash"
+                          ? "ゴミ箱（自動削除）"
+                          : "ダウンロード履歴（自動削除）"}
                 </h2>
               </div>
               {historyTab === "output" && activeGroup && (
@@ -18518,6 +18561,73 @@ export function App() {
               </>
               )}
 
+              {historyTab === "trash" && (
+              <>
+              {trashQuery.isPending && <p className="px-3 py-2 text-sm text-[var(--dim)]">読み込み中…</p>}
+              {trashQuery.data && trashItems.length === 0 && (
+                <p className="px-3 py-2 text-sm text-[var(--dim)]">ゴミ箱は空です。</p>
+              )}
+              <ul>
+                {trashItems.map((t) => {
+                  const isChecked = checkedTrashIds.includes(t.id);
+                  return (
+                  <li key={t.id} className="flex items-center gap-2 border-b border-[var(--border)] px-3">
+                    <label className="flex shrink-0 cursor-pointer items-center gap-2">
+                      <input
+                        type="checkbox"
+                        checked={isChecked}
+                        onChange={(e) => toggleCheckedTrash(t.id, e.target.checked)}
+                        className="h-5 w-5"
+                        style={{ accentColor: "var(--accent)" }}
+                        aria-label={`ゴミ箱 ${t.fileName ?? ""} を選択`}
+                      />
+                      {t.thumbUrl ? (
+                        <img src={t.thumbUrl} loading="lazy" alt="" className="h-16 w-16 shrink-0 object-cover" />
+                      ) : (
+                        <span className="flex h-16 w-16 shrink-0 items-center justify-center bg-[var(--surface-alt)] text-xs text-[var(--dim)]">画像なし</span>
+                      )}
+                    </label>
+                    <span className="min-w-0 flex-1">
+                      <span className={`block truncate text-base font-bold leading-tight ${MONO}`}>{t.fileName ?? "-"}</span>
+                      <span className={`block text-[10px] leading-tight text-[var(--dim)] ${MONO}`}>
+                        <span className="block truncate">{t.prompt ?? "-"}</span>
+                        <span className="block truncate">{fmtTime(t.deletedAt)}</span>
+                      </span>
+                    </span>
+                    <button
+                      type="button"
+                      aria-label={`ゴミ箱 ${t.fileName ?? ""} を復帰`}
+                      disabled={restoreTrash.isPending}
+                      onClick={() => restoreTrash.mutate([t.id])}
+                      className="flex shrink-0 items-center justify-center rounded-full border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] disabled:opacity-50"
+                      style={{ width: "2.25rem", height: "2.25rem", minHeight: "2.25rem" }}
+                    >
+                      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                        <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
+                        <path d="M3 3v5h5" />
+                      </svg>
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`ゴミ箱 ${t.fileName ?? ""} を完全に削除`}
+                      disabled={deleteTrash.isPending}
+                      onClick={() => deleteTrash.mutate([t.id])}
+                      className="flex shrink-0 items-center justify-center rounded-full border border-[var(--border)] bg-[var(--surface)] disabled:opacity-50"
+                      style={{ width: "2.25rem", height: "2.25rem", minHeight: "2.25rem", color: "var(--err)" }}
+                    >
+                      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                        <path d="M3 6h18" />
+                        <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6" />
+                        <path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
+                      </svg>
+                    </button>
+                  </li>
+                  );
+                })}
+              </ul>
+              </>
+              )}
+
               {historyTab === "uploads" && (
               <>
               {uploadsQuery.isPending && <p className="px-3 py-2 text-sm text-[var(--dim)]">読み込み中…</p>}
@@ -18694,7 +18804,7 @@ export function App() {
                   </button>
                 </>
               )}
-              <div role="tablist" aria-label="一覧の切り替え" className="grid grid-cols-4 gap-1.5">
+              <div role="tablist" aria-label="一覧の切り替え" className="grid grid-cols-5 gap-1.5">
                   <button
                     type="button"
                     role="tab"
@@ -18755,6 +18865,21 @@ export function App() {
                     <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/><path d="M12 15V3"/></svg>
                     <span>ダウンロード</span>
                   </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={historyTab === "trash"}
+                    onClick={() => setHistoryTab("trash")}
+                    className="flex flex-col items-center justify-center gap-0.5 border border-[var(--border)] px-1.5 py-1 text-[10px] font-semibold whitespace-nowrap rounded-[var(--radius)]"
+                    style={
+                      historyTab === "trash"
+                        ? { backgroundColor: "var(--accent)", color: "var(--accent-text)" }
+                        : { backgroundColor: "var(--surface)", color: "var(--text)" }
+                    }
+                  >
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
+                    <span>ゴミ箱</span>
+                  </button>
               </div>
               <div className="mt-2 flex items-center gap-2">
                 <div
@@ -18772,7 +18897,9 @@ export function App() {
                         ? toggleSelectAllSaved
                         : historyTab === "uploads"
                           ? toggleSelectAllUploads
-                          : toggleSelectAllDownloaded
+                          : historyTab === "trash"
+                            ? toggleSelectAllTrash
+                            : toggleSelectAllDownloaded
                   }
                   disabled={
                     historyTab === "output"
@@ -18783,7 +18910,9 @@ export function App() {
                         ? savedImages.length === 0
                         : historyTab === "uploads"
                           ? uploadImages.length === 0
-                          : downloadedItems.length === 0
+                          : historyTab === "trash"
+                            ? trashItems.length === 0
+                            : downloadedItems.length === 0
                   }
                   className="flex h-full flex-1 flex-col items-center justify-center gap-0.5 rounded-full px-2 text-[10px] font-medium whitespace-nowrap disabled:opacity-50"
                   style={{ color: "var(--text)" }}
@@ -18797,7 +18926,9 @@ export function App() {
                           ? allSavedSelected
                           : historyTab === "uploads"
                             ? allUploadsSelected
-                            : allDownloadedSelected
+                            : historyTab === "trash"
+                              ? allTrashSelected
+                              : allDownloadedSelected
                     )
                       ? "全解除"
                       : "全選択"
@@ -18814,7 +18945,9 @@ export function App() {
                         ? allSavedSelected
                         : historyTab === "uploads"
                           ? allUploadsSelected
-                          : allDownloadedSelected
+                          : historyTab === "trash"
+                            ? allTrashSelected
+                            : allDownloadedSelected
                   )
                     ? "全解除"
                     : "全選択"}
@@ -18825,6 +18958,8 @@ export function App() {
                   onClick={() => {
                     if (historyTab === "output" || historyTab === "uploads") {
                       saveSelected.mutate(historyTab);
+                    } else if (historyTab === "trash") {
+                      restoreTrash.mutate(checkedTrashIds);
                     }
                   }}
                   disabled={
@@ -18837,14 +18972,16 @@ export function App() {
                         )
                       : historyTab === "uploads"
                         ? checkedUploadIds.length === 0
-                        : true)
+                        : historyTab === "trash"
+                          ? checkedTrashIds.length === 0
+                          : true)
                   }
                   className="flex h-full flex-1 flex-col items-center justify-center gap-0.5 rounded-full px-2 text-[10px] font-medium whitespace-nowrap disabled:opacity-50"
                   style={{ color: "var(--text)" }}
-                  aria-label={`アーカイブ（${historyTab === "output" ? checkedIds.length : historyTab === "uploads" ? checkedUploadIds.length : 0}）`}
+                  aria-label={historyTab === "trash" ? `復帰（${checkedTrashIds.length}）` : `アーカイブ（${historyTab === "output" ? checkedIds.length : historyTab === "uploads" ? checkedUploadIds.length : 0}）`}
                 >
                   <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><path d="M17 21v-8H7v8"/><path d="M7 3v5h8"/></svg>
-                  <span>{`アーカイブ（${historyTab === "output" ? checkedIds.length : historyTab === "uploads" ? checkedUploadIds.length : 0}）`}</span>
+                  <span>{historyTab === "trash" ? `復帰（${checkedTrashIds.length}）` : `アーカイブ（${historyTab === "output" ? checkedIds.length : historyTab === "uploads" ? checkedUploadIds.length : 0}）`}</span>
                 </button>
                 <button
                   type="button"
@@ -18855,7 +18992,9 @@ export function App() {
                         ? () => { setSavedDeleteError(null); setShowSavedDeleteConfirm(true); }
                         : historyTab === "uploads"
                           ? () => { setUploadDeleteError(null); setShowUploadBulkDeleteConfirm(true); }
-                          : () => { setDownloadedDeleteError(null); setShowDownloadedDeleteConfirm(true); }
+                          : historyTab === "trash"
+                            ? () => deleteTrash.mutate(checkedTrashIds)
+                            : () => { setDownloadedDeleteError(null); setShowDownloadedDeleteConfirm(true); }
                   }
                   disabled={
                     historyTab === "output"
@@ -18864,7 +19003,9 @@ export function App() {
                         ? checkedSavedIds.length === 0 || deleteSaved.isPending
                         : historyTab === "uploads"
                           ? checkedUploadIds.length === 0 || deleteUploads.isPending
-                          : checkedDownloadedIds.length === 0 || deleteDownloaded.isPending
+                          : historyTab === "trash"
+                            ? checkedTrashIds.length === 0 || deleteTrash.isPending
+                            : checkedDownloadedIds.length === 0 || deleteDownloaded.isPending
                   }
                   className="flex h-full flex-1 flex-col items-center justify-center gap-0.5 rounded-full px-2 text-[10px] font-medium whitespace-nowrap disabled:opacity-50"
                   style={{ color: "var(--err)" }}
@@ -18875,11 +19016,13 @@ export function App() {
                         ? `保存画像の選択削除（${checkedSavedIds.length}）`
                         : historyTab === "uploads"
                           ? `アップロード画像の選択削除（${checkedUploadIds.length}）`
-                          : `ダウンロードファイルの選択削除（${checkedDownloadedIds.length}）`
+                          : historyTab === "trash"
+                            ? `ゴミ箱の選択削除（${checkedTrashIds.length}）`
+                            : `ダウンロードファイルの選択削除（${checkedDownloadedIds.length}）`
                   }
                 >
                   <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
-                  <span>{`選択削除（${historyTab === "output" ? checkedIds.length : historyTab === "saved" ? checkedSavedIds.length : historyTab === "uploads" ? checkedUploadIds.length : checkedDownloadedIds.length}）`}</span>
+                  <span>{`選択削除（${historyTab === "output" ? checkedIds.length : historyTab === "saved" ? checkedSavedIds.length : historyTab === "uploads" ? checkedUploadIds.length : historyTab === "trash" ? checkedTrashIds.length : checkedDownloadedIds.length}）`}</span>
                 </button>
                 </div>
                 {listBackButton}

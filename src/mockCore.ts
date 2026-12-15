@@ -108,6 +108,8 @@ const state: Rec = {
   uploads: new Map<number, Rec>(),
   saved: new Map<number, Rec>(),
   downloaded: new Map<number, Rec>(),
+  trash: [] as Rec[],
+  trashSeq: 1,
   nextJobId: 1,
   nextUploadId: 1,
   nextSavedId: 1,
@@ -630,6 +632,7 @@ const ACTIONS: Record<string, (args: Rec) => Promise<unknown>> = {
   deleteUploadImage: async (args) => {
     const upload = state.uploads.get(args.uploadId);
     if (!upload) return { ok: true, deleted: 0 };
+    state.trash.push({ id: state.trashSeq++, kind: "upload", fileName: upload.fileName ?? upload.storedName, prompt: upload.prompt ?? null, thumbUrl: fileUrl(upload.imageKey), deletedAt: new Date().toISOString(), snapshot: upload });
     state.uploads.delete(args.uploadId);
     deleteFile(upload.imageKey);
     deleteFile(upload.displayKey);
@@ -819,6 +822,7 @@ const ACTIONS: Record<string, (args: Rec) => Promise<unknown>> = {
     for (const jobId of args.jobIds ?? []) {
       const job = state.jobs.get(jobId);
       if (!job) continue;
+      state.trash.push({ id: state.trashSeq++, kind: "job", fileName: `${jobId}.png`, prompt: job.prompt ?? null, thumbUrl: fileUrl(job.imageKey), deletedAt: new Date().toISOString(), snapshot: job });
       state.jobs.delete(jobId);
       deleteFile(job.imageKey);
       deleteFile(job.displayKey);
@@ -871,9 +875,36 @@ const ACTIONS: Record<string, (args: Rec) => Promise<unknown>> = {
     for (const id of args.ids ?? []) {
       const row = state.saved.get(id);
       if (!row) continue;
+      state.trash.push({ id: state.trashSeq++, kind: "saved", fileName: `${row.counter}-${row.seed}.png`, prompt: row.params?.prompt ?? row.prompt ?? null, thumbUrl: fileUrl(row.displayKey ?? row.imageKey), deletedAt: new Date().toISOString(), snapshot: row });
       state.saved.delete(id);
       deleteFile(row.imageKey);
       deleteFile(row.displayKey);
+      deleted++;
+    }
+    return { ok: true, deleted };
+  },
+  listTrash: async () => ({
+    items: [...state.trash].reverse().map(({ snapshot, ...rest }) => rest),
+  }),
+  restoreTrash: async (args) => {
+    let restored = 0;
+    for (const id of args.ids ?? []) {
+      const i = state.trash.findIndex((t: Rec) => t.id === id);
+      if (i < 0) continue;
+      const [item] = state.trash.splice(i, 1);
+      if (item.kind === "job") state.jobs.set(item.snapshot.id, item.snapshot);
+      else if (item.kind === "upload") state.uploads.set(item.snapshot.id, item.snapshot);
+      else if (item.kind === "saved") state.saved.set(item.snapshot.id, item.snapshot);
+      restored++;
+    }
+    return { ok: true, restored };
+  },
+  deleteTrash: async (args) => {
+    let deleted = 0;
+    for (const id of args.ids ?? []) {
+      const i = state.trash.findIndex((t: Rec) => t.id === id);
+      if (i < 0) continue;
+      state.trash.splice(i, 1);
       deleted++;
     }
     return { ok: true, deleted };

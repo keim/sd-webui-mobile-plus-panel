@@ -214,6 +214,15 @@ export interface DownloadedFileView {
   createdAt: string;
 }
 
+export interface TrashItemView {
+  id: number;
+  kind: string;
+  fileName: string | null;
+  prompt: string | null;
+  thumbUrl: string | null;
+  deletedAt: string;
+}
+
 export interface SavedImageView {
   id: number;
   counter: number;
@@ -477,6 +486,18 @@ export interface Actions {
     response: { items: DownloadedFileView[] };
   };
   deleteDownloaded: {
+    request: { ids: number[] };
+    response: { ok: boolean; deleted: number };
+  };
+  listTrash: {
+    request: { limit?: number };
+    response: { items: TrashItemView[] };
+  };
+  restoreTrash: {
+    request: { ids: number[] };
+    response: { ok: boolean; restored: number };
+  };
+  deleteTrash: {
     request: { ids: number[] };
     response: { ok: boolean; deleted: number };
   };
