@@ -19014,9 +19014,11 @@ export function App() {
                     <path d="M8 5.5v13l11-6.5z" />
                   </svg>
                   {statusMain && (
-                    <span className="max-w-full truncate px-1 text-[8px] leading-tight">
-                      {statusMain}
-                      {statusSub}
+                    <span className="flex max-w-full flex-col items-center px-1 text-[8px] leading-tight">
+                      <span className="max-w-full truncate">{statusMain}</span>
+                      {statusSub.trim() !== "" && (
+                        <span className="max-w-full truncate">{statusSub.trim()}</span>
+                      )}
                     </span>
                   )}
                 </button>
