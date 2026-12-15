@@ -18973,12 +18973,23 @@ export function App() {
                 }}
                 className="flex h-full min-w-0 flex-col items-center justify-center gap-0.5 rounded-full px-1 py-0 text-[var(--text)]"
               >
-                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <path d="m17 2 4 4-4 4" />
-                  <path d="M3 11v-1a4 4 0 0 1 4-4h14" />
-                  <path d="m7 22-4-4 4-4" />
-                  <path d="M21 13v1a4 4 0 0 1-4 4H3" />
-                </svg>
+                {modeSideLabel === "txt2img" ? (
+                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <rect x="3" y="3" width="18" height="18" rx="2" />
+                    <path d="M8 8h8" />
+                    <path d="M12 8v8" />
+                  </svg>
+                ) : modeSideLabel === "img2img" ? (
+                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <rect x="8" y="8" width="13" height="13" rx="2" />
+                    <path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3" />
+                  </svg>
+                ) : (
+                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <rect x="3" y="3" width="18" height="18" rx="2" strokeDasharray="4 3" />
+                    <path d="m14.5 12.5 5-5a2.12 2.12 0 1 0-3-3l-5 5-1 4 4-1z" />
+                  </svg>
+                )}
                 <span className={`max-w-full truncate text-[10px] font-semibold leading-tight ${MONO}`}>{modeSideLabel}</span>
               </button>
               <button
