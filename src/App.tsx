@@ -5468,6 +5468,10 @@ export function App() {
       drawThumbsRef.current.set(id, makeDrawThumb());
       setDrawPainted(true);
       syncDrawLayerUI();
+      if (processDrawEntryRef.current) {
+        processDrawEntryRef.current = false;
+        addDrawLayer();
+      }
     })();
   }
 
@@ -10032,8 +10036,10 @@ export function App() {
     switchDrawTool("pen");
     resetDrawLayer();
     if (processDrawEntryRef.current) {
-      processDrawEntryRef.current = false;
-      addDrawLayer();
+      // The blank layer is added above the image layer once
+      // the source image has loaded into it (keim
+      // 2026-12-15); adding now would make the blank layer
+      // the image layer.
       setDrawOpen(true);
     }
     // Re-measure the working size from the source even when
@@ -15119,33 +15125,7 @@ export function App() {
                 aria-label="操作パネル"
                 style={{ gridTemplateColumns: "repeat(4, minmax(0, 1fr))" }}
               >
-                <button
-                  type="button"
-                  aria-label="生成モード切り替え"
-                  aria-pressed={img2imgChecked}
-                  onClick={() => {
-                    // To txt2img: the single consolidated
-                    // transition (the source is unselected
-                    // for good). To img2img: this button's
-                    // own behavior — the mode only; the
-                    // source stays unselected, no restore.
-                    if (img2imgChecked) switchToTxt2imgSide();
-                    else {
-                      markSettingsImmediate();
-                      setImg2imgChecked(true);
-                    }
-                  }}
-                  className={`flex flex-col items-center justify-center px-1 py-0 ${img2imgChecked ? "" : "bg-[var(--surface)]"}`}
-                  style={{
-                    minHeight: "2.5rem",
-                    ...(img2imgChecked
-                      ? { backgroundColor: "var(--accent)", color: "var(--accent-text)" }
-                      : {}),
-                  }}
-                >
-                  <span className={`text-[10px] leading-tight ${img2imgChecked ? "" : "text-[var(--dim)]"}`}>モード</span>
-                  <span className={`text-sm font-semibold leading-tight ${MONO}`}>{modeSideLabel}</span>
-                </button>
+                <span aria-hidden="true" style={{ minHeight: "2.5rem" }} />
                 <button
                   type="button"
                   aria-label="デノイズ設定"
@@ -18995,113 +18975,116 @@ export function App() {
               covers it: the size capsule receives its own
               taps (it is the popup's toggle), and Generate
               stays tappable while the popup is open. */}
-          <div
-            className="grid items-center gap-2 px-3 py-2"
-            style={{ position: "relative", zIndex: 50, gridTemplateColumns: "1fr 1fr 2fr 2fr" }}
-          >
-            <button
-              type="button"
-              aria-label="保存リスト表示"
-              onClick={() => {
-                setListGroup(null);
-                setHistoryTab("saved");
-                switchTab("history");
-              }}
-              className="flex shrink-0 items-center justify-center rounded-full border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] shadow-md"
-              style={{ width: "3.2rem", height: "3.2rem", minHeight: "3.2rem", justifySelf: "center" }}
+          <div className="px-3 py-2" style={{ position: "relative", zIndex: 50 }}>
+            <div
+              className="grid items-center rounded-full border border-[var(--border)] bg-[var(--surface)] shadow-md"
+              style={{ gridTemplateColumns: "repeat(5, minmax(0, 1fr))", height: "3.6rem" }}
             >
-              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                {[
-                  { tx: 7, ty: 0, op: 0.3 },
-                  { tx: 3.5, ty: 3.5, op: 0.55 },
-                  { tx: 0, ty: 7, op: 1 },
-                ].map(({ tx, ty, op }) => (
-                  <g key={tx} transform={`translate(${tx} ${ty}) scale(0.7)`} opacity={op}>
-                    <path d="M15.2 3a2 2 0 0 1 1.4.6l3.8 3.8a2 2 0 0 1 .6 1.4V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z" />
-                    <path d="M17 21v-7a1 1 0 0 0-1-1H8a1 1 0 0 0-1 1v7" />
-                    <path d="M7 3v4a1 1 0 0 0 1 1h7" />
-                  </g>
-                ))}
-              </svg>
-            </button>
-            <button
-              type="button"
-              aria-label="テキストエディタのフォーカス切り替え"
-              aria-pressed={promptFocused}
-              onClick={() => {
-                setTextTarget("main");
-                switchTab("text");
-              }}
-              className="flex shrink-0 items-center justify-center rounded-full border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] shadow-md"
-              style={{ width: "3.2rem", height: "3.2rem", minHeight: "3.2rem", justifySelf: "center" }}
-            >
-              {promptFocused ? (
-                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <rect x="2" y="4" width="20" height="11" rx="2" />
-                  <path d="M6 8h.01M10 8h.01M14 8h.01M18 8h.01M7 11.5h10" />
-                  <path d="M8 18.5l4 3 4-3" />
-                </svg>
-              ) : (
-                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <rect x="2" y="6" width="20" height="12" rx="2" />
-                  <path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M6 14h.01M18 14h.01M9 14h6" />
-                </svg>
-              )}
-            </button>
-            <div className="relative" style={{ height: "3.2rem" }}>
-            <button
-              type="button"
-              aria-label="生成"
-              onClick={submit}
-              disabled={createJob.isPending || prompt.trim() === ""}
-              className="absolute left-0 top-1/2 flex min-w-0 -translate-y-1/2 flex-col items-center justify-center gap-0.5 shadow-md disabled:opacity-50"
-              style={{ backgroundColor: "var(--accent2)", color: "var(--on-accent2)", width: "100%", aspectRatio: "1", borderRadius: "50%" }}
-            >
-              <svg className="shrink-0" width="22" height="22" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                <path d="M8 5.5v13l11-6.5z" />
-              </svg>
-              {statusMain && (
-                <span className="max-w-full truncate text-[10px] leading-tight">
-                  {statusMain}
-                  {statusSub}
+              <button
+                type="button"
+                aria-label="生成モード切り替え"
+                aria-pressed={img2imgChecked}
+                onClick={() => {
+                  if (img2imgChecked) switchToTxt2imgSide();
+                  else {
+                    markSettingsImmediate();
+                    setImg2imgChecked(true);
+                  }
+                }}
+                className="flex h-full min-w-0 items-center justify-center rounded-full px-1 py-0"
+                style={
+                  img2imgChecked
+                    ? { backgroundColor: "var(--accent)", color: "var(--accent-text)" }
+                    : undefined
+                }
+              >
+                <span className={`truncate text-xs font-semibold ${MONO}`}>{modeSideLabel}</span>
+              </button>
+              <button
+                type="button"
+                aria-label="テキストエディタのフォーカス切り替え"
+                aria-pressed={promptFocused}
+                onClick={() => {
+                  setTextTarget("main");
+                  switchTab("text");
+                }}
+                className="flex h-full items-center justify-center rounded-full text-[var(--text)]"
+              >
+                {promptFocused ? (
+                  <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <rect x="2" y="4" width="20" height="11" rx="2" />
+                    <path d="M6 8h.01M10 8h.01M14 8h.01M18 8h.01M7 11.5h10" />
+                    <path d="M8 18.5l4 3 4-3" />
+                  </svg>
+                ) : (
+                  <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <rect x="2" y="6" width="20" height="12" rx="2" />
+                    <path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M6 14h.01M18 14h.01M9 14h6" />
+                  </svg>
+                )}
+              </button>
+              <div className="flex h-full items-center justify-center">
+                <button
+                  type="button"
+                  aria-label="生成"
+                  onClick={submit}
+                  disabled={createJob.isPending || prompt.trim() === ""}
+                  className="flex flex-col items-center justify-center gap-0 shadow-md disabled:opacity-50"
+                  style={{ backgroundColor: "var(--accent2)", color: "var(--on-accent2)", width: "3.2rem", height: "3.2rem", minHeight: "3.2rem", borderRadius: "50%" }}
+                >
+                  <svg className="shrink-0" width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                    <path d="M8 5.5v13l11-6.5z" />
+                  </svg>
+                  {statusMain && (
+                    <span className="max-w-full truncate px-1 text-[8px] leading-tight">
+                      {statusMain}
+                      {statusSub}
+                    </span>
+                  )}
+                </button>
+              </div>
+              <button
+                ref={sizeToggleRef}
+                type="button"
+                aria-label="サイズ選択を開く"
+                aria-haspopup="dialog"
+                aria-expanded={sizePopupOpen}
+                onClick={() => setSizePopupOpen((v) => !v)}
+                className="relative flex h-full min-w-0 items-center justify-center rounded-full px-1 text-[var(--text)]"
+              >
+                <span className="flex min-w-0 flex-col items-center leading-tight">
+                  <span className={`max-w-full truncate text-xs font-medium ${MONO}`}>
+                    {`${width}x${height}`}
+                  </span>
+                  <span className={`max-w-full truncate text-[9px] text-[var(--dim)] ${MONO}`}>
+                    {pixelCountText != null
+                      ? `${aspectText}（${pixelCountText}）`
+                      : aspectText}
+                  </span>
                 </span>
-              )}
-            </button>
+                {sizeMismatch && (
+                  <span
+                    aria-hidden="true"
+                    className="absolute right-2 top-1.5 h-2 w-2 rounded-full"
+                    style={{ backgroundColor: "var(--accent2)" }}
+                  />
+                )}
+              </button>
+              <button
+                type="button"
+                aria-label="保存リスト表示"
+                onClick={() => {
+                  setListGroup(null);
+                  setHistoryTab("saved");
+                  switchTab("history");
+                }}
+                className="flex h-full items-center justify-center rounded-full text-[var(--text)]"
+              >
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z" />
+                </svg>
+              </button>
             </div>
-            <button
-              ref={sizeToggleRef}
-              type="button"
-              aria-label="サイズ選択を開く"
-              aria-haspopup="dialog"
-              aria-expanded={sizePopupOpen}
-              onClick={() => setSizePopupOpen((v) => !v)}
-              className="relative flex min-w-0 items-center justify-center gap-2 rounded-full border border-[var(--border)] bg-[var(--surface)] px-3 text-[var(--text)] shadow-md"
-              style={{ width: "100%", height: "3.2rem", minHeight: "3.2rem", justifySelf: "stretch" }}
-            >
-              <span className="flex min-w-0 flex-col items-center leading-tight">
-                <span className={`max-w-full truncate text-sm font-medium ${MONO}`}>
-                  {`${width}x${height}`}
-                </span>
-                <span className={`max-w-full truncate text-[10px] text-[var(--dim)] ${MONO}`}>
-                  {pixelCountText != null
-                    ? `${aspectText}（${pixelCountText}）`
-                    : aspectText}
-                </span>
-              </span>
-              {/* Size-mismatch dot (top-right corner): shown
-                  only while a SOURCE image is set whose own
-                  pixel size differs from the size selected
-                  here — a quiet hint that generating at the
-                  current size would not match the img2img
-                  init image in the source area. */}
-              {sizeMismatch && (
-                <span
-                  aria-hidden="true"
-                  className="absolute right-2 top-1.5 h-2 w-2 rounded-full"
-                  style={{ backgroundColor: "var(--accent2)" }}
-                />
-              )}
-            </button>
           </div>
         </div>
       )}
