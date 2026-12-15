@@ -19009,14 +19009,14 @@ export function App() {
                 </svg>
                 <span className="text-[10px] font-semibold leading-tight">プロンプト</span>
               </button>
-              <div className="flex h-full items-end justify-center" style={{ paddingBottom: "0.77rem" }}>
+              <div className="flex h-full items-end justify-center" style={{ paddingBottom: "0.2rem" }}>
                 <button
                   type="button"
                   aria-label="生成"
                   onClick={submit}
                   disabled={createJob.isPending || prompt.trim() === ""}
                   className="flex flex-col items-center justify-center gap-0 shadow-md disabled:opacity-50"
-                  style={{ backgroundColor: "var(--accent2)", color: "var(--on-accent2)", width: "3.84rem", height: "3.84rem", minHeight: "3.84rem", borderRadius: "50%" }}
+                  style={{ backgroundColor: "var(--accent2)", color: "var(--on-accent2)", width: "3.84rem", height: "3.84rem", minHeight: "3.84rem", borderRadius: "50%", transform: "translateY(-0.57rem)" }}
                 >
                   <svg className="shrink-0" width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
                     <path d="M8 5.5v13l11-6.5z" />
