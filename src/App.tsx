@@ -19007,16 +19007,16 @@ export function App() {
                   <path d="M6 8h.01M10 8h.01M14 8h.01M18 8h.01M7 11.5h10" />
                   <path d="M8 18.5l4 3 4-3" />
                 </svg>
-                <span className="text-[10px] font-semibold leading-tight">prompt</span>
+                <span className="text-[10px] font-semibold leading-tight">プロンプト</span>
               </button>
-              <div className="flex h-full items-center justify-center">
+              <div className="flex h-full items-end justify-center" style={{ paddingBottom: "0.2rem" }}>
                 <button
                   type="button"
                   aria-label="生成"
                   onClick={submit}
                   disabled={createJob.isPending || prompt.trim() === ""}
                   className="flex flex-col items-center justify-center gap-0 shadow-md disabled:opacity-50"
-                  style={{ backgroundColor: "var(--accent2)", color: "var(--on-accent2)", width: "3.2rem", height: "3.2rem", minHeight: "3.2rem", borderRadius: "50%" }}
+                  style={{ backgroundColor: "var(--accent2)", color: "var(--on-accent2)", width: "3.84rem", height: "3.84rem", minHeight: "3.84rem", borderRadius: "50%" }}
                 >
                   <svg className="shrink-0" width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
                     <path d="M8 5.5v13l11-6.5z" />
@@ -19078,7 +19078,7 @@ export function App() {
                 <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                   <path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z" />
                 </svg>
-                <span className="text-[10px] font-semibold leading-tight">archives</span>
+                <span className="text-[10px] font-semibold leading-tight">保存リスト</span>
               </button>
             </div>
           </div>
