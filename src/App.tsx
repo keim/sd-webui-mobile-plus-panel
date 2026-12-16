@@ -3069,6 +3069,10 @@ export function App() {
     useState<string | null>(null);
   const [showTemplateDeleteConfirm, setShowTemplateDeleteConfirm] =
     useState(false);
+  const [showTemplateLeaveConfirm, setShowTemplateLeaveConfirm] =
+    useState(false);
+  const pendingLeaveRef = useRef<PaneKey | null>(null);
+  const leaveBypassRef = useRef(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [checkedIds, setCheckedIds] = useState<number[]>([]);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
@@ -4018,11 +4022,58 @@ export function App() {
     negativePrompt,
     settings: liveSnapshot,
   };
+  // Template parameters (title / model / templates / negative /
+  // steps / cfg / sampler / scheduler) persist only when the
+  // 更新 button commits them (keim 2026-12-17): the saved bundle
+  // carries the stored active record plus the live GLOBAL
+  // (non-template) values, so uncommitted template edits never
+  // reach the server. templateDirty drives the 更新 button and
+  // the leave-confirmation popup.
+  const templateDirty =
+    titleDraft.trim() !== activeTemplate.title ||
+    modelDraft !== activeTemplate.model ||
+    templateTextDraft !== activeTemplate.settings.promptTemplate ||
+    styleTemplateTextDraft !== activeTemplate.settings.stylePromptTemplate ||
+    negativePrompt !== activeTemplate.negativePrompt ||
+    steps !== activeTemplate.settings.steps ||
+    cfg !== activeTemplate.settings.cfg ||
+    sampler !== activeTemplate.settings.sampler ||
+    scheduler !== activeTemplate.settings.scheduler;
+  const globalLive = {
+    sizeKey: liveSnapshot.sizeKey,
+    width: liveSnapshot.width,
+    height: liveSnapshot.height,
+    pixelSize: liveSnapshot.pixelSize,
+    blockSize: liveSnapshot.blockSize,
+    seed: liveSnapshot.seed,
+    seedPinned: liveSnapshot.seedPinned,
+    img2imgChecked: liveSnapshot.img2imgChecked,
+    denoisingStrength: liveSnapshot.denoisingStrength,
+    resizeMode: liveSnapshot.resizeMode,
+    maskMode: liveSnapshot.maskMode,
+    maskBlur: liveSnapshot.maskBlur,
+    brushSize: liveSnapshot.brushSize,
+    penTool: liveSnapshot.penTool,
+    restoreAfterwards: liveSnapshot.restoreAfterwards,
+    inpaintingFill: liveSnapshot.inpaintingFill,
+    inpaintFullRes: liveSnapshot.inpaintFullRes,
+    inpaintFullResPadding: liveSnapshot.inpaintFullResPadding,
+  };
   const settingsJson = templatesBundleJson(
     activeTemplate.title,
-    templates.map((t) =>
-      t.title === activeTemplate.title ? liveTemplateRecord : t,
-    ),
+    templates.map((t) => ({
+      ...t,
+      settings: settingsSnapshotOf({
+        ...t.settings,
+        ...globalLive,
+        // Style parameter values are edited from the Editor's
+        // 調整 popup, outside the settings pane: the active
+        // template's live values persist immediately.
+        ...(t.title === activeTemplate.title
+          ? { templateValues: liveSnapshot.templateValues }
+          : {}),
+      }),
+    })),
   );
   // History display: a job's model field is its template title
   // (or a legacy model key), resolved for display.
@@ -10216,6 +10267,18 @@ export function App() {
   }
 
   function switchTab(key: PaneKey) {
+    // Leaving the settings pane with uncommitted template
+    // changes asks first (keim 2026-12-17).
+    if (
+      tab === "parameters" &&
+      key !== "parameters" &&
+      templateDirty &&
+      !leaveBypassRef.current
+    ) {
+      pendingLeaveRef.current = key;
+      setShowTemplateLeaveConfirm(true);
+      return;
+    }
     if (key !== tab) {
       // Process <-> text is a detour to edit the inpaint
       // prompt (keim 2026-12-11): the process visit (layers,
@@ -11034,15 +11097,22 @@ export function App() {
     setCfg(nextSettings.cfg);
     setSampler(nextSettings.sampler);
     setScheduler(nextSettings.scheduler);
-    setEditorDenoise(nextSettings.denoisingStrength);
-    setMaskMode(nextSettings.maskMode);
-    setMaskBlur(nextSettings.maskBlur);
-    setBrushSize(nextSettings.brushSize);
-    setPenTool(nextSettings.penTool === "eraser" ? "eraser" : "pen");
-    setRestoreAfterwards(nextSettings.restoreAfterwards);
-    setInpaintingFill(nextSettings.inpaintingFill);
-    setInpaintFullRes(nextSettings.inpaintFullRes);
-    setInpaintFullResPadding(nextSettings.inpaintFullResPadding);
+    // Everything else is NOT a template parameter (keim
+    // 2026-12-17): denoise / mask / brush / pen / restore /
+    // inpaint trio join size / mode / resize / seed as global
+    // values that template switches never move. Only the
+    // startup restore applies them.
+    if (!opts?.skipGlobal) {
+      setEditorDenoise(nextSettings.denoisingStrength);
+      setMaskMode(nextSettings.maskMode);
+      setMaskBlur(nextSettings.maskBlur);
+      setBrushSize(nextSettings.brushSize);
+      setPenTool(nextSettings.penTool === "eraser" ? "eraser" : "pen");
+      setRestoreAfterwards(nextSettings.restoreAfterwards);
+      setInpaintingFill(nextSettings.inpaintingFill);
+      setInpaintFullRes(nextSettings.inpaintFullRes);
+      setInpaintFullResPadding(nextSettings.inpaintFullResPadding);
+    }
   }
 
   // Sync the Parameter pane's template fields to a record
@@ -11086,7 +11156,18 @@ export function App() {
     // parameters: they stay exactly as they are across the
     // switch.
     setTemplates((prev) =>
-      prev.map((t) => (t.title === activeTemplate.title ? liveTemplateRecord : t)),
+      prev.map((t) =>
+        t.title === activeTemplate.title
+          ? {
+              ...activeTemplate,
+              settings: settingsSnapshotOf({
+                ...activeTemplate.settings,
+                ...globalLive,
+                templateValues: liveSnapshot.templateValues,
+              }),
+            }
+          : t,
+      ),
     );
     setActiveTitle(next.title);
     setNegativePrompt(next.negativePrompt);
@@ -18116,7 +18197,8 @@ export function App() {
             aria-label="生成パラメータ"
             className="relative grid h-full min-h-0 min-w-0"
             style={{
-              gridTemplateRows: "1fr auto auto",
+              gridTemplateRows:
+                paramTab === "template" ? "1fr auto auto auto" : "1fr auto auto",
               gridTemplateColumns: "minmax(0, 1fr)",
             }}
           >
@@ -18130,46 +18212,7 @@ export function App() {
                 the copy; 削除 removes it after a confirmation. */}
             {paramTab === "template" && (
             <div className="mb-2">
-              <div className="mb-1 flex items-center justify-between gap-2">
-                <span className={labelCls}>テンプレート</span>
-                <div className="flex shrink-0 gap-1">
-                  <button
-                    type="button"
-                    onClick={duplicateTemplate}
-                    className="border px-2.5 py-1 text-xs font-medium rounded-[var(--radius)]"
-                    style={{ borderColor: "var(--border)", backgroundColor: "var(--surface)" }}
-                  >
-                    複製
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setShowTemplateDeleteConfirm(true)}
-                    disabled={templates.length <= 1}
-                    className="border px-2.5 py-1 text-xs font-medium rounded-[var(--radius)] disabled:opacity-40"
-                    style={{ borderColor: "var(--err)", color: "var(--err)", backgroundColor: "var(--surface)" }}
-                  >
-                    削除
-                  </button>
-                  <button
-                    type="button"
-                    onClick={commitTemplateFields}
-                    disabled={
-                      titleDraft.trim() === activeTemplate.title &&
-                      modelDraft === activeTemplate.model &&
-                      templateTextDraft === promptTemplate &&
-                      styleTemplateTextDraft === stylePromptTemplate
-                    }
-                    className="border px-2.5 py-1 text-xs font-medium rounded-[var(--radius)] disabled:opacity-40"
-                    style={{
-                      color: "var(--accent-text)",
-                      backgroundColor: "var(--accent)",
-                      borderColor: "var(--accent)",
-                    }}
-                  >
-                    更新
-                  </button>
-                </div>
-              </div>
+              <span className={labelCls}>テンプレート</span>
               <div className="grid gap-2">
                 <div>
                   <label htmlFor="template-title" className={labelCls}>タイトル</label>
@@ -18286,12 +18329,9 @@ export function App() {
                 />
               </div>
               )}
-              {paramTab === "generate" && (
-              <>
-
-
+              {paramTab === "template" && (
               <div>
-                <div className="mt-1 grid grid-cols-2 gap-2">
+<div className="mt-1 grid grid-cols-2 gap-2">
                   <div>
                     <label htmlFor="steps" className="block text-xs text-[var(--dim)] mb-1">Steps</label>
                     <input {...FIELD_PROPS.createJob.steps} id="steps" inputMode="numeric" value={steps} onChange={(e) => setSteps(e.target.value)} onBlur={flushSettingsSave} className={`${inputCls} ${MONO}`} />
@@ -18321,6 +18361,21 @@ export function App() {
                     </select>
                   </div>
                 </div>
+                <button
+                  type="button"
+                  onClick={resetTemplateSettings}
+                  className="mt-3 w-full border px-3 py-2 text-sm font-medium rounded-[var(--radius)]"
+                  style={{ color: "var(--err)", borderColor: "var(--err)", backgroundColor: "var(--surface)" }}
+                >
+                  選択中のテンプレートをデフォルトに戻す
+                </button>
+              </div>
+              )}
+              {paramTab === "generate" && (
+              <>
+
+
+              <div>
                 {/* The payload's formerly fixed values: every key
                     the client puts in the payload is now set here. */}
                 <div className="mt-2 grid gap-2">
@@ -18354,14 +18409,7 @@ export function App() {
                     </div>
                   </div>
                 </div>
-                <button
-                  type="button"
-                  onClick={resetTemplateSettings}
-                  className="mt-3 w-full border px-3 py-2 text-sm font-medium rounded-[var(--radius)]"
-                  style={{ color: "var(--err)", borderColor: "var(--err)", backgroundColor: "var(--surface)" }}
-                >
-                  選択中のテンプレートをデフォルトに戻す
-                </button>
+                
               </div>
                             <div>
                 <span className={labelCls}>seed</span>
@@ -18405,6 +18453,40 @@ export function App() {
             </div>
             {/* Tab area above the back row, fixed layout
                 (keim 2026-12-15). */}
+            {paramTab === "template" && (
+              <div className="grid grid-cols-3 gap-2 border-t border-[var(--border)] bg-[var(--surface)] px-3 py-2">
+                <button
+                  type="button"
+                  onClick={duplicateTemplate}
+                  className="border px-2.5 py-1.5 text-sm font-medium rounded-[var(--radius)]"
+                  style={{ borderColor: "var(--border)", backgroundColor: "var(--surface)" }}
+                >
+                  複製
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowTemplateDeleteConfirm(true)}
+                  disabled={templates.length <= 1}
+                  className="border px-2.5 py-1.5 text-sm font-medium rounded-[var(--radius)] disabled:opacity-40"
+                  style={{ borderColor: "var(--err)", color: "var(--err)", backgroundColor: "var(--surface)" }}
+                >
+                  削除
+                </button>
+                <button
+                  type="button"
+                  onClick={commitTemplateFields}
+                  disabled={!templateDirty}
+                  className="border px-2.5 py-1.5 text-sm font-medium rounded-[var(--radius)] disabled:opacity-40"
+                  style={{
+                    color: "var(--accent-text)",
+                    backgroundColor: "var(--accent)",
+                    borderColor: "var(--accent)",
+                  }}
+                >
+                  更新
+                </button>
+              </div>
+            )}
             <div
               role="tablist"
               aria-label="設定タブ"
@@ -18475,6 +18557,76 @@ export function App() {
             リロード
           </button>
             </div>
+            {showTemplateLeaveConfirm && (
+              <div
+                className="fixed inset-0 z-50 flex items-center justify-center px-4"
+                style={{ background: "rgba(0, 0, 0, 0.45)" }}
+                role="dialog"
+                aria-modal="true"
+                aria-label="テンプレート更新確認"
+              >
+                <div className="w-full max-w-sm border border-[var(--border)] bg-[var(--surface)] p-5 rounded-[var(--radius)]">
+                  <h3 className="text-base font-semibold">テンプレートが更新されていません</h3>
+                  <p className="mt-2 text-sm text-[var(--text)]">
+                    変更を更新してから離脱しますか？
+                  </p>
+                  <div className="mt-4 flex flex-col gap-2">
+                    <button
+                      type="button"
+                      aria-label="更新して離脱"
+                      onClick={() => {
+                        commitTemplateFields();
+                        setShowTemplateLeaveConfirm(false);
+                        const dest = pendingLeaveRef.current ?? "editor";
+                        pendingLeaveRef.current = null;
+                        leaveBypassRef.current = true;
+                        switchTab(dest);
+                        leaveBypassRef.current = false;
+                      }}
+                      className="w-full px-4 py-2.5 text-sm font-semibold text-white rounded-[var(--radius)]"
+                      style={{ background: "var(--accent)" }}
+                    >
+                      更新して離脱
+                    </button>
+                    <div className="flex gap-2">
+                      <button
+                        type="button"
+                        aria-label="キャンセル"
+                        onClick={() => {
+                          setShowTemplateLeaveConfirm(false);
+                          pendingLeaveRef.current = null;
+                        }}
+                        className="flex-1 border border-[var(--border)] bg-[var(--surface-alt)] px-4 py-2.5 text-sm font-medium rounded-[var(--radius)]"
+                      >
+                        キャンセル
+                      </button>
+                      <button
+                        type="button"
+                        aria-label="更新せず離脱"
+                        onClick={() => {
+                          // Discard uncommitted template edits.
+                          setNegativePrompt(activeTemplate.negativePrompt);
+                          applySettingsRecord(activeTemplate.settings, { skipGlobal: true });
+                          // Style values are not part of the
+                          // discard (edited outside settings).
+                          setTemplateValues(liveSnapshot.templateValues);
+                          syncTemplateFields(activeTemplate);
+                          setShowTemplateLeaveConfirm(false);
+                          const dest = pendingLeaveRef.current ?? "editor";
+                          pendingLeaveRef.current = null;
+                          leaveBypassRef.current = true;
+                          switchTab(dest);
+                          leaveBypassRef.current = false;
+                        }}
+                        className="flex-1 border border-[var(--border)] bg-[var(--surface-alt)] px-4 py-2.5 text-sm font-medium rounded-[var(--radius)]"
+                      >
+                        更新せず離脱
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
           </section>
         )}
 
