@@ -33,11 +33,11 @@ export async function callActionWithUploadProgress(
 }
 
 export async function fetchJson(path: string): Promise<unknown> {
-  if (path === "/sdapi/v1/sd-models") return SD_MODELS;
-  if (path === "/sdapi/v1/samplers") {
+  if (path === "../sdapi/v1/sd-models") return SD_MODELS;
+  if (path === "../sdapi/v1/samplers") {
     return SD_SAMPLERS.map((name) => ({ name, aliases: [], options: {} }));
   }
-  if (path === "/sdapi/v1/schedulers") {
+  if (path === "../sdapi/v1/schedulers") {
     return SD_SCHEDULERS.map((name) => ({ name, label: name, aliases: [] }));
   }
   throw new Error(`${path}: not available in the mock build`);

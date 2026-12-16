@@ -25,7 +25,7 @@ const DATA = join(ROOT, "mock", ".data");
 const FILES = join(DATA, "files");
 
 const nowIso = () => new Date().toISOString();
-const fileUrl = (key) => (key ? `/mobileplus/files/${key}` : null);
+const fileUrl = (key) => (key ? `files/${key}` : null);
 
 // --- fixtures ------------------------------------------------------------
 const seedDictionary = JSON.parse(

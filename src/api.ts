@@ -87,7 +87,7 @@ export interface SdModelEntry {
 }
 
 export async function fetchSdModels(): Promise<SdModelEntry[]> {
-  const entries = (await fetchJson("/sdapi/v1/sd-models")) as {
+  const entries = (await fetchJson("../sdapi/v1/sd-models")) as {
     model_name?: string;
     filename?: string;
   }[];
@@ -120,8 +120,8 @@ export async function fetchSdSamplerLists(): Promise<{
   schedulers: string[];
 }> {
   const [samplers, schedulers] = await Promise.all([
-    fetchSdNames("/sdapi/v1/samplers"),
-    fetchSdNames("/sdapi/v1/schedulers"),
+    fetchSdNames("../sdapi/v1/samplers"),
+    fetchSdNames("../sdapi/v1/schedulers"),
   ]);
   return { samplers, schedulers };
 }
