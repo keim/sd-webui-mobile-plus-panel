@@ -286,6 +286,8 @@ export interface Actions {
       // The server's latest save index — the client's initial
       // value at startup (the counter itself is client-managed).
       saveIndex: number;
+      downloadedRetentionDays?: number;
+      trashRetentionDays?: number;
     };
   };
   setSaveIndex: {
@@ -496,6 +498,10 @@ export interface Actions {
   restoreTrash: {
     request: { ids: number[] };
     response: { ok: boolean; restored: number };
+  };
+  setRetention: {
+    request: { downloadedDays?: number; trashDays?: number };
+    response: { ok: boolean; error?: string | null; downloadedDays?: number; trashDays?: number };
   };
   deleteTrash: {
     request: { ids: number[] };

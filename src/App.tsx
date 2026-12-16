@@ -3885,6 +3885,8 @@ export function App() {
   // edits committed to the server via setSaveIndex so they
   // survive restarts. It is NOT part of the per-model settings.
   const [saveIndexText, setSaveIndexText] = useState("");
+  const [downloadedRetentionText, setDownloadedRetentionText] = useState("");
+  const [trashRetentionText, setTrashRetentionText] = useState("");
   // First-run initialization gate: on a fresh install (no saved
   // settings on the server) the app asks 「初期化しますか？」 and
   // saves NOTHING to the server until the user answers はい
@@ -3926,6 +3928,16 @@ export function App() {
     } else if (saveIndexRef.current != null) {
       // Invalid edit: revert the field to the current value.
       setSaveIndexText(String(saveIndexRef.current));
+    }
+  }
+
+  function commitRetention(kind: "downloaded" | "trash") {
+    const text = kind === "downloaded" ? downloadedRetentionText : trashRetentionText;
+    const parsed = Number(text);
+    if (text.trim() !== "" && Number.isInteger(parsed) && parsed >= 1 && parsed <= 3650) {
+      void api.setRetention(
+        kind === "downloaded" ? { downloadedDays: parsed } : { trashDays: parsed },
+      ).catch(() => {});
     }
   }
 
@@ -4116,6 +4128,10 @@ export function App() {
       if (saveIndexRef.current == null && typeof data.saveIndex === "number") {
         saveIndexRef.current = data.saveIndex;
         setSaveIndexText(String(data.saveIndex));
+      setDownloadedRetentionText(String(data.downloadedRetentionDays ?? 30));
+      setTrashRetentionText(String(data.trashRetentionDays ?? 30));
+        setDownloadedRetentionText(String(data.downloadedRetentionDays ?? 30));
+        setTrashRetentionText(String(data.trashRetentionDays ?? 30));
       }
       initPendingRef.current = true;
       setInitConfirmOpen(true);
@@ -4146,6 +4162,8 @@ export function App() {
     if (saveIndexRef.current == null && typeof data.saveIndex === "number") {
       saveIndexRef.current = data.saveIndex;
       setSaveIndexText(String(data.saveIndex));
+      setDownloadedRetentionText(String(data.downloadedRetentionDays ?? 30));
+      setTrashRetentionText(String(data.trashRetentionDays ?? 30));
     }
     const savedPromptRecord = parseJsonRecord(data.prompt);
     const savedNegative =
@@ -15224,7 +15242,7 @@ export function App() {
                   aria-haspopup="dialog"
                   aria-expanded={editorPopup === "model"}
                   onClick={() => toggleEditorPopup("model")}
-                  className="flex flex-col items-center justify-center bg-[var(--surface)] px-1 py-0"
+                  className="flex min-w-0 flex-col items-center justify-center bg-[var(--surface)] px-1 py-0"
                   style={{ minHeight: "2.5rem" }}
                 >
                   <span className="text-[10px] leading-tight text-[var(--dim)]">テンプレート</span>
@@ -15236,7 +15254,7 @@ export function App() {
                   aria-haspopup="dialog"
                   aria-expanded={editorPopup === "style"}
                   onClick={() => toggleEditorPopup("style")}
-                  className="flex flex-col items-center justify-center bg-[var(--surface)] px-1 py-0"
+                  className="flex min-w-0 flex-col items-center justify-center bg-[var(--surface)] px-1 py-0"
                   style={{ minHeight: "2.5rem", borderLeft: "1px solid var(--border)" }}
                 >
                   <span className="text-[10px] leading-tight text-[var(--dim)]">調整</span>
@@ -15246,7 +15264,7 @@ export function App() {
                   type="button"
                   aria-label="パラメータペインへ移動"
                   onClick={() => switchTab("parameters")}
-                  className="flex flex-col items-center justify-center bg-[var(--surface)] px-1 py-0"
+                  className="flex min-w-0 flex-col items-center justify-center bg-[var(--surface)] px-1 py-0"
                   style={{ minHeight: "2.5rem", borderLeft: "1px solid var(--border)" }}
                 >
                   <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -18057,6 +18075,28 @@ export function App() {
                 onBlur={commitSaveIndex}
                 className={inputCls}
               />
+              <label htmlFor="downloaded-retention" className={labelCls}>ダウンロード履歴の保存期間（日）</label>
+              <input
+                id="downloaded-retention"
+                type="number"
+                inputMode="numeric"
+                min={1}
+                value={downloadedRetentionText}
+                onChange={(e) => setDownloadedRetentionText(e.target.value)}
+                onBlur={() => commitRetention("downloaded")}
+                className={inputCls}
+              />
+              <label htmlFor="trash-retention" className={labelCls}>ゴミ箱の保存期間（日）</label>
+              <input
+                id="trash-retention"
+                type="number"
+                inputMode="numeric"
+                min={1}
+                value={trashRetentionText}
+                onChange={(e) => setTrashRetentionText(e.target.value)}
+                onBlur={() => commitRetention("trash")}
+                className={inputCls}
+              />
             </div>
             )}
             <div className="grid gap-2">
@@ -19197,7 +19237,7 @@ export function App() {
                     height: "4rem",
                     minHeight: "4rem",
                     borderRadius: img2imgChecked ? "1rem" : "50%",
-                    transform: "translateY(-1rem)",
+                    transform: "translateY(-0.25rem)",
                   }}
                 >
                   <svg className="shrink-0" width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">

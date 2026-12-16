@@ -560,7 +560,14 @@ const ACTIONS = {
     settings: state.settings,
     prompt: state.prompt,
     saveIndex: await storedSaveIndex(),
+    downloadedRetentionDays: state.downloadedRetentionDays ?? 30,
+    trashRetentionDays: state.trashRetentionDays ?? 30,
     };
+  },
+  setRetention: async (args) => {
+    if (args.downloadedDays != null) state.downloadedRetentionDays = args.downloadedDays;
+    if (args.trashDays != null) state.trashRetentionDays = args.trashDays;
+    return { ok: true, error: null, downloadedDays: state.downloadedRetentionDays ?? 30, trashDays: state.trashRetentionDays ?? 30 };
   },
   setSaveIndex: async (args) => {
     if (!Number.isInteger(args.index) || args.index < 0 || args.index > 999999999) {
