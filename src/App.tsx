@@ -15143,16 +15143,20 @@ export function App() {
               {img2imgChecked && (
                 <div
                   className="grid"
-                  style={{ gridTemplateColumns: "4fr 1fr" }}
+                  style={{ gridTemplateColumns: "1fr 4fr 1fr" }}
                 >
-                  <div
-                    className="flex flex-col justify-center bg-[var(--surface)] px-3"
+                  <label
+                    htmlFor="denoise-slider"
+                    className="flex flex-col items-center justify-center bg-[var(--surface)] px-1"
                     style={{ minHeight: "2.5rem" }}
                   >
-                    <label htmlFor="denoise-slider" className="flex items-center justify-between text-[10px] leading-tight text-[var(--dim)]">
-                      <span>デノイズ</span>
-                      <span className={MONO}>{editorDenoise}</span>
-                    </label>
+                    <span className="text-[10px] leading-tight text-[var(--dim)]">デノイズ</span>
+                    <span className={`text-sm font-semibold leading-tight ${MONO}`}>{editorDenoise}</span>
+                  </label>
+                  <div
+                    className="flex flex-col justify-center bg-[var(--surface)] px-3"
+                    style={{ minHeight: "2.5rem", borderLeft: "1px solid var(--border)" }}
+                  >
                     <div className="relative">
                       {DENOISE_TICKS.map((tick) => {
                         const frac =
@@ -15210,7 +15214,7 @@ export function App() {
                 role="group"
                 aria-label="操作パネル"
                 style={{
-                  gridTemplateColumns: "1fr 3fr 1fr",
+                  gridTemplateColumns: "2fr 3fr 1fr",
                   borderTop: img2imgChecked ? "1px solid var(--border)" : undefined,
                 }}
               >
