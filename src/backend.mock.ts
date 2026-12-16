@@ -34,6 +34,7 @@ export async function callActionWithUploadProgress(
 
 export async function fetchJson(path: string): Promise<unknown> {
   if (path === "../sdapi/v1/sd-models") return SD_MODELS;
+  if (path === "../sdapi/v1/loras") return [{ name: "comiclo-xl-pony" }, { name: "detail-tweaker" }];
   if (path === "../sdapi/v1/samplers") {
     return SD_SAMPLERS.map((name) => ({ name, aliases: [], options: {} }));
   }

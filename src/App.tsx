@@ -4,6 +4,7 @@ import { HexColorPicker } from "react-colorful";
 import {
   api,
   bytesToBase64,
+  fetchSdLoras,
   fetchSdModels,
   fileToBase64,
   fetchSdSamplerLists,
@@ -2234,12 +2235,28 @@ export function App() {
     queryKey: ["textSnippets"],
     queryFn: () => api.getTextSnippets({}),
   });
-  const snippets = useMemo<string[]>(() => {
+  // Snippets carry a category (cat.1-cat.4, keim 2026-12-16);
+  // legacy plain-string entries land in cat.1.
+  const snippets = useMemo<Array<{ text: string; cat: number }>>(() => {
     if (!snippetsQuery.data) return [];
     try {
       const parsed: unknown = JSON.parse(snippetsQuery.data.snippets);
       if (Array.isArray(parsed)) {
-        return parsed.filter((s): s is string => typeof s === "string");
+        return parsed.flatMap((entry) => {
+          if (typeof entry === "string") return [{ text: entry, cat: 1 }];
+          if (
+            entry &&
+            typeof entry === "object" &&
+            typeof (entry as { text?: unknown }).text === "string"
+          ) {
+            const cat = (entry as { cat?: unknown }).cat;
+            return [{
+              text: (entry as { text: string }).text,
+              cat: typeof cat === "number" && cat >= 1 && cat <= 4 ? cat : 1,
+            }];
+          }
+          return [];
+        });
       }
     } catch {
       // fall through to empty list
@@ -2255,6 +2272,12 @@ export function App() {
   } | null>(null);
   const [snippetEditError, setSnippetEditError] = useState<string | null>(null);
   const [snippetPopupOpen, setSnippetPopupOpen] = useState(false);
+  const [snippetTab, setSnippetTab] = useState<number | "lora">(1);
+  const lorasQuery = useQuery({
+    queryKey: ["sdLoras"],
+    queryFn: () => fetchSdLoras(),
+    enabled: snippetPopupOpen,
+  });
   const [sizePopupOpen, setSizePopupOpen] = useState(false);
   const sizePopupRef = useRef<HTMLDivElement | null>(null);
   const sizeToggleRef = useRef<HTMLButtonElement | null>(null);
@@ -2291,7 +2314,7 @@ export function App() {
   }
 
   const saveSnippets = useMutation({
-    mutationFn: (list: string[]) => api.saveTextSnippets({ snippets: list }),
+    mutationFn: (list: Array<{ text: string; cat: number }>) => api.saveTextSnippets({ snippets: list }),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ["textSnippets"] });
     },
@@ -2299,7 +2322,7 @@ export function App() {
 
   // Persists a new snippet list: update the query cache immediately so
   // the chips reflect the change, then save the whole list to the DB.
-  function persistSnippets(list: string[]) {
+  function persistSnippets(list: Array<{ text: string; cat: number }>) {
     queryClient.setQueryData(["textSnippets"], {
       snippets: JSON.stringify(list),
     });
@@ -2308,11 +2331,11 @@ export function App() {
 
   // Port of TextSelector.addText: trims, ignores empty input and exact
   // duplicates, otherwise appends to the list.
-  function addSnippet(text: string) {
+  function addSnippet(text: string, cat: number) {
     const trimmed = (text || "").trim();
     if (trimmed === "") return;
-    if (snippets.includes(trimmed)) return;
-    persistSnippets([...snippets, trimmed]);
+    if (snippets.some((entry) => entry.text === trimmed && entry.cat === cat)) return;
+    persistSnippets([...snippets, { text: trimmed, cat }]);
   }
 
   // Port of TextSelector.updateTextAt: trims; empty input deletes the
@@ -2324,7 +2347,7 @@ export function App() {
     if (trimmed === "") {
       next.splice(index, 1);
     } else {
-      next[index] = trimmed;
+      next[index] = { text: trimmed, cat: next[index]?.cat ?? 1 };
     }
     persistSnippets(next);
   }
@@ -2337,7 +2360,7 @@ export function App() {
     }
     setSnippetEditError(null);
     if (snippetEdit.index == null) {
-      addSnippet(snippetEdit.value);
+      addSnippet(snippetEdit.value, snippetTab === "lora" ? 1 : snippetTab);
     } else {
       updateSnippetAt(snippetEdit.index, snippetEdit.value);
     }
@@ -19455,16 +19478,55 @@ export function App() {
             {/* Header row: no title — the new-snippet 「＋」 sits
                 where the title was (left), the close 「✕」 is
                 right-aligned. */}
-            <div className="flex items-center justify-between px-1.5 py-1">
+            <div className="flex items-center px-1.5 py-1" role="tablist" aria-label="定型文タブ">
               <button
                 type="button"
                 aria-label="スニペットを追加"
                 onMouseDown={(e) => e.preventDefault()}
-                onClick={() => { setSnippetEditError(null); setSnippetEdit({ index: null, value: "" }); }}
+                onClick={() => {
+                  setSnippetEditError(null);
+                  if (snippetTab === "lora") setSnippetTab(1);
+                  setSnippetEdit({ index: null, value: "" });
+                }}
                 className="shrink-0 px-2.5 py-1 text-base font-medium"
                 style={{ minHeight: "2rem" }}
               >
                 ＋
+              </button>
+              {[1, 2, 3, 4].map((cat) => (
+                <button
+                  key={cat}
+                  type="button"
+                  role="tab"
+                  aria-selected={snippetTab === cat}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => { setSnippetTab(cat); setSnippetEdit(null); }}
+                  className="min-w-0 flex-1 px-1 py-1 text-sm font-medium"
+                  style={{
+                    minHeight: "2rem",
+                    ...(snippetTab === cat
+                      ? { backgroundColor: "var(--accent)", color: "var(--accent-text)" }
+                      : {}),
+                  }}
+                >
+                  cat.{cat}
+                </button>
+              ))}
+              <button
+                type="button"
+                role="tab"
+                aria-selected={snippetTab === "lora"}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => { setSnippetTab("lora"); setSnippetEdit(null); }}
+                className="min-w-0 flex-1 px-1 py-1 text-sm font-medium"
+                style={{
+                  minHeight: "2rem",
+                  ...(snippetTab === "lora"
+                    ? { backgroundColor: "var(--accent)", color: "var(--accent-text)" }
+                    : {}),
+                }}
+              >
+                LoRA
               </button>
               <button
                 type="button"
@@ -19482,11 +19544,42 @@ export function App() {
                 goes to the snippet text, which wraps instead of
                 truncating. */}
             <div className="min-h-0 overflow-y-auto border-t border-[var(--border)]">
-              {snippets.length === 0 && !snippetEdit && (
-                <p className="px-2 py-2 text-sm text-[var(--dim)]">登録済みの定型文はありません。</p>
+              {snippetTab !== "lora" &&
+                snippets.every((entry) => entry.cat !== snippetTab) &&
+                !snippetEdit && (
+                  <p className="px-2 py-2 text-sm text-[var(--dim)]">登録済みの定型文はありません。</p>
+                )}
+              {snippetTab === "lora" && (
+                <ul>
+                  {(lorasQuery.data ?? []).map((name) => {
+                    const tag = `<lora:${name}:1>`;
+                    const toggled = findPromptTextMatch(prompt, tag) !== null;
+                    return (
+                      <li key={name} className="border-t border-[var(--border)] first:border-t-0">
+                        <button
+                          type="button"
+                          aria-label={`LoRA「${name}」を切り替え`}
+                          aria-pressed={toggled}
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={() => onToggleSnippet(tag)}
+                          className={`w-full whitespace-normal break-words px-2 py-1.5 text-left text-sm ${toggled ? "" : "bg-[var(--surface)]"}`}
+                          style={{
+                            minHeight: "2.25rem",
+                            ...(toggled
+                              ? { backgroundColor: "var(--accent)", color: "var(--accent-text)" }
+                              : {}),
+                          }}
+                        >
+                          {name}
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
               )}
               <ul>
-                {snippets.map((text, index) => {
+                {snippets.map(({ text, cat }, index) => {
+                  if (snippetTab === "lora" || cat !== snippetTab) return null;
                   // Port of TextSelector.updateToggleStates: recomputed
                   // on every prompt change.
                   const toggled = findPromptTextMatch(prompt, text) !== null;

@@ -1058,6 +1058,9 @@ const server = Bun.serve({
     if (path === "/sdapi/v1/sd-models") {
       return Response.json(SD_MODELS);
     }
+    if (path === "/sdapi/v1/loras") {
+      return sendJson(res, [{ name: "comiclo-xl-pony" }, { name: "detail-tweaker" }]);
+    }
     if (path === "/sdapi/v1/samplers") {
       return Response.json(
         SD_SAMPLERS.map((name) => ({ name, aliases: [], options: {} })),

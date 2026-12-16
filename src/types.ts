@@ -275,7 +275,7 @@ export interface Actions {
     response: { snippets: string };
   };
   saveTextSnippets: {
-    request: { snippets: string[] };
+    request: { snippets: Array<{ text: string; cat: number }> };
     response: OkResponse;
   };
   getWorkspaceState: {

@@ -115,6 +115,10 @@ async function fetchSdNames(path: string): Promise<string[]> {
     .filter((n): n is string => !!n);
 }
 
+export async function fetchSdLoras(): Promise<string[]> {
+  return fetchSdNames("../sdapi/v1/loras");
+}
+
 export async function fetchSdSamplerLists(): Promise<{
   samplers: string[];
   schedulers: string[];
