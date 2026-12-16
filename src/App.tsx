@@ -2648,7 +2648,7 @@ export function App() {
     const observer = new ResizeObserver(update);
     observer.observe(el);
     return () => observer.disconnect();
-  }, [img2imgChecked]);
+  }, [img2imgChecked, tab]);
   const [maskMode, setMaskMode] = useState("masked");
   const [maskBlur, setMaskBlur] = useState("0");
   // The payload's formerly fixed values, edited in the Parameter
