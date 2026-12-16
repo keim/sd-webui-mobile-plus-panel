@@ -10696,7 +10696,7 @@ export function App() {
 
   const isDeletable = (j: Job) => j.status === "completed" || j.status === "failed";
   const deletableJobs = useMemo(
-    () => history.filter((j) => isDeletable(j) && !isSourceJob(j.id)),
+    () => history.filter((j) => isDeletable(j)),
     [history, sourceImage],
   );
   const allDeletableSelected =
@@ -10741,15 +10741,15 @@ export function App() {
                           label, so tapping it toggles the
                           checkbox like the box itself. */}
                       <label
-                        className={`flex shrink-0 items-center gap-2 px-1 ${deletable && !locked ? "cursor-pointer" : ""}`}
+                        className={`flex shrink-0 items-center gap-2 px-1 ${deletable ? "cursor-pointer" : ""}`}
                         onClick={(e) => e.stopPropagation()}
                       >
                         <input
                           type="checkbox"
                           checked={isChecked}
-                          disabled={!deletable || locked}
+                          disabled={!deletable}
                           onChange={(e) => toggleChecked(j.id, e.target.checked)}
-                          className={`h-5 w-5 ${deletable && !locked ? "" : "opacity-40"}`}
+                          className={`h-5 w-5 ${deletable ? "" : "opacity-40"}`}
                           style={{ accentColor: "var(--accent)" }}
                           aria-label={`履歴 ${j.id} を選択`}
                         />
@@ -10826,7 +10826,7 @@ export function App() {
     : [];
   const activeGroup = listGroup && groupJobs.length > 0 ? listGroup : null;
   const groupDeletable = activeGroup
-    ? groupJobs.filter((j) => isDeletable(j) && !isSourceJob(j.id))
+    ? groupJobs.filter((j) => isDeletable(j))
     : null;
   const allGroupSelected =
     groupDeletable != null &&
@@ -10909,7 +10909,7 @@ export function App() {
       members[0]?.displayUrl ??
       null;
     const checkable = members.filter(
-      (j) => isDeletable(j) && !isSourceJob(j.id),
+      (j) => isDeletable(j),
     );
     const previewing =
       editorSel?.kind === "job" &&
@@ -11369,6 +11369,14 @@ export function App() {
       setCheckedIds([]);
       if (
         res.ok &&
+        sourceImage.kind === "job" &&
+        sourceImage.jobId != null &&
+        variables.includes(sourceImage.jobId)
+      ) {
+        setSourceSel(null);
+      }
+      if (
+        res.ok &&
         editorSource.kind === "job" &&
         editorSource.jobId != null &&
         variables.includes(editorSource.jobId)
@@ -11819,8 +11827,15 @@ export function App() {
         window.clearTimeout(timer);
       }
     },
-    onSuccess: (res) => {
+    onSuccess: (res, variables) => {
       setCheckedUploadIds([]);
+      if (
+        sourceImage.kind === "upload" &&
+        sourceImage.uploadId != null &&
+        variables.includes(sourceImage.uploadId)
+      ) {
+        setSourceSel(null);
+      }
       setUploadDeleteError(
         res.failed > 0
           ? `一部の画像（${res.failed}件）を削除できませんでした。`
@@ -11936,7 +11951,7 @@ export function App() {
   // The upload adopted as the img2img source is excluded
   // from bulk deletion (2026-11-27), like the source job.
   const selectableUploads = useMemo(
-    () => uploadImages.filter((u) => !isSourceUpload(u.id)),
+    () => uploadImages,
     [uploadImages, sourceImage],
   );
   const allUploadsSelected =
@@ -13135,21 +13150,42 @@ export function App() {
     // working size, so outpaint expansion updates it.
     const plateNatural = hideName ? drawNatural : editorNatural;
     if (hideName && !plateNatural) return null;
+    // One line (keim 2026-12-16):
+    // "file_name [1000x1500 (2:3, 1280p)]" — nearest selectable
+    // aspect, pixel value = sqrt(w*h) rounded to the nearest 10.
+    let sizeText = "";
+    if (plateNatural) {
+      const { w, h } = plateNatural;
+      const candidates: Array<[string, number]> = [
+        ["1:1", 1],
+        ["4:5", 4 / 5],
+        ["3:4", 3 / 4],
+        ["1:√2", 1 / Math.SQRT2],
+        ["2:3", 2 / 3],
+        ["9:16", 9 / 16],
+        ["9:21", 9 / 21],
+        ["5:4", 5 / 4],
+        ["4:3", 4 / 3],
+        ["√2:1", Math.SQRT2],
+        ["3:2", 3 / 2],
+        ["16:9", 16 / 9],
+        ["21:9", 21 / 9],
+      ];
+      const ratio = w / h;
+      const nearest = candidates.reduce((best, c) =>
+        Math.abs(Math.log(ratio / c[1])) < Math.abs(Math.log(ratio / best[1])) ? c : best,
+      );
+      const pixels = Math.round(Math.sqrt(w * h) / 10) * 10;
+      sizeText = `[${w}x${h} (${nearest[0]}, ${pixels}p)]`;
+    }
     return (
       <div
-        className={`pointer-events-none absolute top-0 max-w-[70%] px-1.5 py-1 ${positionCls}`}
+        className={`pointer-events-none absolute top-0 max-w-[90%] px-1.5 py-1 ${positionCls}`}
         style={{ backgroundColor: "rgba(255, 255, 255, 0.7)" }}
       >
-        {!hideName && (
-          <span className="block truncate text-[10px] leading-tight">
-            {editorImageName}
-          </span>
-        )}
-        {plateNatural && (
-          <span className={`block truncate text-[10px] leading-tight ${MONO}`}>
-            {`（${plateNatural.w} x ${plateNatural.h}）`}
-          </span>
-        )}
+        <span className={`block truncate text-[10px] leading-tight ${MONO}`}>
+          {hideName ? sizeText : `${editorImageName} ${sizeText}`.trim()}
+        </span>
       </div>
     );
   };
@@ -18857,15 +18893,14 @@ export function App() {
                   <li key={u.id} className="border-b border-[var(--border)]">
                     <div className="flex w-full items-center gap-2 px-3" data-preview-row={previewing || undefined} style={previewing ? { backgroundColor: "var(--surface-alt)" } : undefined}>
                       <label
-                        className={`flex shrink-0 items-center gap-2 px-1 ${locked ? "" : "cursor-pointer"}`}
+                        className="flex shrink-0 items-center gap-2 px-1 cursor-pointer"
                         onClick={(e) => e.stopPropagation()}
                       >
                         <input
                           type="checkbox"
                           checked={isChecked}
-                          disabled={locked}
-                          onChange={(e) => toggleCheckedUpload(u.id, e.target.checked)}
-                          className={`h-5 w-5 ${locked ? "opacity-40" : ""}`}
+                                                    onChange={(e) => toggleCheckedUpload(u.id, e.target.checked)}
+                          className="h-5 w-5"
                           style={{ accentColor: "var(--accent)" }}
                           aria-label={`アップロード画像 ${u.fileName ?? u.storedName} を選択`}
                         />
