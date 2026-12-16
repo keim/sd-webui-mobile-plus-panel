@@ -472,9 +472,14 @@ function DownloadButton(props: {
         if (busy) return;
         setBusy(true);
         void (async () => {
-          const key = props.url.includes("/files/")
-            ? props.url.split("/files/").pop()
-            : undefined;
+          // Backend image URLs are relative ("files/<key>") since the
+          // subpath-deployment change; also accept the legacy absolute
+          // form ("/mobileplus/files/<key>").
+          const key = props.url.startsWith("files/")
+            ? props.url.slice("files/".length)
+            : props.url.includes("/files/")
+              ? props.url.split("/files/").pop()
+              : undefined;
           if (key) {
             if (key.startsWith("downloaded/")) return;
             await api.recordDownload({
