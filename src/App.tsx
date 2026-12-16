@@ -1432,7 +1432,7 @@ function matchWordAtPosition(
   position: number,
   directionFlag = 0,
 ): { start: number; end: number } | null {
-  const re = /[^\s,():]+|:\s*[\d.]+/g;
+  const re = /[^\s,():{}\[\]<>\/]+|:\s*[\d.]+/g;
   let prevStart = 0;
   let prevEnd = 0;
   const pos = Math.max(0, Math.min(position + directionFlag, text.length));
@@ -10634,7 +10634,7 @@ export function App() {
     const range = selectCurrentWordRange();
     const before = activeText.substring(0, range.start);
     const after = activeText.substring(range.start);
-    const match = after.match(/:?(\s*)([\d.]+)?(\s*\))/);
+    const match = after.match(/:?(\s*)([\d.]+)?(\s*[)\]>])/);
     if (!match) {
       // No ":n)" ahead: nothing changes, but the original's
       // _selectCurrentWord has already applied, so keep that selection.
@@ -15745,7 +15745,10 @@ export function App() {
             </div>
             <div
               className="grid items-center gap-2 border-t border-[var(--border)] bg-[var(--surface)] px-3 py-2"
-              style={{ gridTemplateColumns: "1fr 5fr" }}
+              style={{
+                gridTemplateColumns:
+                  textTarget === "main" ? "auto 1fr auto" : "1fr 5fr",
+              }}
             >
               {listBackButton}
               <div
@@ -15754,6 +15757,30 @@ export function App() {
               >
                 {statusMain !== "" ? `${statusMain}${statusSub}` : "待機中"}
               </div>
+              {textTarget === "main" && (
+                <button
+                  type="button"
+                  aria-label="生成して戻る"
+                  onClick={() => {
+                    void submit();
+                    switchTab("editor");
+                  }}
+                  disabled={createJob.isPending || prompt.trim() === ""}
+                  className="flex items-center justify-center shadow-md disabled:opacity-50"
+                  style={{
+                    backgroundColor: img2imgChecked ? "#2563eb" : "var(--accent2)",
+                    color: "var(--on-accent2)",
+                    width: "3.2rem",
+                    height: "3.2rem",
+                    minHeight: "3.2rem",
+                    borderRadius: img2imgChecked ? "1rem" : "50%",
+                  }}
+                >
+                  <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                    <path d="M8 5.5v13l11-6.5z" />
+                  </svg>
+                </button>
+              )}
             </div>
           </section>
         )}
@@ -19508,6 +19535,96 @@ export function App() {
             {/* Header row: no title — the new-snippet 「＋」 sits
                 where the title was (left), the close 「✕」 is
                 right-aligned. */}
+            {/* Snippet list: seamless rows sharing edges — no gaps,
+                no margins around or between rows, so the freed width
+                goes to the snippet text, which wraps instead of
+                truncating. */}
+            <div className="min-h-0 overflow-y-auto border-t border-[var(--border)]">
+              {snippetTab !== "lora" &&
+                snippets.every((entry) => entry.cat !== snippetTab) &&
+                !snippetEdit && (
+                  <p className="px-2 py-2 text-sm text-[var(--dim)]">登録済みの定型文はありません。</p>
+                )}
+              {snippetTab === "lora" && (
+                <ul>
+                  {(lorasQuery.data ?? []).map((name) => {
+                    const tag = `<lora:${name}:1>`;
+                    const toggled = findPromptTextMatch(prompt, tag) !== null;
+                    return (
+                      <li key={name} className="border-t border-[var(--border)] first:border-t-0">
+                        <button
+                          type="button"
+                          aria-label={`LoRA「${name}」を切り替え`}
+                          aria-pressed={toggled}
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={() => onToggleSnippet(tag)}
+                          className={`w-full truncate px-2 py-1.5 text-left text-sm ${toggled ? "" : "bg-[var(--surface)]"}`}
+                          style={{
+                            minHeight: "2.25rem",
+                            ...(toggled
+                              ? { backgroundColor: "var(--accent)", color: "var(--accent-text)" }
+                              : {}),
+                          }}
+                        >
+                          {name}
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+              <ul>
+                {snippets.map(({ text, cat }, index) => {
+                  if (snippetTab === "lora" || cat !== snippetTab) return null;
+                  // Port of TextSelector.updateToggleStates: recomputed
+                  // on every prompt change.
+                  const toggled = findPromptTextMatch(prompt, text) !== null;
+                  const editing = snippetEdit?.index === index;
+                  return (
+                    <li
+                      key={`${index}-${text}`}
+                      className={index > 0 ? "border-t border-[var(--border)]" : undefined}
+                    >
+                      <div
+                        className={`flex items-stretch ${toggled ? "" : "bg-[var(--surface)]"}`}
+                        style={
+                          toggled
+                            ? { backgroundColor: "var(--accent)", color: "var(--accent-text)" }
+                            : undefined
+                        }
+                      >
+                        <button
+                          type="button"
+                          aria-label={`スニペット「${text}」を切り替え`}
+                          aria-pressed={toggled}
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={() => onToggleSnippet(text)}
+                          className="min-w-0 flex-1 truncate px-2 py-1.5 text-left text-sm"
+                          style={{ minHeight: "2.25rem" }}
+                        >
+                          {text}
+                        </button>
+                        <button
+                          type="button"
+                          aria-label={`スニペット「${text}」を編集`}
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={() => { setSnippetEditError(null); setSnippetEdit({ index, value: text }); }}
+                          className="shrink-0 px-2.5 text-sm opacity-70"
+                          style={{ minHeight: "2.25rem" }}
+                        >
+                          ✎
+                        </button>
+                      </div>
+                      {editing && <div className="px-2 py-1.5">{snippetEditor}</div>}
+                    </li>
+                  );
+                })}
+              </ul>
+
+              {snippetEdit?.index == null && (
+                <div className="border-t border-[var(--border)] px-2 py-1.5">{snippetEditor}</div>
+              )}
+            </div>
             <div className="flex items-center px-1.5 py-1" role="tablist" aria-label="定型文タブ">
               <button
                 type="button"
@@ -19567,97 +19684,6 @@ export function App() {
               >
                 ✕
               </button>
-            </div>
-
-            {/* Snippet list: seamless rows sharing edges — no gaps,
-                no margins around or between rows, so the freed width
-                goes to the snippet text, which wraps instead of
-                truncating. */}
-            <div className="min-h-0 overflow-y-auto border-t border-[var(--border)]">
-              {snippetTab !== "lora" &&
-                snippets.every((entry) => entry.cat !== snippetTab) &&
-                !snippetEdit && (
-                  <p className="px-2 py-2 text-sm text-[var(--dim)]">登録済みの定型文はありません。</p>
-                )}
-              {snippetTab === "lora" && (
-                <ul>
-                  {(lorasQuery.data ?? []).map((name) => {
-                    const tag = `<lora:${name}:1>`;
-                    const toggled = findPromptTextMatch(prompt, tag) !== null;
-                    return (
-                      <li key={name} className="border-t border-[var(--border)] first:border-t-0">
-                        <button
-                          type="button"
-                          aria-label={`LoRA「${name}」を切り替え`}
-                          aria-pressed={toggled}
-                          onMouseDown={(e) => e.preventDefault()}
-                          onClick={() => onToggleSnippet(tag)}
-                          className={`w-full whitespace-normal break-words px-2 py-1.5 text-left text-sm ${toggled ? "" : "bg-[var(--surface)]"}`}
-                          style={{
-                            minHeight: "2.25rem",
-                            ...(toggled
-                              ? { backgroundColor: "var(--accent)", color: "var(--accent-text)" }
-                              : {}),
-                          }}
-                        >
-                          {name}
-                        </button>
-                      </li>
-                    );
-                  })}
-                </ul>
-              )}
-              <ul>
-                {snippets.map(({ text, cat }, index) => {
-                  if (snippetTab === "lora" || cat !== snippetTab) return null;
-                  // Port of TextSelector.updateToggleStates: recomputed
-                  // on every prompt change.
-                  const toggled = findPromptTextMatch(prompt, text) !== null;
-                  const editing = snippetEdit?.index === index;
-                  return (
-                    <li
-                      key={`${index}-${text}`}
-                      className={index > 0 ? "border-t border-[var(--border)]" : undefined}
-                    >
-                      <div
-                        className={`flex items-stretch ${toggled ? "" : "bg-[var(--surface)]"}`}
-                        style={
-                          toggled
-                            ? { backgroundColor: "var(--accent)", color: "var(--accent-text)" }
-                            : undefined
-                        }
-                      >
-                        <button
-                          type="button"
-                          aria-label={`スニペット「${text}」を切り替え`}
-                          aria-pressed={toggled}
-                          onMouseDown={(e) => e.preventDefault()}
-                          onClick={() => onToggleSnippet(text)}
-                          className="min-w-0 flex-1 whitespace-normal break-words px-2 py-1.5 text-left text-sm"
-                          style={{ minHeight: "2.25rem" }}
-                        >
-                          {text}
-                        </button>
-                        <button
-                          type="button"
-                          aria-label={`スニペット「${text}」を編集`}
-                          onMouseDown={(e) => e.preventDefault()}
-                          onClick={() => { setSnippetEditError(null); setSnippetEdit({ index, value: text }); }}
-                          className="shrink-0 px-2.5 text-sm opacity-70"
-                          style={{ minHeight: "2.25rem" }}
-                        >
-                          ✎
-                        </button>
-                      </div>
-                      {editing && <div className="px-2 py-1.5">{snippetEditor}</div>}
-                    </li>
-                  );
-                })}
-              </ul>
-
-              {snippetEdit?.index == null && (
-                <div className="border-t border-[var(--border)] px-2 py-1.5">{snippetEditor}</div>
-              )}
             </div>
           </div>
         </div>
