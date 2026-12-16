@@ -18996,16 +18996,16 @@ export function App() {
                   </button>
                 </>
               )}
-              <div role="tablist" aria-label="一覧の切り替え" className="grid grid-cols-5 gap-1.5">
+              <div role="tablist" aria-label="一覧の切り替え" className="grid grid-cols-5 gap-1" style={{ marginInline: "-0.5rem" }}>
                   <button
                     type="button"
                     role="tab"
                     aria-selected={historyTab === "output"}
                     onClick={() => setHistoryTab("output")}
-                    className="flex items-center justify-center border border-t-0 border-[var(--border)] px-1.5 text-xs font-semibold whitespace-nowrap"
+                    className="flex items-center justify-center border border-t-0 border-[var(--border)] px-1.5 text-[11px] font-semibold whitespace-nowrap"
                     style={
                       historyTab === "output"
-                        ? { backgroundColor: "var(--accent)", color: "var(--accent-text)", height: "1.75rem", minHeight: "1.75rem", borderRadius: "0 0 var(--radius) var(--radius)" }
+                        ? { backgroundColor: "var(--accent)", color: "var(--accent-text)", height: "1.75rem", minHeight: "1.75rem", borderRadius: "0 0 var(--radius) var(--radius)", transform: "translateY(2px)", boxShadow: "0 2px 4px rgba(0,0,0,0.25)", position: "relative", zIndex: 1 }
                         : { backgroundColor: "var(--surface)", color: "var(--text)", height: "1.75rem", minHeight: "1.75rem", borderRadius: "0 0 var(--radius) var(--radius)" }
                     }
                   >
@@ -19016,10 +19016,10 @@ export function App() {
                     role="tab"
                     aria-selected={historyTab === "uploads"}
                     onClick={() => setHistoryTab("uploads")}
-                    className="flex items-center justify-center border border-t-0 border-[var(--border)] px-1.5 text-xs font-semibold whitespace-nowrap"
+                    className="flex items-center justify-center border border-t-0 border-[var(--border)] px-1.5 text-[11px] font-semibold whitespace-nowrap"
                     style={
                       historyTab === "uploads"
-                        ? { backgroundColor: "var(--accent)", color: "var(--accent-text)", height: "1.75rem", minHeight: "1.75rem", borderRadius: "0 0 var(--radius) var(--radius)" }
+                        ? { backgroundColor: "var(--accent)", color: "var(--accent-text)", height: "1.75rem", minHeight: "1.75rem", borderRadius: "0 0 var(--radius) var(--radius)", transform: "translateY(2px)", boxShadow: "0 2px 4px rgba(0,0,0,0.25)", position: "relative", zIndex: 1 }
                         : { backgroundColor: "var(--surface)", color: "var(--text)", height: "1.75rem", minHeight: "1.75rem", borderRadius: "0 0 var(--radius) var(--radius)" }
                     }
                   >
@@ -19030,10 +19030,10 @@ export function App() {
                     role="tab"
                     aria-selected={historyTab === "saved"}
                     onClick={() => setHistoryTab("saved")}
-                    className="flex items-center justify-center border border-t-0 border-[var(--border)] px-1.5 text-xs font-semibold whitespace-nowrap"
+                    className="flex items-center justify-center border border-t-0 border-[var(--border)] px-1.5 text-[11px] font-semibold whitespace-nowrap"
                     style={
                       historyTab === "saved"
-                        ? { backgroundColor: "var(--accent)", color: "var(--accent-text)", height: "1.75rem", minHeight: "1.75rem", borderRadius: "0 0 var(--radius) var(--radius)" }
+                        ? { backgroundColor: "var(--accent)", color: "var(--accent-text)", height: "1.75rem", minHeight: "1.75rem", borderRadius: "0 0 var(--radius) var(--radius)", transform: "translateY(2px)", boxShadow: "0 2px 4px rgba(0,0,0,0.25)", position: "relative", zIndex: 1 }
                         : { backgroundColor: "var(--surface)", color: "var(--text)", height: "1.75rem", minHeight: "1.75rem", borderRadius: "0 0 var(--radius) var(--radius)" }
                     }
                   >
@@ -19044,10 +19044,10 @@ export function App() {
                     role="tab"
                     aria-selected={historyTab === "downloaded"}
                     onClick={() => setHistoryTab("downloaded")}
-                    className="flex items-center justify-center border border-t-0 border-[var(--border)] px-1.5 text-xs font-semibold whitespace-nowrap"
+                    className="flex items-center justify-center border border-t-0 border-[var(--border)] px-1.5 text-[11px] font-semibold whitespace-nowrap"
                     style={
                       historyTab === "downloaded"
-                        ? { backgroundColor: "var(--accent)", color: "var(--accent-text)", height: "1.75rem", minHeight: "1.75rem", borderRadius: "0 0 var(--radius) var(--radius)" }
+                        ? { backgroundColor: "var(--accent)", color: "var(--accent-text)", height: "1.75rem", minHeight: "1.75rem", borderRadius: "0 0 var(--radius) var(--radius)", transform: "translateY(2px)", boxShadow: "0 2px 4px rgba(0,0,0,0.25)", position: "relative", zIndex: 1 }
                         : { backgroundColor: "var(--surface)", color: "var(--text)", height: "1.75rem", minHeight: "1.75rem", borderRadius: "0 0 var(--radius) var(--radius)" }
                     }
                   >
@@ -19058,10 +19058,10 @@ export function App() {
                     role="tab"
                     aria-selected={historyTab === "trash"}
                     onClick={() => setHistoryTab("trash")}
-                    className="flex items-center justify-center border border-t-0 border-[var(--border)] px-1.5 text-xs font-semibold whitespace-nowrap"
+                    className="flex items-center justify-center border border-t-0 border-[var(--border)] px-1.5 text-[11px] font-semibold whitespace-nowrap"
                     style={
                       historyTab === "trash"
-                        ? { backgroundColor: "var(--accent)", color: "var(--accent-text)", height: "1.75rem", minHeight: "1.75rem", borderRadius: "0 0 var(--radius) var(--radius)" }
+                        ? { backgroundColor: "var(--accent)", color: "var(--accent-text)", height: "1.75rem", minHeight: "1.75rem", borderRadius: "0 0 var(--radius) var(--radius)", transform: "translateY(2px)", boxShadow: "0 2px 4px rgba(0,0,0,0.25)", position: "relative", zIndex: 1 }
                         : { backgroundColor: "var(--surface)", color: "var(--text)", height: "1.75rem", minHeight: "1.75rem", borderRadius: "0 0 var(--radius) var(--radius)" }
                     }
                   >
