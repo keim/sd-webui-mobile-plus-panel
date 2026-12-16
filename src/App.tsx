@@ -2610,6 +2610,22 @@ export function App() {
   // 1 = Crop (crop and resize), 2 = Contain (resize and fill),
   // 3 = Latent (just resize in latent space).
   const [resizeMode, setResizeMode] = useState(0);
+  const sourceAreaRef = useRef<HTMLDivElement | null>(null);
+  const [sourceAreaSize, setSourceAreaSize] = useState<{ w: number; h: number } | null>(null);
+  useEffect(() => {
+    const el = sourceAreaRef.current;
+    if (!el) return;
+    const update = () =>
+      setSourceAreaSize((prev) =>
+        prev && prev.w === el.clientWidth && prev.h === el.clientHeight
+          ? prev
+          : { w: el.clientWidth, h: el.clientHeight },
+      );
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [img2imgChecked]);
   const [maskMode, setMaskMode] = useState("masked");
   const [maskBlur, setMaskBlur] = useState("0");
   // The payload's formerly fixed values, edited in the Parameter
@@ -13505,8 +13521,47 @@ export function App() {
   // The round × at the top-right detaches the source image and
   // returns the mode to txt2img (switchToTxt2imgSide), so this
   // area closes with the detach.
+  // Resize-mode preview (keim 2026-12-16): when the source and
+  // generation aspects differ, Cover/Latent show the source
+  // distorted to the generation aspect, Crop dashes the region
+  // that survives the crop, Contain dashes the letterbox frame
+  // that will contain the source.
+  const sourcePreview = (() => {
+    if (!sourceAreaSize || !maskNatural || sourceImage.kind === "none") return null;
+    const gw = Number(width);
+    const gh = Number(height);
+    if (!(gw > 0) || !(gh > 0)) return null;
+    const ga = gw / gh;
+    const sa = maskNatural.w / maskNatural.h;
+    if (Math.abs(ga - sa) < 0.001) return null;
+    const { w: cw, h: ch } = sourceAreaSize;
+    const fit = (aspect: number, bw: number, bh: number) => {
+      const w = Math.min(bw, bh * aspect);
+      const h = w / aspect;
+      return { x: (bw - w) / 2, y: (bh - h) / 2, w, h };
+    };
+    const frame = fit(ga, cw, ch);
+    if (resizeMode === 0 || resizeMode === 3) {
+      return { img: frame, dash: null, fill: true };
+    }
+    if (resizeMode === 1) {
+      const img = fit(sa, cw, ch);
+      const dash =
+        ga > sa
+          ? { x: img.x, y: img.y + (img.h - img.w / ga) / 2, w: img.w, h: img.w / ga }
+          : { x: img.x + (img.w - img.h * ga) / 2, y: img.y, w: img.h * ga, h: img.h };
+      return { img, dash, fill: false };
+    }
+    const inner = fit(sa, frame.w, frame.h);
+    return {
+      img: { x: frame.x + inner.x, y: frame.y + inner.y, w: inner.w, h: inner.h },
+      dash: frame,
+      fill: false,
+    };
+  })();
   const sourceImageArea = (
     <div
+      ref={sourceAreaRef}
       className="relative min-h-0 min-w-0 border bg-[var(--surface-alt)]"
       style={{
         borderColor: sourceDragOver
@@ -13538,7 +13593,18 @@ export function App() {
           <img
             src={sourceImage.displayUrl}
             alt="変換元画像"
-            className="absolute inset-0 h-full w-full object-contain"
+            className="absolute"
+            style={
+              sourcePreview
+                ? {
+                    left: sourcePreview.img.x,
+                    top: sourcePreview.img.y,
+                    width: sourcePreview.img.w,
+                    height: sourcePreview.img.h,
+                    objectFit: "fill",
+                  }
+                : { inset: 0, width: "100%", height: "100%", objectFit: "contain" }
+            }
           />
           {maskNatural && (
             <canvas
@@ -13546,9 +13612,49 @@ export function App() {
               aria-hidden="true"
               width={maskNatural.w}
               height={maskNatural.h}
-              className="pointer-events-none absolute inset-0 h-full w-full object-contain"
-              style={{ opacity: 0.5 }}
+              className="pointer-events-none absolute"
+              style={
+                sourcePreview
+                  ? {
+                      left: sourcePreview.img.x,
+                      top: sourcePreview.img.y,
+                      width: sourcePreview.img.w,
+                      height: sourcePreview.img.h,
+                      objectFit: "fill",
+                      opacity: 0.5,
+                    }
+                  : { inset: 0, width: "100%", height: "100%", objectFit: "contain", opacity: 0.5 }
+              }
             />
+          )}
+          {sourcePreview?.dash && (
+            <svg
+              aria-hidden="true"
+              data-source-resize-dash="true"
+              className="pointer-events-none absolute inset-0 h-full w-full"
+            >
+              <rect
+                x={sourcePreview.dash.x}
+                y={sourcePreview.dash.y}
+                width={sourcePreview.dash.w}
+                height={sourcePreview.dash.h}
+                fill="none"
+                stroke="#fff"
+                strokeWidth="2"
+                strokeDasharray="6 6"
+              />
+              <rect
+                x={sourcePreview.dash.x}
+                y={sourcePreview.dash.y}
+                width={sourcePreview.dash.w}
+                height={sourcePreview.dash.h}
+                fill="none"
+                stroke="#000"
+                strokeWidth="1"
+                strokeDasharray="6 6"
+                strokeDashoffset="6"
+              />
+            </svg>
           )}
           <button
             type="button"
@@ -13557,30 +13663,6 @@ export function App() {
             className="absolute inset-0 cursor-pointer bg-transparent"
             style={{ minHeight: 0 }}
           />
-          <button
-            type="button"
-            aria-label="元画像を外す"
-            onClick={(e) => {
-              e.stopPropagation();
-              switchToTxt2imgSide();
-            }}
-            className="absolute right-1 top-1 z-10 flex items-center justify-center rounded-full border border-[var(--border)] bg-[var(--surface)] text-[var(--text)]"
-            style={{ width: "2rem", height: "2rem", minHeight: "2rem" }}
-          >
-            <svg
-              width="14"
-              height="14"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2.5"
-              strokeLinecap="round"
-              aria-hidden="true"
-            >
-              <path d="M6 6l12 12" />
-              <path d="M18 6L6 18" />
-            </svg>
-          </button>
         </>
       ) : (
         <>
