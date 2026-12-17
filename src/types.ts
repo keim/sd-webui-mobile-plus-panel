@@ -20,6 +20,12 @@ export interface JobView {
   model: string | null;
   prompt: string | null;
   negativePrompt: string | null;
+  // Four prompt kinds (keim 2026-12-17): prompt = positive
+  // actually sent (template/random resolved), negativePrompt =
+  // composed negative actually sent, generationPrompt = raw
+  // text-pane input, extraNegativePrompt = raw extra negative.
+  generationPrompt: string | null;
+  extraNegativePrompt: string | null;
   width: number | null;
   height: number | null;
   seedMode: string | null;
@@ -99,6 +105,8 @@ export interface CreateJobRequest {
   // as the payload's negative_prompt. This field is the job
   // record's copy of the user's negative text.
   negativePrompt?: string;
+  generationPrompt?: string;
+  extraNegativePrompt?: string;
   width: number;
   height: number;
   seedMode: "random" | "fixed";
@@ -157,9 +165,11 @@ export interface EditorSourceView {
   byteSize: number | null;
   fileName: string | null;
   // The image's positive prompt (the job's recorded prompt, or
-  // an upload's infotext prompt); null when unknown. Feeds the
-  // image area's prompt-load button.
+  // an upload's infotext prompt); null when unknown.
   prompt: string | null;
+  // Raw generation prompt (keim 2026-12-17): the context
+  // menu's prompt-load adopts this one.
+  generationPrompt?: string | null;
 }
 
 export interface UploadImageView {
@@ -248,6 +258,8 @@ export interface SavedImageView {
   // Null on rows saved before snapshots existed.
   prompt?: string | null;
   negativePrompt?: string | null;
+  generationPrompt?: string | null;
+  extraNegativePrompt?: string | null;
   model?: string | null;
   mode?: string | null;
   edited?: boolean;

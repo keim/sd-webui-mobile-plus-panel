@@ -2535,6 +2535,7 @@ export function App() {
         byteSize: j.byteSize,
         fileName: null,
         prompt: j.prompt,
+        generationPrompt: j.generationPrompt,
       };
     }
     if (ref.kind === "saved") {
@@ -2562,7 +2563,8 @@ export function App() {
         mimeType: sv.fileExt === "jpg" ? "image/jpeg" : "image/png",
         byteSize: null,
         fileName: sv.name,
-        prompt: originJob?.prompt ?? originUpload?.prompt ?? null,
+        prompt: sv.prompt ?? originJob?.prompt ?? originUpload?.prompt ?? null,
+        generationPrompt: sv.generationPrompt ?? originJob?.generationPrompt ?? null,
       };
     }
     const u = uploadImages.find((x) => x.id === ref.id);
@@ -2579,6 +2581,7 @@ export function App() {
       byteSize: u.byteSize,
       fileName: u.fileName,
       prompt: u.prompt,
+      generationPrompt: null,
     };
   };
   // The img2img source, independent of the Editor selection:
@@ -10794,7 +10797,7 @@ export function App() {
                   const isChecked = checkedIds.includes(j.id);
                   const previewing =
                     editorSel?.kind === "job" && editorSel.id === j.id;
-                  const title = j.prompt ?? "";
+                  const title = j.generationPrompt ?? j.prompt ?? "";
                   return (
                   <li key={j.id} className="border-b border-[var(--border)]">
                     <div className="flex w-full items-center gap-2 px-3" data-preview-row={previewing || undefined} style={previewing ? { backgroundColor: "var(--surface-alt)" } : undefined}>
@@ -10836,7 +10839,13 @@ export function App() {
                         <span className="min-w-0 flex-1">
                           <span className="block truncate text-base font-bold leading-tight">{title}</span>
                           <span className={`block text-[10px] leading-tight text-[var(--dim)] ${MONO}`}>
-                            {[jobModelLabel(j.model), `${j.width}×${j.height}`, fmtTime(j.createdAt)].map((t, i) => (
+                            {[
+                              `生成: ${j.generationPrompt ?? "—"}`,
+                              `ポジティブ: ${j.prompt ?? "—"}`,
+                              `ネガティブ: ${j.negativePrompt ?? "—"}`,
+                              `追加ネガティブ: ${j.extraNegativePrompt ?? "—"}`,
+                              jobModelLabel(j.model), `${j.width}×${j.height}`, fmtTime(j.createdAt),
+                            ].map((t, i) => (
                               <span key={i} className="block truncate">{t}</span>
                             ))}
                           </span>
@@ -12272,7 +12281,10 @@ export function App() {
       }
     }
     return {
-      prompt: prompt.trim(),
+      // Four prompt kinds (keim 2026-12-17).
+      prompt: String(payload.prompt ?? ""),
+      generationPrompt: prompt.trim(),
+      extraNegativePrompt: extraNegativePrompt.trim(),
       model: activeTemplate.title,
       negativePrompt: composedNegative,
       width: w,
@@ -13438,7 +13450,7 @@ export function App() {
   // A prompt area that already holds text asks first.
   const [promptLoadConfirm, setPromptLoadConfirm] = useState(false);
   const loadSelectedPrompt = () => {
-    const p = editorSource.prompt;
+    const p = editorSource.generationPrompt ?? editorSource.prompt;
     if (!p) return;
     if (prompt.trim() !== "") {
       setPromptLoadConfirm(true);
@@ -14017,7 +14029,7 @@ export function App() {
                     type="button"
                     role="menuitem"
                     aria-label="ポジティブプロンプトを読み込む"
-                    disabled={!editorSource.prompt}
+                    disabled={!(editorSource.generationPrompt ?? editorSource.prompt)}
                     onClick={() => {
                       closeEditorImageMenu();
                       loadSelectedPrompt();
@@ -14854,6 +14866,8 @@ export function App() {
     rootText: string | null;
     prompt: string | null;
     negativePrompt: string | null;
+    generationPrompt: string | null;
+    extraNegativePrompt: string | null;
   };
   const detailInfo: DetailInfo | null = (() => {
     if (!detailSel) return null;
@@ -14875,6 +14889,8 @@ export function App() {
         rootText: formatDetailRef(j.rootRef),
         prompt: j.prompt,
         negativePrompt: j.negativePrompt,
+        generationPrompt: j.generationPrompt,
+        extraNegativePrompt: j.extraNegativePrompt,
       };
     }
     if (detailSel.kind === "upload") {
@@ -14895,6 +14911,8 @@ export function App() {
         rootText: `アップロード ${u.id}`,
         prompt: u.prompt,
         negativePrompt: u.negativePrompt,
+        generationPrompt: null,
+        extraNegativePrompt: null,
       };
     }
     const s = savedImages.find((x) => x.id === detailSel.id);
@@ -14954,6 +14972,8 @@ export function App() {
           : `保存 ${s.id}`,
       prompt: s.prompt ?? originJob?.prompt ?? originUpload?.prompt ?? null,
       negativePrompt: s.negativePrompt ?? originJob?.negativePrompt ?? originUpload?.negativePrompt ?? null,
+      generationPrompt: s.generationPrompt ?? originJob?.generationPrompt ?? null,
+      extraNegativePrompt: s.extraNegativePrompt ?? originJob?.extraNegativePrompt ?? null,
     };
   })();
   const openDetail = (kind: "job" | "upload" | "saved", id: number) => {
@@ -15051,8 +15071,10 @@ export function App() {
           <div className="flex gap-2"><dt className="w-24 shrink-0 text-[var(--dim)]">ルート</dt><dd>{detailInfo.rootText ?? "—"}</dd></div>
         </dl>
         <div className="space-y-3 px-3 pb-3">
-          {detailPromptField("positive prompt", "ポジティブプロンプトをコピー", detailInfo.prompt)}
-          {detailPromptField("negative prompt", "ネガティブプロンプトをコピー", detailInfo.negativePrompt)}
+          {detailPromptField("生成プロンプト", "生成プロンプトをコピー", detailInfo.generationPrompt)}
+          {detailPromptField("ポジティブプロンプト", "ポジティブプロンプトをコピー", detailInfo.prompt)}
+          {detailPromptField("ネガティブプロンプト", "ネガティブプロンプトをコピー", detailInfo.negativePrompt)}
+          {detailPromptField("追加ネガティブプロンプト", "追加ネガティブプロンプトをコピー", detailInfo.extraNegativePrompt)}
         </div>
       </div>
     </section>
