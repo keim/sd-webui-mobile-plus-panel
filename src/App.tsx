@@ -552,6 +552,51 @@ function pointInQuad(q: LayerQuad, pt: QuadPoint): boolean {
   return lx >= 0 && lx <= axes.w && ly >= 0 && ly <= axes.h;
 }
 
+// Panel-mask logical size / capacity (keim 2026-12-19,
+// A+B adopted): the image size in the process pane IS the
+// panel mask's bounding box (minimum 512x512), while the
+// compositing bitmap is allocated in 512px units with
+// headroom. Allocation happens only on mask drop (grow)
+// and on entering/leaving the layer tool (shrink allowed)
+// — never during a drag.
+const PANEL_CAPACITY_UNIT = 512;
+function panelMaskBBox(
+  mask: { x: number; y: number }[] | null,
+  fallback: { w: number; h: number },
+): { minX: number; minY: number; maxX: number; maxY: number } {
+  if (!mask || mask.length === 0) {
+    return { minX: 0, minY: 0, maxX: fallback.w, maxY: fallback.h };
+  }
+  return {
+    minX: Math.min(...mask.map((pt) => pt.x)),
+    minY: Math.min(...mask.map((pt) => pt.y)),
+    maxX: Math.max(...mask.map((pt) => pt.x)),
+    maxY: Math.max(...mask.map((pt) => pt.y)),
+  };
+}
+function panelLogicalSize(
+  mask: { x: number; y: number }[] | null,
+  fallback: { w: number; h: number },
+): { w: number; h: number } {
+  const bb = panelMaskBBox(mask, fallback);
+  return {
+    w: Math.max(PANEL_CAPACITY_UNIT, Math.round(bb.maxX - bb.minX)),
+    h: Math.max(PANEL_CAPACITY_UNIT, Math.round(bb.maxY - bb.minY)),
+  };
+}
+function panelCapacityNeeded(logical: { w: number; h: number }) {
+  return {
+    w: Math.max(
+      PANEL_CAPACITY_UNIT,
+      Math.ceil(logical.w / PANEL_CAPACITY_UNIT) * PANEL_CAPACITY_UNIT,
+    ),
+    h: Math.max(
+      PANEL_CAPACITY_UNIT,
+      Math.ceil(logical.h / PANEL_CAPACITY_UNIT) * PANEL_CAPACITY_UNIT,
+    ),
+  };
+}
+
 // --- Polling self-recovery (2026-11-21) ------------------------------
 // Every polling request (the jobs list fetch and each
 // pollGenerationJob call) carries a hard timeout: a request that
@@ -3419,6 +3464,38 @@ export function App() {
     kind: "mask-vertex" | "mask-edge";
     index: number;
   } | null>(null);
+  const [panelCapacity, setPanelCapacity] = useState({
+    w: PANEL_CAPACITY_UNIT,
+    h: PANEL_CAPACITY_UNIT,
+  });
+  const panelCompositeRef = useRef<HTMLCanvasElement | null>(null);
+  // Allocate the compositing bitmap in 512px units. Grow
+  // only unless `shrink` (layer-tool enter/exit). Called on
+  // mask drop and layer-tool transitions — never mid-drag.
+  function ensurePanelCapacity(
+    mask: { x: number; y: number }[] | null,
+    shrink: boolean,
+  ) {
+    if (!drawNatural) return;
+    const needed = panelCapacityNeeded(
+      panelLogicalSize(mask, drawNatural),
+    );
+    setPanelCapacity((cur) => {
+      const next = shrink
+        ? needed
+        : {
+            w: Math.max(cur.w, needed.w),
+            h: Math.max(cur.h, needed.h),
+          };
+      if (next.w === cur.w && next.h === cur.h) return cur;
+      const c =
+        panelCompositeRef.current ?? document.createElement("canvas");
+      c.width = next.w;
+      c.height = next.h;
+      panelCompositeRef.current = c;
+      return next;
+    });
+  }
   // Manga tool: sealed (keim 2026-12-19). The menu slot
   // stays but is disabled; no tool state can open it.
   const mangaOpen = false;
@@ -3483,6 +3560,7 @@ export function App() {
   function onExitProcessTool(tool: ProcessTool | null) {
     if (tool === "crop") onExitCropTool();
     if (tool === "layer") {
+      ensurePanelCapacity(panelMask, true);
       // Leaving the layer tool drops a bbox drag in flight
       // (an armed one rolls back to its snapshot).
       if (cropDragRef.current?.active) cancelCropDrag();
@@ -3501,6 +3579,7 @@ export function App() {
     if (tool === "draw") onEnterDrawTool();
     else if (tool === "download") onEnterDownloadTool();
     else if (tool === "inpaint") startInpaint();
+    else if (tool === "layer") ensurePanelCapacity(panelMask, true);
   }
 
   // The process pane's floating tool menu is exclusive: zero or
@@ -4055,7 +4134,7 @@ export function App() {
   useEffect(() => {
     if (tab === "process") renderDrawBBoxOverlay();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [processZoom.transform, processBox, drawLayers, activeDrawLayerId, tab, cropOpen, layerOpen, inpaintFunc, outpaintPreview]);
+  }, [processZoom.transform, processBox, drawLayers, activeDrawLayerId, tab, cropOpen, layerOpen, inpaintFunc, outpaintPreview, panelMask]);
   useEffect(() => {
     if (tab === "process") paintUpperDrawLayers();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -10297,19 +10376,61 @@ export function App() {
     return false;
   }
 
+  // Flatten into the pooled capacity bitmap, cut out by the
+  // panel mask, and crop to the logical size (mask bbox,
+  // min 512). The pooled bitmap is the 512-unit allocation;
+  // it only grows here if a drop/transition missed it.
+  function exportPanelComposite(): HTMLCanvasElement | null {
+    const canvas = drawCurrentRef.current;
+    if (!canvas || !drawNatural) return null;
+    const logical = panelLogicalSize(panelMask, drawNatural);
+    const bb = panelMaskBBox(panelMask, drawNatural);
+    const needed = panelCapacityNeeded(logical);
+    let pool = panelCompositeRef.current;
+    if (!pool || pool.width < needed.w || pool.height < needed.h) {
+      pool = document.createElement("canvas");
+      pool.width = Math.max(pool?.width ?? 0, needed.w);
+      pool.height = Math.max(pool?.height ?? 0, needed.h);
+      panelCompositeRef.current = pool;
+      setPanelCapacity({ w: pool.width, h: pool.height });
+    }
+    const pctx = pool.getContext("2d");
+    if (!pctx) return null;
+    pctx.setTransform(1, 0, 0, 1, 0, 0);
+    pctx.globalAlpha = 1;
+    pctx.globalCompositeOperation = "source-over";
+    pctx.clearRect(0, 0, pool.width, pool.height);
+    pctx.save();
+    if (panelMask) {
+      pctx.beginPath();
+      panelMask.forEach((pt, i) => {
+        const x = pt.x - bb.minX;
+        const y = pt.y - bb.minY;
+        if (i === 0) pctx.moveTo(x, y);
+        else pctx.lineTo(x, y);
+      });
+      pctx.closePath();
+      pctx.clip();
+    }
+    pctx.translate(-bb.minX, -bb.minY);
+    compositeDrawLayers(pctx, canvas.width, canvas.height);
+    pctx.restore();
+    const out = document.createElement("canvas");
+    out.width = logical.w;
+    out.height = logical.h;
+    const octx = out.getContext("2d");
+    if (!octx) return null;
+    octx.drawImage(pool, 0, 0);
+    return out;
+  }
+
   // The drawing layers as a raw base64 PNG (natural size, real
   // colors + alpha over transparency) for createEditedJob: the
   // whole visible stack flattened bottom to top, each layer
   // with its own blend mode and opacity.
   function exportDrawBase64(): string | null {
-    const canvas = drawCurrentRef.current;
-    if (!canvas) return null;
-    const out = document.createElement("canvas");
-    out.width = canvas.width;
-    out.height = canvas.height;
-    const ctx = out.getContext("2d");
-    if (!ctx) return null;
-    compositeDrawLayers(ctx, out.width, out.height);
+    const out = exportPanelComposite();
+    if (!out) return null;
     const url = out.toDataURL("image/png");
     return url.split(",")[1] ?? null;
   }
@@ -10323,18 +10444,18 @@ export function App() {
   // the extension. The temporary-anchor pattern mirrors
   // fetchBlobDownload (the page itself never navigates).
   function downloadProcessImage(format: "png" | "jpg") {
-    const canvas = drawCurrentRef.current;
-    if (!canvas) return;
+    const flat = exportPanelComposite();
+    if (!flat) return;
     const out = document.createElement("canvas");
-    out.width = canvas.width;
-    out.height = canvas.height;
+    out.width = flat.width;
+    out.height = flat.height;
     const ctx = out.getContext("2d");
     if (!ctx) return;
     if (format === "jpg") {
       ctx.fillStyle = "#ffffff";
       ctx.fillRect(0, 0, out.width, out.height);
     }
-    compositeDrawLayers(ctx, out.width, out.height);
+    ctx.drawImage(flat, 0, 0);
     const base =
       downloadName
         .trim()
@@ -13532,7 +13653,11 @@ export function App() {
   const imageNamePlate = (positionCls: string, hideName = false) => {
     // In the process pane (hideName) the plate shows the
     // working size, so outpaint expansion updates it.
-    const plateNatural = hideName ? drawNatural : editorNatural;
+    const plateNatural = hideName
+      ? drawNatural
+        ? panelLogicalSize(panelMask, drawNatural)
+        : null
+      : editorNatural;
     if (hideName && !plateNatural) return null;
     // One line (keim 2026-12-16):
     // "file_name [1000x1500 (2:3, 1280p)]" — nearest selectable
@@ -14721,7 +14846,16 @@ export function App() {
   // space on every side for the expansion.
   const outpaintMargin =
     inpaintOpen && inpaintFunc === "outpaint" ? 128 : 0;
-  const displayBase = outpaintPreview ?? drawNatural;
+  // Logical image size = panel mask bbox (min 512, process
+  // pane only); the layer canvases keep source coordinates,
+  // mapped into the logical frame by contentRect below.
+  const panelBBox = drawNatural
+    ? panelMaskBBox(panelMask, drawNatural)
+    : null;
+  const panelLogical = drawNatural
+    ? panelLogicalSize(panelMask, drawNatural)
+    : null;
+  const displayBase = outpaintPreview ?? panelLogical;
   const displayNatural = displayBase
     ? {
         w: displayBase.w + outpaintMargin * 2,
@@ -14760,7 +14894,18 @@ export function App() {
           w: (drawNatural.w / displayNatural.w) * drawRect.w,
           h: (drawNatural.h / displayNatural.h) * drawRect.h,
         }
-      : (drawRect ?? { left: 0, top: 0, w: 0, h: 0 });
+      : drawRect && drawNatural && panelBBox && panelLogical
+        ? {
+            left:
+              drawRect.left -
+              (panelBBox.minX / panelLogical.w) * drawRect.w,
+            top:
+              drawRect.top -
+              (panelBBox.minY / panelLogical.h) * drawRect.h,
+            w: (drawNatural.w / panelLogical.w) * drawRect.w,
+            h: (drawNatural.h / panelLogical.h) * drawRect.h,
+          }
+        : (drawRect ?? { left: 0, top: 0, w: 0, h: 0 });
   const previewRect =
     drawRect && displayNatural && outpaintMargin
       ? {
@@ -16317,10 +16462,14 @@ export function App() {
                         onPointerCancel={dofOpen ? onDofPointerCancel : cropOpen || layerOpen || inpaintOpen || (filterOpen && !filterFunc) ? onCropPointerCancel : onDrawPointerCancel}
                         className="absolute"
                         style={{
-                          left: previewRect?.left ?? drawRect.left,
-                          top: previewRect?.top ?? drawRect.top,
-                          width: drawRect.w,
-                          height: drawRect.h,
+                          left: outpaintMargin
+                            ? (previewRect?.left ?? drawRect.left)
+                            : contentRect.left,
+                          top: outpaintMargin
+                            ? (previewRect?.top ?? drawRect.top)
+                            : contentRect.top,
+                          width: outpaintMargin ? drawRect.w : contentRect.w,
+                          height: outpaintMargin ? drawRect.h : contentRect.h,
                           touchAction: "none",
                           cursor: "crosshair",
                           transform: processZoom.transform,
@@ -16475,13 +16624,6 @@ export function App() {
                           </span>
                         </button>
                       ))}
-                    <canvas
-                      ref={drawBBoxOverlayRef}
-                      data-draw-bbox-overlay="true"
-                      aria-hidden="true"
-                      className="pointer-events-none absolute inset-0"
-                      style={{ width: "100%", height: "100%" }}
-                    />
                     {layerOpen && drawRect && drawNatural && (
                       <svg
                         data-panel-mask="true"
@@ -16663,6 +16805,8 @@ export function App() {
                             e.pointerId
                           ) {
                             panelMaskDragRef.current = null;
+                            // Allocation on drop only (grow).
+                            ensurePanelCapacity(panelMask, false);
                           }
                         }}
                         onPointerCancel={() => {
@@ -16776,6 +16920,13 @@ export function App() {
                         })()}
                       </svg>
                     )}
+                    <canvas
+                      ref={drawBBoxOverlayRef}
+                      data-draw-bbox-overlay="true"
+                      aria-hidden="true"
+                      className="pointer-events-none absolute inset-0"
+                      style={{ width: "100%", height: "100%", zIndex: 16 }}
+                    />
                     {dofOpen && (
                       <canvas
                         ref={dofOverlayRef}
@@ -18220,11 +18371,17 @@ export function App() {
                           {panelMask
                             ? ` ${panelMask.map((pt) => `(${pt.x},${pt.y})`).join(" ")}`
                             : "（全体）"}
+                          {drawNatural
+                            ? ` ${panelLogicalSize(panelMask, drawNatural).w}x${panelLogicalSize(panelMask, drawNatural).h}（確保${panelCapacity.w}x${panelCapacity.h}）`
+                            : ""}
                         </span>
                         <button
                           type="button"
                           aria-label="コマ枠マスクを全体に戻す"
-                          onClick={() => setPanelMask(null)}
+                          onClick={() => {
+                            setPanelMask(null);
+                            ensurePanelCapacity(null, false);
+                          }}
                           className="flex items-center justify-center px-1 py-0 text-xs font-semibold"
                           style={{ minHeight: "2.25rem" }}
                         >
