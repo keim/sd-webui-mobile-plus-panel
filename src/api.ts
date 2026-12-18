@@ -13,6 +13,7 @@ import {
   callAction,
   callActionWithUploadProgress,
   fetchJson,
+  postJson,
 } from "./backend";
 
 export { IS_MOCK_BUILD, MOCK_BADGE_LABEL } from "./backend";
@@ -118,6 +119,18 @@ async function fetchSdNames(path: string): Promise<string[]> {
 
 export async function fetchSdLoras(): Promise<string[]> {
   return fetchSdNames("../sdapi/v1/loras");
+}
+
+// Ask the WebUI to rescan checkpoint / LoRA folders after a
+// model-tab download or deletion (keim 2026-12-18), so the
+// template model select and the snippet LoRA tab see the
+// change without a WebUI restart. Relative paths, like the
+// other sdapi reads, for subdirectory deployments.
+export async function refreshSdLists(): Promise<void> {
+  await Promise.allSettled([
+    postJson("../sdapi/v1/refresh-checkpoints"),
+    postJson("../sdapi/v1/refresh-loras"),
+  ]);
 }
 
 export async function fetchSdSamplerLists(): Promise<{

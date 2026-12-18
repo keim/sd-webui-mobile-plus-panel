@@ -1124,6 +1124,12 @@ const server = Bun.serve({
     if (path === "/") {
       return Response.redirect("/mobileplus/", 302);
     }
+    if (
+      path === "/sdapi/v1/refresh-checkpoints" ||
+      path === "/sdapi/v1/refresh-loras"
+    ) {
+      return Response.json(null);
+    }
     if (path === "/sdapi/v1/sd-models") {
       return Response.json(SD_MODELS);
     }

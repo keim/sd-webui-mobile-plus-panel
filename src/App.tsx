@@ -8,6 +8,7 @@ import {
   fetchSdModels,
   fileToBase64,
   fetchSdSamplerLists,
+  refreshSdLists,
   IS_MOCK_BUILD,
   MOCK_BADGE_LABEL,
   uploadEditorImageWithProgress,
@@ -3125,12 +3126,29 @@ export function App() {
     kind: "checkpoint" | "lora";
     name: string;
   } | null>(null);
+  const refreshModelLists = () => {
+    void refreshSdLists().then(() => {
+      void queryClient.invalidateQueries({ queryKey: ["modelList"] });
+      void queryClient.invalidateQueries({ queryKey: ["sdLoras"] });
+    });
+  };
   const reloadModelFiles = () => {
-    void api.listModelFiles({}).then(setModelFiles).catch(() => {});
+    void api
+      .listModelFiles({})
+      .then((r) => {
+        setModelFiles(r);
+        // A download just finished: make the WebUI rescan so
+        // the new file appears in the model / LoRA selects.
+        if (r.downloads.some((d) => d.status === "done")) {
+          refreshModelLists();
+        }
+      })
+      .catch(() => {});
   };
   useEffect(() => {
     if (tab === "parameters" && paramTab === "model") {
       reloadModelFiles();
+      refreshModelLists();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab, paramTab]);
@@ -18960,6 +18978,7 @@ export function App() {
                                 : (r.error ?? "削除に失敗しました。"),
                             );
                             reloadModelFiles();
+                            if (r.ok) refreshModelLists();
                           })
                           .catch((e) =>
                             setModelTabMsg(`削除に失敗しました: ${String(e)}`),

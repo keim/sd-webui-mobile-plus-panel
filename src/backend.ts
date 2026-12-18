@@ -106,3 +106,9 @@ export async function fetchJson(path: string): Promise<unknown> {
   if (!res.ok) throw new Error(`${path}: HTTP ${res.status}`);
   return res.json();
 }
+
+export async function postJson(path: string): Promise<unknown> {
+  const res = await fetch(path, { method: "POST" });
+  if (!res.ok) throw new Error(`${path}: HTTP ${res.status}`);
+  return res.json().catch(() => null);
+}

@@ -43,3 +43,13 @@ export async function fetchJson(path: string): Promise<unknown> {
   }
   throw new Error(`${path}: not available in the mock build`);
 }
+
+export async function postJson(path: string): Promise<unknown> {
+  if (
+    path === "../sdapi/v1/refresh-checkpoints" ||
+    path === "../sdapi/v1/refresh-loras"
+  ) {
+    return null;
+  }
+  throw new Error(`${path}: not available in the mock build`);
+}
