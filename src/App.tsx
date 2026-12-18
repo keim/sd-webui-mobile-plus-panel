@@ -283,7 +283,21 @@ type AffineMatrix = { a: number; b: number; c: number; d: number; e: number; f: 
 // rotation handle: beyond the top midpoint handle's hit zone
 // (12px) plus the rotation handle's own (12px), with margin,
 // so the two hit zones never overlap.
-const ROT_HANDLE_DIST_PX = 32;
+// Common drag constants for every UI (keim rule
+// 2026-12-19): the drag-start hit area and the snap
+// (detent) range are the same display-pixel values
+// everywhere — never size them in natural/image pixels.
+// - DRAG_HIT_HALF_PX: half-width of a handle's hit zone
+//   (40px zone), for bbox / rotation / selection-point /
+//   manga-vertex handles alike.
+// - SNAP_PX: snap range to a detent position.
+// - DRAG_ARM_PX: movement before a press arms as a drag.
+const DRAG_HIT_HALF_PX = 20;
+const SNAP_PX = 12;
+const DRAG_ARM_PX = 12;
+// Rotation handle distance: beyond the top midpoint
+// handle's hit zone plus its own, with margin.
+const ROT_HANDLE_DIST_PX = DRAG_HIT_HALF_PX * 2 + 8;
 
 function affineIdentity(): AffineMatrix {
   return { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
@@ -6827,7 +6841,7 @@ export function App() {
       const handleAt = (
         bbox: DrawBBox,
       ): CropDragState["kind"] | null => {
-        const tol = 12 * (point.scale || 1);
+        const tol = DRAG_HIT_HALF_PX * (point.scale || 1);
         const midX = (bbox.minX + bbox.maxX) / 2;
         const midY = (bbox.minY + bbox.maxY) / 2;
         const handles = [
@@ -6840,12 +6854,21 @@ export function App() {
           { kind: "w", x: bbox.minX, y: midY },
           { kind: "e", x: bbox.maxX, y: midY },
         ] as const;
-        const hit = handles.find(
-          (h) =>
+        let best: (typeof handles)[number] | null = null;
+        let bestDist = Infinity;
+        for (const h of handles) {
+          if (
             Math.abs(h.x - point.x) <= tol &&
-            Math.abs(h.y - point.y) <= tol,
-        );
-        return hit ? hit.kind : null;
+            Math.abs(h.y - point.y) <= tol
+          ) {
+            const d = Math.hypot(h.x - point.x, h.y - point.y);
+            if (d < bestDist) {
+              bestDist = d;
+              best = h;
+            }
+          }
+        }
+        return best ? best.kind : null;
       };
       const armScale = (kind: CropDragState["kind"], bbox: DrawBBox) => {
         const activeData = drawLayerDataRef.current.get(
@@ -6882,7 +6905,7 @@ export function App() {
         // hit zone is checked first (it never overlaps the
         // scale handles' zones by construction).
         const tip = rotationHandleTip(bboxBefore, point.scale || 1);
-        const tolR = 12 * (point.scale || 1);
+        const tolR = DRAG_HIT_HALF_PX * (point.scale || 1);
         if (
           Math.abs(point.x - tip.x) <= tolR &&
           Math.abs(point.y - tip.y) <= tolR &&
@@ -6953,7 +6976,7 @@ export function App() {
     // is only replaced when the press settles — a tap
     // (registerCropTap) or an activated rectangle drag —
     // while a pinch / cancel restores it untouched.
-    const tol = 24 * (point.scale || 1);
+    const tol = DRAG_HIT_HALF_PX * (point.scale || 1);
     let nearIdx = -1;
     let nearDist = Infinity;
     cropPointsRef.current.forEach((p, i) => {
@@ -7009,7 +7032,7 @@ export function App() {
         const moved =
           Math.hypot(point.x - drag.start.x, point.y - drag.start.y) /
           (point.scale || 1);
-        if (moved <= 12) return;
+        if (moved <= DRAG_ARM_PX) return;
         if (!armCropDrag(drag)) {
           cropDragRef.current = null;
           return;
@@ -7025,7 +7048,7 @@ export function App() {
         const moved =
           Math.hypot(point.x - pd.start.x, point.y - pd.start.y) /
           (point.scale || 1);
-        if (moved <= 12) return;
+        if (moved <= DRAG_ARM_PX) return;
         pd.active = true;
         cropTapRef.current = null;
         // Dragging a point reopens a closed selection's shape
@@ -7061,7 +7084,7 @@ export function App() {
         const moved =
           Math.hypot(point.x - md.start.x, point.y - md.start.y) /
           (point.scale || 1);
-        if (moved <= 12) return;
+        if (moved <= DRAG_ARM_PX) return;
         md.active = true;
         cropTapRef.current = null;
         cropRectDragRef.current = null;
@@ -7102,7 +7125,7 @@ export function App() {
         const moved =
           Math.hypot(point.x - rd.start.x, point.y - rd.start.y) /
           (point.scale || 1);
-        if (moved <= 12) return;
+        if (moved <= DRAG_ARM_PX) return;
         rd.active = true;
         cropTapRef.current = null;
         // Starting the rectangle resets the points in place
@@ -16400,8 +16423,8 @@ export function App() {
                           // and the vertical edges vertical
                           // (x = neighbour's x), within ~12
                           // display px.
-                          const snapX = 12 * scaleX;
-                          const snapY = 12 * scaleY;
+                          const snapX = SNAP_PX * scaleX;
+                          const snapY = SNAP_PX * scaleY;
                           for (const j of [(i + 1) % 4, (i + 3) % 4]) {
                             if (Math.abs(nx - drag.orig[j]!.x) <= snapX) {
                               nx = drag.orig[j]!.x;
@@ -16451,7 +16474,7 @@ export function App() {
                           const displayScale =
                             contentRect.w / drawNatural.w;
                           const handle = 24 / displayScale;
-                          const hit = 40 / displayScale;
+                          const hit = (DRAG_HIT_HALF_PX * 2) / displayScale;
                           const pts = points
                             .map((pt) => `${pt.x},${pt.y}`)
                             .join(" ");
