@@ -3469,6 +3469,15 @@ export function App() {
     h: PANEL_CAPACITY_UNIT,
   });
   const panelCompositeRef = useRef<HTMLCanvasElement | null>(null);
+  // Display freeze while a mask point is dragged (keim
+  // 2026-12-19): the logical size changes live, but the
+  // display fit must not — otherwise the composited image
+  // recenters under the pointer. Frozen at drag start,
+  // released on drop (with the capacity allocation).
+  const [panelDisplayFreeze, setPanelDisplayFreeze] = useState<{
+    bbox: { minX: number; minY: number; maxX: number; maxY: number };
+    logical: { w: number; h: number };
+  } | null>(null);
   // Allocate the compositing bitmap in 512px units. Grow
   // only unless `shrink` (layer-tool enter/exit). Called on
   // mask drop and layer-tool transitions — never mid-drag.
@@ -14849,12 +14858,12 @@ export function App() {
   // Logical image size = panel mask bbox (min 512, process
   // pane only); the layer canvases keep source coordinates,
   // mapped into the logical frame by contentRect below.
-  const panelBBox = drawNatural
-    ? panelMaskBBox(panelMask, drawNatural)
-    : null;
-  const panelLogical = drawNatural
-    ? panelLogicalSize(panelMask, drawNatural)
-    : null;
+  const panelBBox =
+    panelDisplayFreeze?.bbox ??
+    (drawNatural ? panelMaskBBox(panelMask, drawNatural) : null);
+  const panelLogical =
+    panelDisplayFreeze?.logical ??
+    (drawNatural ? panelLogicalSize(panelMask, drawNatural) : null);
   const displayBase = outpaintPreview ?? panelLogical;
   const displayNatural = displayBase
     ? {
@@ -16625,6 +16634,11 @@ export function App() {
                         </button>
                       ))}
                     {layerOpen && drawRect && drawNatural && (
+                      <div
+                        aria-hidden="true"
+                        className="pointer-events-none absolute inset-0 overflow-hidden"
+                        style={{ zIndex: 15 }}
+                      >
                       <svg
                         data-panel-mask="true"
                         aria-label="コマ枠マスク"
@@ -16678,6 +16692,10 @@ export function App() {
                             index: Number(vertexAttr ?? edgeAttr ?? 0),
                           };
                           if (!panelMask) setPanelMask(points);
+                          setPanelDisplayFreeze({
+                            bbox: panelMaskBBox(points, drawNatural),
+                            logical: panelLogicalSize(points, drawNatural),
+                          });
                           try {
                             (e.currentTarget as Element).setPointerCapture?.(
                               e.pointerId,
@@ -16805,12 +16823,14 @@ export function App() {
                             e.pointerId
                           ) {
                             panelMaskDragRef.current = null;
+                            setPanelDisplayFreeze(null);
                             // Allocation on drop only (grow).
                             ensurePanelCapacity(panelMask, false);
                           }
                         }}
                         onPointerCancel={() => {
                           panelMaskDragRef.current = null;
+                          setPanelDisplayFreeze(null);
                         }}
                       >
                         {(() => {
@@ -16919,6 +16939,7 @@ export function App() {
                           );
                         })()}
                       </svg>
+                      </div>
                     )}
                     <canvas
                       ref={drawBBoxOverlayRef}
