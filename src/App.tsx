@@ -389,82 +389,167 @@ function affineFromQuads(src: LayerQuad, dst: LayerQuad): AffineMatrix | null {
   return { a: sx.p, c: sx.q, e: sx.r, b: sy.p, d: sy.q, f: sy.r };
 }
 
-// Panel-layer drag points (keim 2026-12-19): the manga
-// tool's composited image moves like a layer-tool layer —
-// 9 points on its bbox (4 corners, 4 edge midpoints, and
-// the rotation point above the top midpoint). The quad is
-// the image rect's destination; handles sit on the quad's
-// axis-aligned bbox, exactly as the layer tool's do.
-function mangaLayerHandlePoint(
-  handle: string,
-  b: DrawBBox,
-  rotDist: number,
-): QuadPoint {
-  const midX = (b.minX + b.maxX) / 2;
-  const midY = (b.minY + b.maxY) / 2;
-  switch (handle) {
-    case "nw": return { x: b.minX, y: b.minY };
-    case "ne": return { x: b.maxX, y: b.minY };
-    case "se": return { x: b.maxX, y: b.maxY };
-    case "sw": return { x: b.minX, y: b.maxY };
-    case "n": return { x: midX, y: b.minY };
-    case "s": return { x: midX, y: b.maxY };
-    case "w": return { x: b.minX, y: midY };
-    case "e": return { x: b.maxX, y: midY };
-    default: return { x: midX, y: b.minY - rotDist };
-  }
+// --- Layer frame transforms: scale, then rotate ----------
+// The 9 drag points (keim 2026-12-19, fundamental rework):
+// a layer's transform is scale FIRST, rotation SECOND. The
+// frame is the pre-rotation layer rectangle with rotation
+// applied — a rotated rectangle (the quad), never its
+// axis-aligned bounding box. Handles sit on the quad's
+// corners and edge midpoints; the rotation point sits out
+// along the top edge's normal and rotates with the layer.
+// Scaling drags are judged in the layer's local axes: the
+// pointer delta is inverse-rotated into local x/y, and the
+// pre-rotation rectangle stretches along those axes, with
+// the opposite corner / edge anchored in place. Corner
+// drags scale uniformly (the local delta projected onto
+// the diagonal); edge drags scale one local axis. Shared
+// by the layer tool and the manga panel layer (which is
+// always parametric).
+type LayerHandleKind =
+  | "nw" | "ne" | "se" | "sw" | "n" | "e" | "s" | "w" | "rotate";
+
+function quadCenter(q: LayerQuad): QuadPoint {
+  return {
+    x: (q[0].x + q[2].x) / 2,
+    y: (q[0].y + q[2].y) / 2,
+  };
 }
 
-function mangaLayerDragQuad(
+// Local axes of a frame quad: u along the top edge
+// (TL->TR), v along the left edge (TL->BL), with the
+// rectangle's width / height.
+function quadAxes(q: LayerQuad): {
+  u: QuadPoint;
+  v: QuadPoint;
+  w: number;
+  h: number;
+} | null {
+  const ex = { x: q[1].x - q[0].x, y: q[1].y - q[0].y };
+  const ey = { x: q[3].x - q[0].x, y: q[3].y - q[0].y };
+  const w = Math.hypot(ex.x, ex.y);
+  const h = Math.hypot(ey.x, ey.y);
+  if (w <= 0 || h <= 0) return null;
+  return {
+    u: { x: ex.x / w, y: ex.y / w },
+    v: { x: ey.x / h, y: ey.y / h },
+    w,
+    h,
+  };
+}
+
+function layerFrameHandles(
+  q: LayerQuad,
+  rotDist: number,
+): { kind: LayerHandleKind; x: number; y: number }[] {
+  const mid = (a: QuadPoint, b: QuadPoint) => ({
+    x: (a.x + b.x) / 2,
+    y: (a.y + b.y) / 2,
+  });
+  const topMid = mid(q[0], q[1]);
+  const axes = quadAxes(q);
+  // Outward normal of the top edge = local -y direction.
+  const tip = axes
+    ? {
+        x: topMid.x - axes.v.x * rotDist,
+        y: topMid.y - axes.v.y * rotDist,
+      }
+    : { x: topMid.x, y: topMid.y - rotDist };
+  return [
+    { kind: "nw", x: q[0].x, y: q[0].y },
+    { kind: "ne", x: q[1].x, y: q[1].y },
+    { kind: "se", x: q[2].x, y: q[2].y },
+    { kind: "sw", x: q[3].x, y: q[3].y },
+    { kind: "n", ...topMid },
+    { kind: "e", ...mid(q[1], q[2]) },
+    { kind: "s", ...mid(q[2], q[3]) },
+    { kind: "w", ...mid(q[3], q[0]) },
+    { kind: "rotate", ...tip },
+  ];
+}
+
+// The quad after a handle drag from `start` to `point`
+// (both natural coordinates). Move drags are handled by
+// the callers (translation + image-edge detent).
+function layerHandleDragQuad(
   quad0: LayerQuad,
-  handle: string,
+  handle: LayerHandleKind,
+  start: QuadPoint,
   point: QuadPoint,
 ): LayerQuad {
-  const b = quadBBox(quad0);
+  const axes = quadAxes(quad0);
+  if (!axes) return quad0;
+  const { u, v, w, h } = axes;
   if (handle === "rotate") {
-    const center = {
-      x: (b.minX + b.maxX) / 2,
-      y: (b.minY + b.maxY) / 2,
-    };
-    const a0 = Math.atan2(b.minY - center.y, 0);
+    const center = quadCenter(quad0);
+    const a0 = Math.atan2(start.y - center.y, start.x - center.x);
     const a1 = Math.atan2(point.y - center.y, point.x - center.x);
     return rotateQuad(quad0, center, a1 - a0);
   }
-  if (handle === "nw" || handle === "ne" || handle === "sw" || handle === "se") {
-    const anchor: QuadPoint =
-      handle === "nw"
-        ? { x: b.maxX, y: b.maxY }
-        : handle === "ne"
-          ? { x: b.minX, y: b.maxY }
-          : handle === "sw"
-            ? { x: b.maxX, y: b.minY }
-            : { x: b.minX, y: b.minY };
-    const corner = mangaLayerHandlePoint(handle, b, 0);
-    const d0 = Math.hypot(corner.x - anchor.x, corner.y - anchor.y);
-    const d1 = Math.hypot(point.x - anchor.x, point.y - anchor.y);
-    const sc = d0 > 0 ? Math.max(0.02, d1 / d0) : 1;
-    return scaleQuad(quad0, anchor, sc, sc);
+  // Pointer delta inverse-rotated into local axes.
+  const dxw = point.x - start.x;
+  const dyw = point.y - start.y;
+  const dx = dxw * u.x + dyw * u.y;
+  const dy = dxw * v.x + dyw * v.y;
+  const shift = (
+    idx: number[],
+    sx: number,
+    sy: number,
+  ): LayerQuad =>
+    quad0.map((pt, i) =>
+      idx.includes(i)
+        ? { x: pt.x + u.x * sx + v.x * sy, y: pt.y + u.y * sx + v.y * sy }
+        : pt,
+    ) as LayerQuad;
+  // Edge drags: one local axis, opposite edge anchored.
+  if (handle === "e") {
+    const f = Math.max(0.02, (w + dx) / w);
+    return shift([1, 2], w * (f - 1), 0);
   }
-  if (handle === "e" || handle === "w") {
-    const w0 = b.maxX - b.minX;
-    if (w0 <= 0) return quad0;
-    const kx =
-      handle === "e"
-        ? Math.max(0.02, (point.x - b.minX) / w0)
-        : Math.max(0.02, (b.maxX - point.x) / w0);
-    const anchor: QuadPoint =
-      handle === "e" ? { x: b.minX, y: b.minY } : { x: b.maxX, y: b.minY };
-    return scaleQuad(quad0, anchor, kx, 1);
+  if (handle === "w") {
+    const f = Math.max(0.02, (w - dx) / w);
+    return shift([0, 3], w * (1 - f), 0);
   }
-  const h0 = b.maxY - b.minY;
-  if (h0 <= 0) return quad0;
-  const ky =
-    handle === "s"
-      ? Math.max(0.02, (point.y - b.minY) / h0)
-      : Math.max(0.02, (b.maxY - point.y) / h0);
-  const anchor: QuadPoint =
-    handle === "s" ? { x: b.minX, y: b.minY } : { x: b.minX, y: b.maxY };
-  return scaleQuad(quad0, anchor, 1, ky);
+  if (handle === "s") {
+    const f = Math.max(0.02, (h + dy) / h);
+    return shift([2, 3], 0, h * (f - 1));
+  }
+  if (handle === "n") {
+    const f = Math.max(0.02, (h - dy) / h);
+    return shift([0, 1], 0, h * (1 - f));
+  }
+  // Corner drags: uniform scale around the opposite
+  // corner, factor from the local delta projected onto
+  // the diagonal (aspect and any prior non-uniform ratio
+  // are preserved).
+  const cornerIdx =
+    handle === "nw" ? 0 : handle === "ne" ? 1 : handle === "se" ? 2 : 3;
+  const anchor = quad0[(cornerIdx + 2) % 4] as QuadPoint;
+  const diag = {
+    x: (cornerIdx === 1 || cornerIdx === 2 ? w : -w),
+    y: (cornerIdx === 2 || cornerIdx === 3 ? h : -h),
+  };
+  const target = { x: diag.x + dx, y: diag.y + dy };
+  const denom = diag.x * diag.x + diag.y * diag.y;
+  const f =
+    denom > 0
+      ? Math.max(
+          0.02,
+          (target.x * diag.x + target.y * diag.y) / denom,
+        )
+      : 1;
+  return scaleQuad(quad0, anchor, f, f);
+}
+
+// Point in a frame quad (local coordinates within the
+// rectangle), for move-drag interior tests.
+function pointInQuad(q: LayerQuad, pt: QuadPoint): boolean {
+  const axes = quadAxes(q);
+  if (!axes) return false;
+  const rx = pt.x - q[0].x;
+  const ry = pt.y - q[0].y;
+  const lx = rx * axes.u.x + ry * axes.u.y;
+  const ly = rx * axes.v.x + ry * axes.v.y;
+  return lx >= 0 && lx <= axes.w && ly >= 0 && ly <= axes.h;
 }
 
 // --- Polling self-recovery (2026-11-21) ------------------------------
@@ -6216,14 +6301,29 @@ export function App() {
     });
   }
 
-  // --- Active layer bounding box overlay ---
-  // A full-area screen-space canvas like the crop overlay:
-  // the active layer's painted bbox (drawBBoxRef, the live
-  // geometric one) is outlined with a 1px black/white dashed
-  // line, with 5px white squares (1px black frame) on its
-  // four corners. The bbox only changes when a stroke
-  // commits or layers switch, so this redraws on those
-  // settle points and on view changes, not while drawing.
+  // --- Active layer frame overlay -------------------------
+  // A full-area screen-space canvas like the crop overlay.
+  // The dashed outline is the layer's FRAME: the
+  // pre-rotation rectangle with rotation applied (keim
+  // 2026-12-19), not its axis-aligned bounding box. For a
+  // cutout (parametric) layer the frame is its bitmap rect
+  // mapped through its affine; for a raster layer it is the
+  // painted bbox. During a drag the live quad is shown.
+  // 5px white squares (1px black frame) sit on the corners;
+  // in the layer tool the edge midpoints and the rotation
+  // point (out along the top edge's normal, rotating with
+  // the layer) show too.
+  function activeLayerFrameQuad(): LayerQuad | null {
+    const drag = cropDragRef.current;
+    if (drag?.active) return drag.quad;
+    const data = drawLayerDataRef.current.get(
+      drawActiveLayerRef.current,
+    );
+    if (data?.cutout) return cutoutFrameQuad(data.cutout);
+    const bbox = drawBBoxRef.current;
+    return bbox ? quadFromBBox(bbox) : null;
+  }
+
   function renderDrawBBoxOverlay() {
     const overlay = drawBBoxOverlayRef.current;
     const area = processBoxRef.current;
@@ -6244,10 +6344,10 @@ export function App() {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, aw, ah);
     // The manga tool draws its own panel / panel-layer
-    // handles; the active layer's bbox stays hidden there.
+    // handles; the active layer's frame stays hidden there.
     if (mangaOpen) return;
-    const bbox = drawBBoxRef.current;
-    if (!bbox || disp.width <= 0) return;
+    const quad = activeLayerFrameQuad();
+    if (!quad || disp.width <= 0) return;
     const aRect = area.getBoundingClientRect();
     const cRect = disp.getBoundingClientRect();
     if (cRect.width <= 0) return;
@@ -6255,27 +6355,32 @@ export function App() {
     const ky = cRect.height / disp.height;
     const ox = cRect.left - aRect.left;
     const oy = cRect.top - aRect.top;
-    const x0 = ox + bbox.minX * kx;
-    const y0 = oy + bbox.minY * ky;
-    const x1 = ox + bbox.maxX * kx;
-    const y1 = oy + bbox.maxY * ky;
+    const toScreen = (pt: QuadPoint) => ({
+      x: ox + pt.x * kx,
+      y: oy + pt.y * ky,
+    });
+    const pts = quad.map(toScreen);
     // 1px black/white dashed outline: two passes, the white
     // one offset by half a period (as on the crop overlay).
+    const strokeQuad = () => {
+      ctx.beginPath();
+      pts.forEach((pt, i) => {
+        if (i === 0) ctx.moveTo(pt.x, pt.y);
+        else ctx.lineTo(pt.x, pt.y);
+      });
+      ctx.closePath();
+      ctx.stroke();
+    };
     ctx.lineWidth = 1;
     ctx.setLineDash([4, 4]);
     ctx.strokeStyle = "#000000";
     ctx.lineDashOffset = 0;
-    ctx.strokeRect(x0, y0, x1 - x0, y1 - y0);
+    strokeQuad();
     ctx.strokeStyle = "#ffffff";
     ctx.lineDashOffset = 4;
-    ctx.strokeRect(x0, y0, x1 - x0, y1 - y0);
+    strokeQuad();
     ctx.setLineDash([]);
     ctx.lineDashOffset = 0;
-    // Handle squares: 5px side, white fill, 1px black frame,
-    // centered on the point. The four corners always show;
-    // the edge midpoints are the single-axis scale handles
-    // and show only in the crop tool's move mode, where they
-    // can be dragged.
     const drawHandle = (cx: number, cy: number) => {
       const x = cx - 2.5;
       const y = cy - 2.5;
@@ -6285,52 +6390,48 @@ export function App() {
       ctx.lineWidth = 1;
       ctx.strokeRect(x, y, 5, 5);
     };
-    drawHandle(x0, y0);
-    drawHandle(x1, y0);
-    drawHandle(x0, y1);
-    drawHandle(x1, y1);
+    for (const pt of pts) drawHandle(pt.x, pt.y);
     if (layerOpen) {
-      const midX = (x0 + x1) / 2;
-      const midY = (y0 + y1) / 2;
-      drawHandle(midX, y0);
-      drawHandle(midX, y1);
-      drawHandle(x0, midY);
-      drawHandle(x1, midY);
-      // Rotation handle: a black/white dashed stem from the
-      // top edge's midpoint straight out of the bbox, with a
-      // handle square at its tip. Dragging the tip rotates
-      // the layer around the bbox center.
-      const tipY = y0 - ROT_HANDLE_DIST_PX;
-      ctx.lineWidth = 1;
-      ctx.setLineDash([4, 4]);
-      ctx.strokeStyle = "#000000";
-      ctx.lineDashOffset = 0;
-      ctx.beginPath();
-      ctx.moveTo(midX, y0);
-      ctx.lineTo(midX, tipY);
-      ctx.stroke();
-      ctx.strokeStyle = "#ffffff";
-      ctx.lineDashOffset = 4;
-      ctx.beginPath();
-      ctx.moveTo(midX, y0);
-      ctx.lineTo(midX, tipY);
-      ctx.stroke();
-      ctx.setLineDash([]);
-      ctx.lineDashOffset = 0;
-      drawHandle(midX, tipY);
+      // Rotation distance in natural px: display distance
+      // divided by the display scale (kx = display/natural).
+      const handles = layerFrameHandles(
+        quad,
+        ROT_HANDLE_DIST_PX / kx,
+      );
+      const topMid = handles.find((h) => h.kind === "n");
+      const tip = handles.find((h) => h.kind === "rotate");
+      if (topMid && tip) {
+        const a = toScreen(topMid);
+        const b = toScreen(tip);
+        ctx.lineWidth = 1;
+        ctx.setLineDash([4, 4]);
+        for (const [style, offset] of [
+          ["#000000", 0],
+          ["#ffffff", 4],
+        ] as const) {
+          ctx.strokeStyle = style;
+          ctx.lineDashOffset = offset;
+          ctx.beginPath();
+          ctx.moveTo(a.x, a.y);
+          ctx.lineTo(b.x, b.y);
+          ctx.stroke();
+        }
+        ctx.setLineDash([]);
+        ctx.lineDashOffset = 0;
+      }
+      for (const h of handles) {
+        if (
+          h.kind === "nw" ||
+          h.kind === "ne" ||
+          h.kind === "se" ||
+          h.kind === "sw"
+        ) {
+          continue;
+        }
+        const pt = toScreen(h);
+        drawHandle(pt.x, pt.y);
+      }
     }
-  }
-
-  // The rotation handle's tip in natural coordinates (the
-  // hit-test counterpart of the overlay drawing above).
-  function rotationHandleTip(
-    bbox: DrawBBox,
-    scale: number,
-  ): { x: number; y: number } {
-    return {
-      x: (bbox.minX + bbox.maxX) / 2,
-      y: bbox.minY - ROT_HANDLE_DIST_PX * (scale || 1),
-    };
   }
 
   function clearCropSelection() {
@@ -6677,103 +6778,76 @@ export function App() {
       const ty = detentTranslation(rawY, b.minY, b.maxY, canvas.height, band, fitTol);
       return translateQuad(q0, tx, ty);
     }
-    if (drag.kind === "rotate") {
-      const center = { x: (b.minX + b.maxX) / 2, y: (b.minY + b.maxY) / 2 };
-      const a0 = Math.atan2(drag.start.y - center.y, drag.start.x - center.x);
-      const a1 = Math.atan2(point.y - center.y, point.x - center.x);
-      return rotateQuad(q0, center, a1 - a0);
-    }
-    if (
-      drag.kind === "nw" ||
-      drag.kind === "ne" ||
-      drag.kind === "sw" ||
-      drag.kind === "se"
-    ) {
-      const anchor: QuadPoint =
-        drag.kind === "nw"
-          ? { x: b.maxX, y: b.maxY }
-          : drag.kind === "ne"
-            ? { x: b.minX, y: b.maxY }
-            : drag.kind === "sw"
-              ? { x: b.maxX, y: b.minY }
-              : { x: b.minX, y: b.minY };
-      const corner: QuadPoint =
-        drag.kind === "nw"
-          ? { x: b.minX, y: b.minY }
-          : drag.kind === "ne"
-            ? { x: b.maxX, y: b.minY }
-            : drag.kind === "sw"
-              ? { x: b.minX, y: b.maxY }
-              : { x: b.maxX, y: b.maxY };
-      const d0 = Math.hypot(corner.x - anchor.x, corner.y - anchor.y);
-      // The dragged corner catches on the image edges
-      // (keim, 2026-12-09): the pointer is mapped per axis
-      // through the detent plateau of the corner's own
-      // edges before the scale is derived from it.
-      let px = point.x;
-      let py = point.y;
-      const cvsC = drawCurrentRef.current;
-      if (cvsC) {
-        const band = 20 * (point.scale ?? 1);
-        const maxX = drag.kind === "ne" || drag.kind === "se";
-        const maxY = drag.kind === "sw" || drag.kind === "se";
-        if (maxX ? corner.x <= cvsC.width : corner.x >= 0) {
-          px = maxX
-            ? detentMaxCoord(px, cvsC.width, band)
-            : detentMinCoord(px, 0, band);
-        }
-        if (maxY ? corner.y <= cvsC.height : corner.y >= 0) {
-          py = maxY
-            ? detentMaxCoord(py, cvsC.height, band)
-            : detentMinCoord(py, 0, band);
-        }
-      }
-      const d1 = Math.hypot(px - anchor.x, py - anchor.y);
-      const sc = d0 > 0 ? Math.max(0.02, d1 / d0) : 1;
-      return scaleQuad(q0, anchor, sc, sc);
-    }
-    if (drag.kind === "e" || drag.kind === "w") {
-      const w0 = b.maxX - b.minX;
-      if (w0 <= 0) return q0;
-      // The dragged edge catches on the image edge
-      // (keim, 2026-12-09).
-      let px = point.x;
-      const cvsE = drawCurrentRef.current;
-      if (cvsE) {
-        const band = 20 * (point.scale ?? 1);
-        if (drag.kind === "e" && b.maxX <= cvsE.width) {
-          px = detentMaxCoord(px, cvsE.width, band);
-        } else if (drag.kind === "w" && b.minX >= 0) {
-          px = detentMinCoord(px, 0, band);
-        }
-      }
-      const kx =
-        drag.kind === "e"
-          ? Math.max(0.02, (px - b.minX) / w0)
-          : Math.max(0.02, (b.maxX - px) / w0);
-      const anchor: QuadPoint =
-        drag.kind === "e" ? { x: b.minX, y: b.minY } : { x: b.maxX, y: b.minY };
-      return scaleQuad(q0, anchor, kx, 1);
-    }
-    const h0 = b.maxY - b.minY;
-    if (h0 <= 0) return q0;
+    // Scale-then-rotate frame math (keim 2026-12-19): the
+    // shared helper inverse-rotates the pointer delta into
+    // the layer's local axes. The image-edge detent for
+    // corner / edge drags (keim 2026-12-09) applies only
+    // while unrotated — a rotated edge has no single image
+    // edge to catch on — by mapping the dragged point /
+    // edge coordinate through the detent plateau first.
+    let px = point.x;
     let py = point.y;
-    const cvsN = drawCurrentRef.current;
-    if (cvsN) {
+    const axes = quadAxes(q0);
+    const unrotated =
+      axes != null &&
+      Math.abs(axes.u.x - 1) < 1e-6 &&
+      Math.abs(axes.u.y) < 1e-6 &&
+      Math.abs(axes.v.x) < 1e-6 &&
+      Math.abs(axes.v.y - 1) < 1e-6;
+    const canvas = drawCurrentRef.current;
+    if (unrotated && canvas && drag.kind !== "rotate") {
       const band = 20 * (point.scale ?? 1);
-      if (drag.kind === "s" && b.maxY <= cvsN.height) {
-        py = detentMaxCoord(py, cvsN.height, band);
-      } else if (drag.kind === "n" && b.minY >= 0) {
-        py = detentMinCoord(py, 0, band);
+      const kind = drag.kind;
+      if (kind === "nw" || kind === "ne" || kind === "sw" || kind === "se") {
+        const corner =
+          kind === "nw"
+            ? q0[0]
+            : kind === "ne"
+              ? q0[1]
+              : kind === "se"
+                ? q0[2]
+                : q0[3];
+        const maxX = kind === "ne" || kind === "se";
+        const maxY = kind === "sw" || kind === "se";
+        // Judge by the corner's dragged position (grab
+        // offset preserved), map it, and shift the point
+        // by the same correction.
+        const cx = corner.x + (px - drag.start.x);
+        const cy = corner.y + (py - drag.start.y);
+        if (maxX ? corner.x <= canvas.width : corner.x >= 0) {
+          const mapped = maxX
+            ? detentMaxCoord(cx, canvas.width, band)
+            : detentMinCoord(cx, 0, band);
+          px += mapped - cx;
+        }
+        if (maxY ? corner.y <= canvas.height : corner.y >= 0) {
+          const mapped = maxY
+            ? detentMaxCoord(cy, canvas.height, band)
+            : detentMinCoord(cy, 0, band);
+          py += mapped - cy;
+        }
+      } else if (kind === "e" || kind === "w") {
+        const edgeX = kind === "e" ? q0[1].x : q0[0].x;
+        const dragged = edgeX + (px - drag.start.x);
+        if (kind === "e" && edgeX <= canvas.width) {
+          px += detentMaxCoord(dragged, canvas.width, band) - dragged;
+        } else if (kind === "w" && edgeX >= 0) {
+          px += detentMinCoord(dragged, 0, band) - dragged;
+        }
+      } else {
+        const edgeY = kind === "s" ? q0[2].y : q0[0].y;
+        const dragged = edgeY + (py - drag.start.y);
+        if (kind === "s" && edgeY <= canvas.height) {
+          py += detentMaxCoord(dragged, canvas.height, band) - dragged;
+        } else if (kind === "n" && edgeY >= 0) {
+          py += detentMinCoord(dragged, 0, band) - dragged;
+        }
       }
     }
-    const ky =
-      drag.kind === "s"
-        ? Math.max(0.02, (py - b.minY) / h0)
-        : Math.max(0.02, (b.maxY - py) / h0);
-    const anchor: QuadPoint =
-      drag.kind === "s" ? { x: b.minX, y: b.minY } : { x: b.minX, y: b.maxY };
-    return scaleQuad(q0, anchor, 1, ky);
+    return layerHandleDragQuad(q0, drag.kind, drag.start, {
+      x: px,
+      y: py,
+    });
   }
 
   // Re-draw the layer from the drag region under the current
@@ -6951,26 +7025,20 @@ export function App() {
       // Synthetic or already-released pointer: taps still work.
     }
     if (layerOpen) {
-      // Layer tool: move / transform. A grab on the ACTIVE layer's bbox handle
-      // comes first: handles sit on the bbox outline, where
-      // the layer's own pixels are often transparent, and the
-      // pixel pick below must not steal a handle drag.
+      // Layer tool: move / transform. A grab on the ACTIVE
+      // layer's frame handle comes first: handles sit on the
+      // frame outline, where the layer's own pixels are
+      // often transparent, and the pixel pick below must
+      // not steal a handle drag. Handles are the 9 points
+      // of the rotated frame (keim 2026-12-19).
       const handleAt = (
-        bbox: DrawBBox,
+        quad: LayerQuad,
       ): CropDragState["kind"] | null => {
         const tol = DRAG_HIT_HALF_PX * (point.scale || 1);
-        const midX = (bbox.minX + bbox.maxX) / 2;
-        const midY = (bbox.minY + bbox.maxY) / 2;
-        const handles = [
-          { kind: "nw", x: bbox.minX, y: bbox.minY },
-          { kind: "ne", x: bbox.maxX, y: bbox.minY },
-          { kind: "sw", x: bbox.minX, y: bbox.maxY },
-          { kind: "se", x: bbox.maxX, y: bbox.maxY },
-          { kind: "n", x: midX, y: bbox.minY },
-          { kind: "s", x: midX, y: bbox.maxY },
-          { kind: "w", x: bbox.minX, y: midY },
-          { kind: "e", x: bbox.maxX, y: midY },
-        ] as const;
+        const handles = layerFrameHandles(
+          quad,
+          ROT_HANDLE_DIST_PX * (point.scale || 1),
+        );
         let best: (typeof handles)[number] | null = null;
         let bestDist = Infinity;
         for (const h of handles) {
@@ -6987,13 +7055,14 @@ export function App() {
         }
         return best ? best.kind : null;
       };
-      const armScale = (kind: CropDragState["kind"], bbox: DrawBBox) => {
+      const armScale = (
+        kind: CropDragState["kind"],
+        bbox: DrawBBox,
+        quad0: LayerQuad,
+      ) => {
         const activeData = drawLayerDataRef.current.get(
           drawActiveLayerRef.current,
         );
-        const quad0 = activeData?.cutout
-          ? cutoutFrameQuad(activeData.cutout)
-          : quadFromBBox(bbox);
         const affine0 = activeData?.cutout
           ? { ...activeData.cutout.affine }
           : null;
@@ -7017,21 +7086,10 @@ export function App() {
         return false;
       };
       const bboxBefore = drawBBoxRef.current;
-      if (bboxBefore) {
-        // The rotation handle floats above the top edge; its
-        // hit zone is checked first (it never overlaps the
-        // scale handles' zones by construction).
-        const tip = rotationHandleTip(bboxBefore, point.scale || 1);
-        const tolR = DRAG_HIT_HALF_PX * (point.scale || 1);
-        if (
-          Math.abs(point.x - tip.x) <= tolR &&
-          Math.abs(point.y - tip.y) <= tolR &&
-          armScale("rotate", bboxBefore)
-        ) {
-          return;
-        }
-        const kind = handleAt(bboxBefore);
-        if (kind && armScale(kind, bboxBefore)) return;
+      const frameBefore = activeLayerFrameQuad();
+      if (bboxBefore && frameBefore) {
+        const kind = handleAt(frameBefore);
+        if (kind && armScale(kind, bboxBefore, frameBefore)) return;
       }
       // Otherwise the press activates the topmost layer at
       // that pixel (the first layer, scanned from the top,
@@ -7042,24 +7100,18 @@ export function App() {
       }
       // The (possibly newly) active layer's handles and
       // interior drive the drag: a handle grab starts a scale
-      // drag at once; a press inside the bbox becomes a move
+      // drag at once; a press inside the frame becomes a move
       // drag once it moves. No polygon points here.
       const bbox = drawBBoxRef.current;
-      if (bbox) {
-        const kind = handleAt(bbox);
-        if (kind && armScale(kind, bbox)) return;
-        if (
-          point.x >= bbox.minX &&
-          point.x <= bbox.maxX &&
-          point.y >= bbox.minY &&
-          point.y <= bbox.maxY
-        ) {
+      const frame = activeLayerFrameQuad();
+      if (bbox && frame) {
+        const kind = handleAt(frame);
+        if (kind && armScale(kind, bbox, frame)) return;
+        if (pointInQuad(frame, point)) {
           const activeData = drawLayerDataRef.current.get(
             drawActiveLayerRef.current,
           );
-          const quad0 = activeData?.cutout
-            ? cutoutFrameQuad(activeData.cutout)
-            : quadFromBBox(bbox);
+          const quad0 = frame;
           const affine0 = activeData?.cutout
             ? { ...activeData.cutout.affine }
             : null;
@@ -16569,33 +16621,31 @@ export function App() {
                             return;
                           }
                           if (drag.kind === "layer-handle") {
-                            // Same movement as the layer tool's
-                            // bbox handles: corners scale
-                            // uniformly around the opposite
-                            // corner, edges scale one axis
-                            // around the opposite edge, the
-                            // rotation point turns around the
-                            // bbox center.
-                            const b = quadBBox(drag.origQuad);
-                            // Pointer in natural coordinates:
-                            // the handle's start position plus
-                            // the drag delta (the grab offset
-                            // within the hit area is preserved).
-                            const startPt = mangaLayerHandlePoint(
-                              drag.handle,
-                              b,
+                            // Same scale-then-rotate frame
+                            // math as the layer tool (the
+                            // panel layer is always
+                            // parametric). Pointer in natural
+                            // coordinates: the handle's start
+                            // position plus the drag delta
+                            // (grab offset preserved).
+                            const handles = layerFrameHandles(
+                              drag.origQuad,
                               ROT_HANDLE_DIST_PX /
                                 (contentRect.w / drawNatural.w),
                             );
-                            const point = {
-                              x: startPt.x + dx,
-                              y: startPt.y + dy,
-                            };
+                            const startPt =
+                              handles.find(
+                                (h) => h.kind === drag.handle,
+                              ) ?? quadCenter(drag.origQuad);
                             setMangaLayerQuad(
-                              mangaLayerDragQuad(
+                              layerHandleDragQuad(
                                 drag.origQuad,
-                                drag.handle,
-                                point,
+                                drag.handle as LayerHandleKind,
+                                startPt,
+                                {
+                                  x: startPt.x + dx,
+                                  y: startPt.y + dy,
+                                },
                               ),
                             );
                             return;
@@ -16731,7 +16781,6 @@ export function App() {
                             { x: drawNatural.w, y: drawNatural.h },
                             { x: 0, y: drawNatural.h },
                           ];
-                          const bbox = quadBBox(quad);
                           const affine = affineFromQuads(
                             [
                               { x: 0, y: 0 },
@@ -16770,43 +16819,16 @@ export function App() {
                             Math.max(drawNatural.w, drawNatural.h) * 4;
                           const mid = (a: number, b: number) =>
                             (a + b) / 2;
-                          const layerHandles: {
-                            kind: string;
-                            x: number;
-                            y: number;
-                          }[] = [
-                            { kind: "nw", x: bbox.minX, y: bbox.minY },
-                            { kind: "ne", x: bbox.maxX, y: bbox.minY },
-                            { kind: "se", x: bbox.maxX, y: bbox.maxY },
-                            { kind: "sw", x: bbox.minX, y: bbox.maxY },
-                            {
-                              kind: "n",
-                              x: mid(bbox.minX, bbox.maxX),
-                              y: bbox.minY,
-                            },
-                            {
-                              kind: "e",
-                              x: bbox.maxX,
-                              y: mid(bbox.minY, bbox.maxY),
-                            },
-                            {
-                              kind: "s",
-                              x: mid(bbox.minX, bbox.maxX),
-                              y: bbox.maxY,
-                            },
-                            {
-                              kind: "w",
-                              x: bbox.minX,
-                              y: mid(bbox.minY, bbox.maxY),
-                            },
-                            {
-                              kind: "rotate",
-                              x: mid(bbox.minX, bbox.maxX),
-                              y:
-                                bbox.minY -
-                                ROT_HANDLE_DIST_PX / displayScale,
-                            },
-                          ];
+                          const layerHandles = layerFrameHandles(
+                            quad,
+                            ROT_HANDLE_DIST_PX / displayScale,
+                          );
+                          const layerTopMid = layerHandles.find(
+                            (h) => h.kind === "n",
+                          );
+                          const layerTip = layerHandles.find(
+                            (h) => h.kind === "rotate",
+                          );
                           return (
                             <>
                               <defs>
@@ -16871,34 +16893,31 @@ export function App() {
                                 clipPath="url(#manga-panel-clip)"
                                 style={{ cursor: "move" }}
                               />
-                              {/* Panel-layer bbox + 9 drag points
-                                  (4 corners, 4 midpoints,
-                                  rotation), as in the layer tool. */}
-                              <rect
-                                data-manga-layer-bbox="true"
-                                x={bbox.minX}
-                                y={bbox.minY}
-                                width={bbox.maxX - bbox.minX}
-                                height={bbox.maxY - bbox.minY}
+                              {/* Panel-layer frame (the rotated
+                                  rectangle, not its bbox) + 9
+                                  drag points, as in the layer
+                                  tool. */}
+                              <polygon
+                                data-manga-layer-frame="true"
+                                points={quadPts}
                                 fill="none"
                                 stroke="#000"
                                 strokeWidth={frame / 2}
                                 strokeDasharray={`${8 / displayScale} ${8 / displayScale}`}
                                 pointerEvents="none"
                               />
-                              <line
-                                x1={mid(bbox.minX, bbox.maxX)}
-                                y1={bbox.minY}
-                                x2={mid(bbox.minX, bbox.maxX)}
-                                y2={
-                                  bbox.minY -
-                                  ROT_HANDLE_DIST_PX / displayScale
-                                }
-                                stroke="#000"
-                                strokeWidth={frame / 2}
-                                strokeDasharray={`${8 / displayScale} ${8 / displayScale}`}
-                                pointerEvents="none"
-                              />
+                              {layerTopMid && layerTip && (
+                                <line
+                                  x1={layerTopMid.x}
+                                  y1={layerTopMid.y}
+                                  x2={layerTip.x}
+                                  y2={layerTip.y}
+                                  stroke="#000"
+                                  strokeWidth={frame / 2}
+                                  strokeDasharray={`${8 / displayScale} ${8 / displayScale}`}
+                                  pointerEvents="none"
+                                />
+                              )}
                               {layerHandles.map((h) => (
                                 <g key={h.kind}>
                                   <rect
