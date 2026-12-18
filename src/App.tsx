@@ -3227,18 +3227,17 @@ export function App() {
   // while the manga tool is selected the shape renders as
   // the panel frame (black ink) and can be dragged.
   const [mangaOpen, setMangaOpen] = useState(false);
-  const [mangaMask, setMangaMask] = useState<{
-    x: number;
-    y: number;
-    w: number;
-    h: number;
-  } | null>(null);
+  // Four vertices (TL, TR, BR, BL), freely deformable
+  // (keim 2026-12-19); null = the full-image rectangle.
+  const [mangaMask, setMangaMask] = useState<
+    { x: number; y: number }[] | null
+  >(null);
   const mangaDragRef = useRef<{
     pointerId: number;
     startX: number;
     startY: number;
-    origX: number;
-    origY: number;
+    orig: { x: number; y: number }[];
+    vertex: number | null;
   } | null>(null);
   // The process pane's download file name (extension-less;
   // the PNG / JPG buttons append it). Set to the default
@@ -16338,21 +16337,27 @@ export function App() {
                         }}
                         onPointerDown={(e) => {
                           e.stopPropagation();
-                          const mask = mangaMask ?? {
-                            x: 0,
-                            y: 0,
-                            w: drawNatural.w,
-                            h: drawNatural.h,
-                          };
+                          const vertexAttr = (
+                            e.target as Element
+                          ).getAttribute("data-manga-vertex");
+                          const points = mangaMask ?? [
+                            { x: 0, y: 0 },
+                            { x: drawNatural.w, y: 0 },
+                            { x: drawNatural.w, y: drawNatural.h },
+                            { x: 0, y: drawNatural.h },
+                          ];
                           mangaDragRef.current = {
                             pointerId: e.pointerId,
                             startX: e.clientX,
                             startY: e.clientY,
-                            origX: mask.x,
-                            origY: mask.y,
+                            orig: points.map((pt) => ({ ...pt })),
+                            vertex:
+                              vertexAttr != null
+                                ? Number(vertexAttr)
+                                : null,
                           };
-                          if (!mangaMask) setMangaMask(mask);
-                          (e.target as Element).setPointerCapture?.(
+                          if (!mangaMask) setMangaMask(points);
+                          (e.currentTarget as Element).setPointerCapture?.(
                             e.pointerId,
                           );
                         }}
@@ -16367,25 +16372,46 @@ export function App() {
                           ).getBoundingClientRect();
                           const scaleX = drawNatural.w / rect.width;
                           const scaleY = drawNatural.h / rect.height;
-                          setMangaMask((prev) => {
-                            const mask = prev ?? {
-                              x: 0,
-                              y: 0,
-                              w: drawNatural.w,
-                              h: drawNatural.h,
-                            };
-                            return {
-                              ...mask,
-                              x: Math.round(
-                                drag.origX +
-                                  (e.clientX - drag.startX) * scaleX,
-                              ),
-                              y: Math.round(
-                                drag.origY +
-                                  (e.clientY - drag.startY) * scaleY,
-                              ),
-                            };
-                          });
+                          const dx = (e.clientX - drag.startX) * scaleX;
+                          const dy = (e.clientY - drag.startY) * scaleY;
+                          if (drag.vertex == null) {
+                            setMangaMask(
+                              drag.orig.map((pt) => ({
+                                x: Math.round(pt.x + dx),
+                                y: Math.round(pt.y + dy),
+                              })),
+                            );
+                            return;
+                          }
+                          const i = drag.vertex;
+                          let nx = drag.orig[i]!.x + dx;
+                          let ny = drag.orig[i]!.y + dy;
+                          // Detent (keim 2026-12-19): snap to the
+                          // positions where the horizontal edges
+                          // are horizontal (y = neighbour's y)
+                          // and the vertical edges vertical
+                          // (x = neighbour's x), within ~12
+                          // display px.
+                          const snapX = 12 * scaleX;
+                          const snapY = 12 * scaleY;
+                          for (const j of [(i + 1) % 4, (i + 3) % 4]) {
+                            if (Math.abs(nx - drag.orig[j]!.x) <= snapX) {
+                              nx = drag.orig[j]!.x;
+                            }
+                            if (Math.abs(ny - drag.orig[j]!.y) <= snapY) {
+                              ny = drag.orig[j]!.y;
+                            }
+                          }
+                          setMangaMask(
+                            drag.orig.map((pt, k) =>
+                              k === i
+                                ? {
+                                    x: Math.round(nx),
+                                    y: Math.round(ny),
+                                  }
+                                : pt,
+                            ),
+                          );
                         }}
                         onPointerUp={(e) => {
                           if (
@@ -16400,33 +16426,56 @@ export function App() {
                         }}
                       >
                         {(() => {
-                          const mask = mangaMask ?? {
-                            x: 0,
-                            y: 0,
-                            w: drawNatural.w,
-                            h: drawNatural.h,
-                          };
+                          const points = mangaMask ?? [
+                            { x: 0, y: 0 },
+                            { x: drawNatural.w, y: 0 },
+                            { x: drawNatural.w, y: drawNatural.h },
+                            { x: 0, y: drawNatural.h },
+                          ];
                           const frame = Math.max(
                             2,
                             Math.round(drawNatural.w / 300),
                           );
+                          const handle = Math.max(
+                            10,
+                            Math.round(drawNatural.w / 60),
+                          );
+                          const pts = points
+                            .map((pt) => `${pt.x},${pt.y}`)
+                            .join(" ");
                           return (
                             <>
+                              {/* Outside the panel is not
+                                  rendered: the background shows,
+                                  as in the final cut-out
+                                  (keim 2026-12-19). */}
                               <path
-                                d={`M0 0H${drawNatural.w}V${drawNatural.h}H0Z M${mask.x} ${mask.y}h${mask.w}v${mask.h}h${-mask.w}Z`}
-                                fill="rgba(0, 0, 0, 0.45)"
+                                d={`M0 0H${drawNatural.w}V${drawNatural.h}H0Z M${points.map((pt) => `${pt.x} ${pt.y}`).join(" L")}Z`}
                                 fillRule="evenodd"
+                                style={{ fill: "var(--surface-alt)" }}
                               />
-                              <rect
+                              <polygon
                                 data-manga-frame="true"
-                                x={mask.x}
-                                y={mask.y}
-                                width={mask.w}
-                                height={mask.h}
+                                points={pts}
                                 fill="none"
                                 stroke="#000"
                                 strokeWidth={frame}
                               />
+                              {points.map((pt, i) => (
+                                <rect
+                                  key={i}
+                                  data-manga-vertex={i}
+                                  aria-label={`全体マスク頂点 ${i + 1}`}
+                                  x={pt.x - handle / 2}
+                                  y={pt.y - handle / 2}
+                                  width={handle}
+                                  height={handle}
+                                  fill="#fff"
+                                  stroke="#000"
+                                  strokeWidth={frame}
+                                  style={{ cursor: "grab" }}
+                                />
+                              ))}
                             </>
                           );
                         })()}
@@ -17986,8 +18035,8 @@ export function App() {
                     >
                       <span className="flex items-center px-3 text-xs">
                         全体マスク
-                        {mangaMask && drawNatural
-                          ? ` (${mangaMask.x}, ${mangaMask.y}) ${mangaMask.w}x${mangaMask.h}`
+                        {mangaMask
+                          ? ` ${mangaMask.map((pt) => `(${pt.x},${pt.y})`).join(" ")}`
                           : "（全体）"}
                       </span>
                       <button
