@@ -16334,6 +16334,10 @@ export function App() {
                           touchAction: "none",
                           cursor: "move",
                           zIndex: 15,
+                          // The panel frame may extend beyond
+                          // the image (keim 2026-12-19): render
+                          // and hit-test outside the image box.
+                          overflow: "visible",
                         }}
                         onPointerDown={(e) => {
                           e.stopPropagation();
@@ -16443,8 +16447,24 @@ export function App() {
                           const pts = points
                             .map((pt) => `${pt.x},${pt.y}`)
                             .join(" ");
+                          const checker = Math.max(
+                            8,
+                            Math.round(drawNatural.w / 48),
+                          );
                           return (
                             <>
+                              <defs>
+                                <pattern
+                                  id="manga-checker"
+                                  width={checker * 2}
+                                  height={checker * 2}
+                                  patternUnits="userSpaceOnUse"
+                                >
+                                  <rect width={checker * 2} height={checker * 2} fill="#f0f0f0" />
+                                  <rect width={checker} height={checker} fill="#c6c6c6" />
+                                  <rect x={checker} y={checker} width={checker} height={checker} fill="#c6c6c6" />
+                                </pattern>
+                              </defs>
                               {/* Outside the panel is not
                                   rendered: the background shows,
                                   as in the final cut-out
@@ -16453,6 +16473,17 @@ export function App() {
                                 d={`M0 0H${drawNatural.w}V${drawNatural.h}H0Z M${points.map((pt) => `${pt.x} ${pt.y}`).join(" L")}Z`}
                                 fillRule="evenodd"
                                 style={{ fill: "var(--surface-alt)" }}
+                              />
+                              {/* Inside the panel but outside the
+                                  image: transparent checkerboard,
+                                  for placing the image in the
+                                  panel before outpainting
+                                  (keim 2026-12-19). */}
+                              <path
+                                data-manga-checker="true"
+                                d={`M${points.map((pt) => `${pt.x} ${pt.y}`).join(" L")}Z M0 0H${drawNatural.w}V${drawNatural.h}H0Z`}
+                                fill="url(#manga-checker)"
+                                fillRule="evenodd"
                               />
                               <polygon
                                 data-manga-frame="true"
