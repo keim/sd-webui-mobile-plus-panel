@@ -10434,17 +10434,11 @@ export function App() {
     pctx.globalCompositeOperation = "source-over";
     pctx.clearRect(0, 0, pool.width, pool.height);
     pctx.save();
-    if (panelMask) {
-      pctx.beginPath();
-      panelMask.forEach((pt, i) => {
-        const x = pt.x - bb.minX;
-        const y = pt.y - bb.minY;
-        if (i === 0) pctx.moveTo(x, y);
-        else pctx.lineTo(x, y);
-      });
-      pctx.closePath();
-      pctx.clip();
-    }
+    // Compositing range = the whole mask bbox rectangle
+    // (keim 2026-12-19), not the panel polygon.
+    pctx.beginPath();
+    pctx.rect(0, 0, bb.maxX - bb.minX, bb.maxY - bb.minY);
+    pctx.clip();
     pctx.translate(-bb.minX, -bb.minY);
     compositeDrawLayers(pctx, canvas.width, canvas.height);
     pctx.restore();
@@ -16898,13 +16892,20 @@ export function App() {
                             (a + b) / 2;
                           return (
                             <>
-                              {/* Compositing order (keim
-                                  2026-12-19): layers composite
-                                  first, then this mask cuts the
-                                  result out LAST — outside the
-                                  panel the background shows. */}
+                              {/* Compositing range (keim
+                                  2026-12-19): the WHOLE mask
+                                  bounding box — layers composite
+                                  over the full bbox rectangle,
+                                  and only outside the bbox does
+                                  the background show. The panel
+                                  polygon itself is just the
+                                  black frame. */}
                               <path
-                                d={`M${-extent} ${-extent}H${extent}V${extent}H${-extent}Z M${points.map((pt) => `${pt.x} ${pt.y}`).join(" L")}Z`}
+                                data-panel-outside="true"
+                                d={(() => {
+                                  const bb = panelMaskBBox(points, drawNatural);
+                                  return `M${-extent} ${-extent}H${extent}V${extent}H${-extent}Z M${bb.minX} ${bb.minY}H${bb.maxX}V${bb.maxY}H${bb.minX}Z`;
+                                })()}
                                 fillRule="evenodd"
                                 style={{ fill: "var(--surface-alt)" }}
                                 pointerEvents="none"
