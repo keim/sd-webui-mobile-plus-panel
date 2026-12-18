@@ -525,6 +525,14 @@ export interface Actions {
       checkpoints: { name: string; size: number }[];
       loras: { name: string; size: number }[];
       hasApiKey: boolean;
+      downloads: {
+        kind: "checkpoint" | "lora";
+        name: string;
+        downloaded: number;
+        total: number;
+        status: "downloading" | "done" | "error";
+        error?: string | null;
+      }[];
     };
   };
   deleteModelFile: {
@@ -535,14 +543,29 @@ export interface Actions {
     request: { apiKey: string };
     response: { ok: boolean; hasApiKey: boolean };
   };
-  importCivitai: {
+  civitaiVersions: {
     request: { url: string };
+    response: {
+      ok: boolean;
+      error?: string | null;
+      modelName?: string;
+      kind?: "checkpoint" | "lora";
+      versions?: {
+        id: number;
+        name: string;
+        createdAt: string;
+        fileName: string;
+        sizeKB: number;
+      }[];
+    };
+  };
+  startCivitaiImport: {
+    request: { versionId: number };
     response: {
       ok: boolean;
       error?: string | null;
       kind?: string;
       name?: string;
-      size?: number;
     };
   };
 }

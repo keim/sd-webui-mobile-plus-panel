@@ -585,6 +585,22 @@ const ACTIONS = {
       { name: "comiclo-xl-pony.safetensors", size: 228000000 },
     ],
     hasApiKey: Boolean(state.civitaiApiKey),
+    downloads: (() => {
+      const list = state.modelDownloads ?? [];
+      const out = list.map(({ ticks, ...d }) => d);
+      for (const d of list) {
+        if (d.status === "downloading") {
+          d.ticks += 1;
+          d.downloaded = Math.min(d.total, d.downloaded + 250000);
+          if (d.downloaded >= d.total) {
+            d.status = "done";
+            (state.modelCheckpoints ??= []).push({ name: d.name, size: d.total });
+          }
+        }
+      }
+      state.modelDownloads = list.filter((d) => d.status === "downloading");
+      return out;
+    })(),
   }),
   deleteModelFile: async (args) => {
     const list = args.kind === "lora" ? state.modelLoras : state.modelCheckpoints;
@@ -597,13 +613,25 @@ const ACTIONS = {
     state.civitaiApiKey = args.apiKey || "";
     return { ok: true, hasApiKey: Boolean(state.civitaiApiKey) };
   },
-  importCivitai: async (args) => {
+  civitaiVersions: async (args) => {
     if (!/civitai\.com\/models\/\d+/.test(args.url || "")) {
       return { ok: false, error: "Civitai のモデルURLを貼ってください。" };
     }
-    const name = "imported-model.safetensors";
-    (state.modelCheckpoints ??= []).push({ name, size: 1000000 });
-    return { ok: true, error: null, kind: "checkpoint", name, size: 1000000 };
+    return {
+      ok: true, error: null, modelName: "Imported Model", kind: "checkpoint",
+      versions: [
+        { id: 222, name: "v2.0", createdAt: "2026-12-01T00:00:00.000Z", fileName: "imported-model.safetensors", sizeKB: 1000 },
+        { id: 111, name: "v1.0", createdAt: "2026-11-01T00:00:00.000Z", fileName: "imported-model-v1.safetensors", sizeKB: 900 },
+      ],
+    };
+  },
+  startCivitaiImport: async (args) => {
+    const name = args.versionId === 111 ? "imported-model-v1.safetensors" : "imported-model.safetensors";
+    (state.modelDownloads ??= []).push({
+      kind: "checkpoint", name, downloaded: 500000, total: 1000000,
+      status: "downloading", error: null, ticks: 0,
+    });
+    return { ok: true, error: null, kind: "checkpoint", name };
   },
 
   setSaveIndex: async (args) => {

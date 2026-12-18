@@ -3098,10 +3098,28 @@ export function App() {
     checkpoints: { name: string; size: number }[];
     loras: { name: string; size: number }[];
     hasApiKey: boolean;
+    downloads: {
+      kind: "checkpoint" | "lora";
+      name: string;
+      downloaded: number;
+      total: number;
+      status: "downloading" | "done" | "error";
+      error?: string | null;
+    }[];
   } | null>(null);
+  const [versionPicker, setVersionPicker] = useState<{
+    modelName: string;
+    versions: {
+      id: number;
+      name: string;
+      createdAt: string;
+      fileName: string;
+      sizeKB: number;
+    }[];
+  } | null>(null);
+  const [checkingVersions, setCheckingVersions] = useState(false);
   const [civitaiUrl, setCivitaiUrl] = useState("");
   const [civitaiKeyText, setCivitaiKeyText] = useState("");
-  const [importingModel, setImportingModel] = useState(false);
   const [modelTabMsg, setModelTabMsg] = useState<string | null>(null);
   const [modelDeleteTarget, setModelDeleteTarget] = useState<{
     kind: "checkpoint" | "lora";
@@ -3116,6 +3134,15 @@ export function App() {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab, paramTab]);
+  const hasActiveDownload = (modelFiles?.downloads ?? []).some(
+    (d) => d.status === "downloading",
+  );
+  useEffect(() => {
+    if (!hasActiveDownload) return;
+    const timer = window.setInterval(reloadModelFiles, 1000);
+    return () => window.clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hasActiveDownload]);
   // 加工 button entry (keim 2026-12-15): new layer + draw tool.
   const processDrawEntryRef = useRef(false);
   const openProcessForDraw = () => {
@@ -18248,7 +18275,7 @@ export function App() {
             className="relative grid h-full min-h-0 min-w-0"
             style={{
               gridTemplateRows:
-                paramTab === "template" ? "1fr auto auto auto" : "1fr auto auto",
+                paramTab === "global" ? "1fr auto auto" : "1fr auto auto auto",
               gridTemplateColumns: "minmax(0, 1fr)",
             }}
           >
@@ -18325,51 +18352,6 @@ export function App() {
                 it. */}
             {paramTab === "model" && (
             <div className="mb-2">
-              {/* Import row (keim 2026-12-18): Civitai URL +
-                  import button at 2:1; the API key entry sits
-                  below it (the URL needs its own field). */}
-              <div className="grid gap-2" style={{ gridTemplateColumns: "2fr 1fr" }}>
-                <input
-                  aria-label="Civitai URL"
-                  placeholder="Civitai モデルURL"
-                  value={civitaiUrl}
-                  onChange={(e) => setCivitaiUrl(e.target.value)}
-                  className={inputCls}
-                />
-                <button
-                  type="button"
-                  disabled={importingModel || !civitaiUrl.trim()}
-                  onClick={() => {
-                    setImportingModel(true);
-                    setModelTabMsg("ダウンロード中…（最新版）");
-                    void api
-                      .importCivitai({ url: civitaiUrl.trim() })
-                      .then((r) => {
-                        setModelTabMsg(
-                          r.ok
-                            ? `インポート完了: ${r.name}`
-                            : (r.error ?? "インポートに失敗しました。"),
-                        );
-                        if (r.ok) {
-                          setCivitaiUrl("");
-                          reloadModelFiles();
-                        }
-                      })
-                      .catch((e) =>
-                        setModelTabMsg(`インポートに失敗しました: ${String(e)}`),
-                      )
-                      .finally(() => setImportingModel(false));
-                  }}
-                  className="border px-2.5 py-1.5 text-sm font-medium rounded-[var(--radius)] disabled:opacity-40"
-                  style={{
-                    color: "var(--accent-text)",
-                    backgroundColor: "var(--accent)",
-                    borderColor: "var(--accent)",
-                  }}
-                >
-                  {importingModel ? "取得中…" : "インポート"}
-                </button>
-              </div>
               <label htmlFor="civitai-api-key" className={labelCls}>
                 Civitai APIキー{modelFiles?.hasApiKey ? "（設定済み）" : "（未設定）"}
               </label>
@@ -18404,15 +18386,64 @@ export function App() {
                 <div key={kind} className="mt-3">
                   <span className={labelCls}>{heading}</span>
                   <div className="grid gap-1">
-                    {items.length === 0 && (
-                      <p className="text-xs text-[var(--dim)]">なし</p>
-                    )}
+                    {(modelFiles?.downloads ?? [])
+                      .filter((d) => d.kind === kind)
+                      .map((d) => {
+                        const pct =
+                          d.total > 0
+                            ? Math.min(
+                                100,
+                                Math.floor((d.downloaded / d.total) * 100),
+                              )
+                            : 0;
+                        return (
+                          <div
+                            key={`dl-${d.name}`}
+                            className="relative overflow-hidden border border-[var(--border)] px-2 py-1.5 rounded-[var(--radius)]"
+                            style={{ backgroundColor: "var(--surface)" }}
+                          >
+                            <div className="flex items-center gap-2">
+                              <span className="min-w-0 flex-1 truncate text-sm">
+                                {d.name}
+                              </span>
+                              <span className={`shrink-0 text-xs text-[var(--dim)] ${MONO}`}>
+                                {d.status === "error"
+                                  ? "エラー"
+                                  : `${pct}%`}
+                              </span>
+                            </div>
+                            <div
+                              aria-label={`${d.name}のダウンロード進捗`}
+                              className="absolute bottom-0 left-0"
+                              style={{
+                                height: "3px",
+                                width: `${pct}%`,
+                                backgroundColor: "#dc2626",
+                              }}
+                            />
+                          </div>
+                        );
+                      })}
+                    {items.length === 0 &&
+                      !(modelFiles?.downloads ?? []).some(
+                        (d) => d.kind === kind,
+                      ) && (
+                        <p className="text-xs text-[var(--dim)]">なし</p>
+                      )}
                     {items.map((item) => (
                       <div
                         key={item.name}
                         className="flex items-center gap-2 border border-[var(--border)] px-2 py-1.5 rounded-[var(--radius)]"
                         style={{ backgroundColor: "var(--surface)" }}
                       >
+                        <span className="min-w-0 flex-1 truncate text-sm">
+                          {item.name}
+                        </span>
+                        <span className={`shrink-0 text-xs text-[var(--dim)] ${MONO}`}>
+                          {item.size >= 1024 ** 3
+                            ? `${(item.size / 1024 ** 3).toFixed(1)}GB`
+                            : `${Math.round(item.size / 1024 ** 2)}MB`}
+                        </span>
                         <button
                           type="button"
                           aria-label={`${item.name}を削除`}
@@ -18428,14 +18459,6 @@ export function App() {
                             <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
                           </svg>
                         </button>
-                        <span className="min-w-0 flex-1 truncate text-sm">
-                          {item.name}
-                        </span>
-                        <span className={`shrink-0 text-xs text-[var(--dim)] ${MONO}`}>
-                          {item.size >= 1024 ** 3
-                            ? `${(item.size / 1024 ** 3).toFixed(1)}GB`
-                            : `${Math.round(item.size / 1024 ** 2)}MB`}
-                        </span>
                       </div>
                     ))}
                   </div>
@@ -18673,6 +18696,54 @@ export function App() {
               </div>
               </div>
             )}
+            {paramTab === "model" && (
+              <div
+                className="grid gap-2 border-t border-[var(--border)] bg-[var(--surface)] px-3 py-2"
+                style={{ gridTemplateColumns: "2fr 1fr" }}
+              >
+                <input
+                  aria-label="Civitai URL"
+                  placeholder="Civitai モデルURL"
+                  value={civitaiUrl}
+                  onChange={(e) => setCivitaiUrl(e.target.value)}
+                  className={inputCls}
+                />
+                <button
+                  type="button"
+                  disabled={checkingVersions || !civitaiUrl.trim()}
+                  onClick={() => {
+                    setCheckingVersions(true);
+                    setModelTabMsg(null);
+                    void api
+                      .civitaiVersions({ url: civitaiUrl.trim() })
+                      .then((r) => {
+                        if (r.ok && r.versions) {
+                          setVersionPicker({
+                            modelName: r.modelName ?? "",
+                            versions: r.versions,
+                          });
+                        } else {
+                          setModelTabMsg(
+                            r.error ?? "バージョン確認に失敗しました。",
+                          );
+                        }
+                      })
+                      .catch((e) =>
+                        setModelTabMsg(`バージョン確認に失敗しました: ${String(e)}`),
+                      )
+                      .finally(() => setCheckingVersions(false));
+                  }}
+                  className="border px-2.5 py-1.5 text-sm font-medium rounded-[var(--radius)] disabled:opacity-40"
+                  style={{
+                    color: "var(--accent-text)",
+                    backgroundColor: "var(--accent)",
+                    borderColor: "var(--accent)",
+                  }}
+                >
+                  {checkingVersions ? "確認中…" : "インポート"}
+                </button>
+              </div>
+            )}
             <div
               role="tablist"
               aria-label="設定タブ"
@@ -18743,6 +18814,73 @@ export function App() {
             リロード
           </button>
             </div>
+            {versionPicker && (
+              <div
+                className="fixed inset-0 z-50 flex items-center justify-center px-4"
+                style={{ background: "rgba(0, 0, 0, 0.45)" }}
+                role="dialog"
+                aria-modal="true"
+                aria-label="バージョン選択"
+              >
+                <div className="w-full max-w-sm border border-[var(--border)] bg-[var(--surface)] p-5 rounded-[var(--radius)]">
+                  <h3 className="text-base font-semibold">
+                    {versionPicker.modelName || "バージョンを選択"}
+                  </h3>
+                  <div className="mt-3 grid max-h-[50vh] gap-1 overflow-y-auto">
+                    {versionPicker.versions.map((v) => (
+                      <button
+                        key={v.id}
+                        type="button"
+                        aria-label={`バージョン ${v.name} をダウンロード`}
+                        onClick={() => {
+                          setVersionPicker(null);
+                          void api
+                            .startCivitaiImport({ versionId: v.id })
+                            .then((r) => {
+                              setModelTabMsg(
+                                r.ok
+                                  ? `ダウンロード開始: ${r.name}`
+                                  : (r.error ?? "開始に失敗しました。"),
+                              );
+                              if (r.ok) {
+                                setCivitaiUrl("");
+                                reloadModelFiles();
+                              }
+                            })
+                            .catch((e) =>
+                              setModelTabMsg(`開始に失敗しました: ${String(e)}`),
+                            );
+                        }}
+                        className="border border-[var(--border)] px-3 py-2 text-left rounded-[var(--radius)]"
+                        style={{ backgroundColor: "var(--surface)" }}
+                      >
+                        <span className="block truncate text-sm font-medium">
+                          {v.name}
+                        </span>
+                        <span className={`block truncate text-xs text-[var(--dim)] ${MONO}`}>
+                          {v.fileName} /{" "}
+                          {v.sizeKB >= 1024 * 1024
+                            ? `${(v.sizeKB / 1024 / 1024).toFixed(1)}GB`
+                            : `${Math.round(v.sizeKB / 1024)}MB`}
+                          {v.createdAt
+                            ? ` / ${v.createdAt.slice(0, 10)}`
+                            : ""}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                  <button
+                    type="button"
+                    aria-label="バージョン選択をキャンセル"
+                    onClick={() => setVersionPicker(null)}
+                    className="mt-4 w-full border px-3 py-2 text-sm font-medium rounded-[var(--radius)]"
+                    style={{ borderColor: "var(--border)", backgroundColor: "var(--surface)" }}
+                  >
+                    キャンセル
+                  </button>
+                </div>
+              </div>
+            )}
             {modelDeleteTarget && (
               <div
                 className="fixed inset-0 z-50 flex items-center justify-center px-4"
