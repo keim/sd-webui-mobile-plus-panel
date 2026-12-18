@@ -3091,7 +3091,31 @@ export function App() {
   // output history ("output") and the saved-image list ("saved").
   // Pane-local state only — not part of the hub navigation.
   const [historyTab, setHistoryTab] = useState<"output" | "saved" | "uploads" | "downloaded" | "trash">("output");
-  const [paramTab, setParamTab] = useState<"template" | "generate" | "other">("template");
+  const [paramTab, setParamTab] = useState<"template" | "model" | "global">("template");
+  // Model tab (keim 2026-12-18): checkpoint / LoRA file lists,
+  // Civitai URL import (latest version), API key entry.
+  const [modelFiles, setModelFiles] = useState<{
+    checkpoints: { name: string; size: number }[];
+    loras: { name: string; size: number }[];
+    hasApiKey: boolean;
+  } | null>(null);
+  const [civitaiUrl, setCivitaiUrl] = useState("");
+  const [civitaiKeyText, setCivitaiKeyText] = useState("");
+  const [importingModel, setImportingModel] = useState(false);
+  const [modelTabMsg, setModelTabMsg] = useState<string | null>(null);
+  const [modelDeleteTarget, setModelDeleteTarget] = useState<{
+    kind: "checkpoint" | "lora";
+    name: string;
+  } | null>(null);
+  const reloadModelFiles = () => {
+    void api.listModelFiles({}).then(setModelFiles).catch(() => {});
+  };
+  useEffect(() => {
+    if (tab === "parameters" && paramTab === "model") {
+      reloadModelFiles();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab, paramTab]);
   // 加工 button entry (keim 2026-12-15): new layer + draw tool.
   const processDrawEntryRef = useRef(false);
   const openProcessForDraw = () => {
@@ -11278,15 +11302,19 @@ export function App() {
     syncTemplateFields(copy);
   }
 
-  // Delete the active template (after the confirmation dialog):
-  // the first remaining template becomes active.
+  // Delete the active template (after the confirmation dialog).
   function deleteTemplate() {
     if (templates.length <= 1) return;
     markSettingsImmediate();
+    const idx = templates.findIndex(
+      (t) => t.title === activeTemplate.title,
+    );
     const remaining = templates.filter(
       (t) => t.title !== activeTemplate.title,
     );
-    const next = remaining[0]!;
+    // The template above the deleted one becomes active, or
+    // the one below when there is none above (keim 2026-12-18).
+    const next = templates[idx - 1] ?? templates[idx + 1]!;
     setTemplates(remaining);
     setActiveTitle(next.title);
     setNegativePrompt(next.negativePrompt);
@@ -18295,41 +18323,124 @@ export function App() {
                 server on blur via setSaveIndex. Not a per-model
                 setting — the reset button below does not touch
                 it. */}
-            {paramTab === "other" && (
+            {paramTab === "model" && (
             <div className="mb-2">
-              <label htmlFor="save-index" className={labelCls}>現在の保存インデクス値</label>
+              {/* Import row (keim 2026-12-18): Civitai URL +
+                  import button at 2:1; the API key entry sits
+                  below it (the URL needs its own field). */}
+              <div className="grid gap-2" style={{ gridTemplateColumns: "2fr 1fr" }}>
+                <input
+                  aria-label="Civitai URL"
+                  placeholder="Civitai モデルURL"
+                  value={civitaiUrl}
+                  onChange={(e) => setCivitaiUrl(e.target.value)}
+                  className={inputCls}
+                />
+                <button
+                  type="button"
+                  disabled={importingModel || !civitaiUrl.trim()}
+                  onClick={() => {
+                    setImportingModel(true);
+                    setModelTabMsg("ダウンロード中…（最新版）");
+                    void api
+                      .importCivitai({ url: civitaiUrl.trim() })
+                      .then((r) => {
+                        setModelTabMsg(
+                          r.ok
+                            ? `インポート完了: ${r.name}`
+                            : (r.error ?? "インポートに失敗しました。"),
+                        );
+                        if (r.ok) {
+                          setCivitaiUrl("");
+                          reloadModelFiles();
+                        }
+                      })
+                      .catch((e) =>
+                        setModelTabMsg(`インポートに失敗しました: ${String(e)}`),
+                      )
+                      .finally(() => setImportingModel(false));
+                  }}
+                  className="border px-2.5 py-1.5 text-sm font-medium rounded-[var(--radius)] disabled:opacity-40"
+                  style={{
+                    color: "var(--accent-text)",
+                    backgroundColor: "var(--accent)",
+                    borderColor: "var(--accent)",
+                  }}
+                >
+                  {importingModel ? "取得中…" : "インポート"}
+                </button>
+              </div>
+              <label htmlFor="civitai-api-key" className={labelCls}>
+                Civitai APIキー{modelFiles?.hasApiKey ? "（設定済み）" : "（未設定）"}
+              </label>
               <input
-                id="save-index"
-                type="number"
-                inputMode="numeric"
-                min={0}
-                value={saveIndexText}
-                onChange={(e) => setSaveIndexText(e.target.value)}
-                onBlur={commitSaveIndex}
+                id="civitai-api-key"
+                type="password"
+                autoComplete="off"
+                placeholder={modelFiles?.hasApiKey ? "設定済み（変更時のみ入力）" : "APIキーを入力"}
+                value={civitaiKeyText}
+                onChange={(e) => setCivitaiKeyText(e.target.value)}
+                onBlur={() => {
+                  if (!civitaiKeyText.trim()) return;
+                  void api
+                    .setCivitaiApiKey({ apiKey: civitaiKeyText.trim() })
+                    .then(() => {
+                      setCivitaiKeyText("");
+                      reloadModelFiles();
+                    })
+                    .catch(() => {});
+                }}
                 className={inputCls}
               />
-              <label htmlFor="downloaded-retention" className={labelCls}>ダウンロード履歴の保存期間（日）</label>
-              <input
-                id="downloaded-retention"
-                type="number"
-                inputMode="numeric"
-                min={1}
-                value={downloadedRetentionText}
-                onChange={(e) => setDownloadedRetentionText(e.target.value)}
-                onBlur={() => commitRetention("downloaded")}
-                className={inputCls}
-              />
-              <label htmlFor="trash-retention" className={labelCls}>ゴミ箱の保存期間（日）</label>
-              <input
-                id="trash-retention"
-                type="number"
-                inputMode="numeric"
-                min={1}
-                value={trashRetentionText}
-                onChange={(e) => setTrashRetentionText(e.target.value)}
-                onBlur={() => commitRetention("trash")}
-                className={inputCls}
-              />
+              {modelTabMsg && (
+                <p className="mt-1 text-xs" role="status">{modelTabMsg}</p>
+              )}
+              {(
+                [
+                  ["checkpoint", "モデル", modelFiles?.checkpoints ?? []],
+                  ["lora", "LoRA", modelFiles?.loras ?? []],
+                ] as const
+              ).map(([kind, heading, items]) => (
+                <div key={kind} className="mt-3">
+                  <span className={labelCls}>{heading}</span>
+                  <div className="grid gap-1">
+                    {items.length === 0 && (
+                      <p className="text-xs text-[var(--dim)]">なし</p>
+                    )}
+                    {items.map((item) => (
+                      <div
+                        key={item.name}
+                        className="flex items-center gap-2 border border-[var(--border)] px-2 py-1.5 rounded-[var(--radius)]"
+                        style={{ backgroundColor: "var(--surface)" }}
+                      >
+                        <button
+                          type="button"
+                          aria-label={`${item.name}を削除`}
+                          onClick={() =>
+                            setModelDeleteTarget({ kind, name: item.name })
+                          }
+                          className="flex shrink-0 items-center justify-center"
+                          style={{ color: "var(--err)", width: "2rem", height: "2rem" }}
+                        >
+                          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                            <path d="M3 6h18" />
+                            <path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2" />
+                            <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+                          </svg>
+                        </button>
+                        <span className="min-w-0 flex-1 truncate text-sm">
+                          {item.name}
+                        </span>
+                        <span className={`shrink-0 text-xs text-[var(--dim)] ${MONO}`}>
+                          {item.size >= 1024 ** 3
+                            ? `${(item.size / 1024 ** 3).toFixed(1)}GB`
+                            : `${Math.round(item.size / 1024 ** 2)}MB`}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ))}
             </div>
             )}
             <div className="grid gap-2">
@@ -18393,7 +18504,7 @@ export function App() {
                 </button>
               </div>
               )}
-              {paramTab === "generate" && (
+              {paramTab === "global" && (
               <>
 
 
@@ -18470,13 +18581,65 @@ export function App() {
               </div>
               </>
               )}
-
             </div>
+            {paramTab === "global" && (
+            <div className="mb-2">
+              <label htmlFor="save-index" className={labelCls}>現在の保存インデクス値</label>
+              <input
+                id="save-index"
+                type="number"
+                inputMode="numeric"
+                min={0}
+                value={saveIndexText}
+                onChange={(e) => setSaveIndexText(e.target.value)}
+                onBlur={commitSaveIndex}
+                className={inputCls}
+              />
+              <label htmlFor="downloaded-retention" className={labelCls}>ダウンロード履歴の保存期間（日）</label>
+              <input
+                id="downloaded-retention"
+                type="number"
+                inputMode="numeric"
+                min={1}
+                value={downloadedRetentionText}
+                onChange={(e) => setDownloadedRetentionText(e.target.value)}
+                onBlur={() => commitRetention("downloaded")}
+                className={inputCls}
+              />
+              <label htmlFor="trash-retention" className={labelCls}>ゴミ箱の保存期間（日）</label>
+              <input
+                id="trash-retention"
+                type="number"
+                inputMode="numeric"
+                min={1}
+                value={trashRetentionText}
+                onChange={(e) => setTrashRetentionText(e.target.value)}
+                onBlur={() => commitRetention("trash")}
+                className={inputCls}
+              />
+            </div>
+            )}
             </div>
             {/* Tab area above the back row, fixed layout
                 (keim 2026-12-15). */}
             {paramTab === "template" && (
-              <div className="grid grid-cols-3 gap-2 border-t border-[var(--border)] bg-[var(--surface)] px-3 py-2">
+              <div className="grid gap-2 border-t border-[var(--border)] bg-[var(--surface)] px-3 py-2">
+                {/* Current-template combobox (keim 2026-12-18),
+                    linked with the main pane's template switch:
+                    both drive applyTemplate / activeTitle. */}
+                <select
+                  aria-label="現在のテンプレート"
+                  value={activeTitle}
+                  onChange={(e) => applyTemplate(e.target.value)}
+                  className={inputCls}
+                >
+                  {templates.map((t) => (
+                    <option key={t.title} value={t.title}>
+                      {t.title}
+                    </option>
+                  ))}
+                </select>
+              <div className="grid grid-cols-3 gap-2">
                 <button
                   type="button"
                   onClick={duplicateTemplate}
@@ -18508,6 +18671,7 @@ export function App() {
                   更新
                 </button>
               </div>
+              </div>
             )}
             <div
               role="tablist"
@@ -18517,8 +18681,8 @@ export function App() {
               {(
                 [
                   ["template", "テンプレート"],
-                  ["generate", "生成"],
-                  ["other", "その他"],
+                  ["model", "モデル"],
+                  ["global", "全体設定"],
                 ] as const
               ).map(([id, label]) => (
                 <button
@@ -18579,6 +18743,58 @@ export function App() {
             リロード
           </button>
             </div>
+            {modelDeleteTarget && (
+              <div
+                className="fixed inset-0 z-50 flex items-center justify-center px-4"
+                style={{ background: "rgba(0, 0, 0, 0.45)" }}
+                role="dialog"
+                aria-modal="true"
+                aria-label="モデル削除確認"
+              >
+                <div className="w-full max-w-sm border border-[var(--border)] bg-[var(--surface)] p-5 rounded-[var(--radius)]">
+                  <h3 className="text-base font-semibold">モデルを削除しますか？</h3>
+                  <p className="mt-2 break-all text-sm text-[var(--text)]">
+                    {modelDeleteTarget.name}
+                  </p>
+                  <div className="mt-4 flex flex-col gap-2">
+                    <button
+                      type="button"
+                      aria-label="モデル削除を実行"
+                      onClick={() => {
+                        const target = modelDeleteTarget;
+                        setModelDeleteTarget(null);
+                        void api
+                          .deleteModelFile(target)
+                          .then((r) => {
+                            setModelTabMsg(
+                              r.ok
+                                ? `削除しました: ${target.name}`
+                                : (r.error ?? "削除に失敗しました。"),
+                            );
+                            reloadModelFiles();
+                          })
+                          .catch((e) =>
+                            setModelTabMsg(`削除に失敗しました: ${String(e)}`),
+                          );
+                      }}
+                      className="border px-3 py-2 text-sm font-medium rounded-[var(--radius)]"
+                      style={{ color: "var(--err)", borderColor: "var(--err)", backgroundColor: "var(--surface)" }}
+                    >
+                      削除する
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="モデル削除をキャンセル"
+                      onClick={() => setModelDeleteTarget(null)}
+                      className="border px-3 py-2 text-sm font-medium rounded-[var(--radius)]"
+                      style={{ borderColor: "var(--border)", backgroundColor: "var(--surface)" }}
+                    >
+                      キャンセル
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
             {showTemplateLeaveConfirm && (
               <div
                 className="fixed inset-0 z-50 flex items-center justify-center px-4"

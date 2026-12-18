@@ -519,4 +519,30 @@ export interface Actions {
     request: { ids: number[] };
     response: { ok: boolean; deleted: number };
   };
+  listModelFiles: {
+    request: Record<string, never>;
+    response: {
+      checkpoints: { name: string; size: number }[];
+      loras: { name: string; size: number }[];
+      hasApiKey: boolean;
+    };
+  };
+  deleteModelFile: {
+    request: { kind: "checkpoint" | "lora"; name: string };
+    response: { ok: boolean; error?: string | null };
+  };
+  setCivitaiApiKey: {
+    request: { apiKey: string };
+    response: { ok: boolean; hasApiKey: boolean };
+  };
+  importCivitai: {
+    request: { url: string };
+    response: {
+      ok: boolean;
+      error?: string | null;
+      kind?: string;
+      name?: string;
+      size?: number;
+    };
+  };
 }

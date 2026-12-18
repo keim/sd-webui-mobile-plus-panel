@@ -36,6 +36,8 @@ const ACTION_TIMEOUTS: Record<string, number> = {
   // SD inpainting runs a full generation pass; allow for
   // slow first runs (checkpoint switch) on the instance.
   sdInpaint: 300_000,
+  // Civitai import downloads whole model files (GBs).
+  importCivitai: 1_800_000,
 };
 
 async function call(action: string, args: unknown): Promise<unknown> {

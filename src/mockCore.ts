@@ -569,6 +569,36 @@ const ACTIONS: Record<string, (args: Rec) => Promise<unknown>> = {
     if (args.trashDays != null) state.trashRetentionDays = args.trashDays;
     return { ok: true, error: null, downloadedDays: state.downloadedRetentionDays ?? 30, trashDays: state.trashRetentionDays ?? 30 };
   },
+  listModelFiles: async () => ({
+    checkpoints: state.modelCheckpoints ??= [
+      { name: "waiNSFWIllustrious_v140.safetensors", size: 6938040576 },
+      { name: "pornmasterPro_realismILV4.safetensors", size: 6938040576 },
+    ],
+    loras: state.modelLoras ??= [
+      { name: "comiclo-xl-pony.safetensors", size: 228000000 },
+    ],
+    hasApiKey: Boolean(state.civitaiApiKey),
+  }),
+  deleteModelFile: async (args) => {
+    const list = args.kind === "lora" ? state.modelLoras : state.modelCheckpoints;
+    const idx = (list ?? []).findIndex((m: { name: string }) => m.name === args.name);
+    if (idx < 0) return { ok: false, error: "ファイルが見つかりません。" };
+    list.splice(idx, 1);
+    return { ok: true, error: null };
+  },
+  setCivitaiApiKey: async (args) => {
+    state.civitaiApiKey = args.apiKey || "";
+    return { ok: true, hasApiKey: Boolean(state.civitaiApiKey) };
+  },
+  importCivitai: async (args) => {
+    if (!/civitai\.com\/models\/\d+/.test(args.url || "")) {
+      return { ok: false, error: "Civitai のモデルURLを貼ってください。" };
+    }
+    const name = "imported-model.safetensors";
+    (state.modelCheckpoints ??= []).push({ name, size: 1000000 });
+    return { ok: true, error: null, kind: "checkpoint", name, size: 1000000 };
+  },
+
   setSaveIndex: async (args) => {
     if (!Number.isInteger(args.index) || args.index < 0 || args.index > 999999999) {
       return { ok: false, error: "保存インデクスは 0 以上の整数で指定してください。" };
