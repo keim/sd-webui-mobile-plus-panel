@@ -10552,8 +10552,32 @@ export function App() {
   }
 
   // Port of CandidateOperations.show: derive the current word from the
-  // cursor position and refresh the candidate buttons.
+  // cursor position and refresh the candidate buttons. The previous
+  // prompt + cursor are remembered (keim 2026-12-18): when the same
+  // prompt comes again, the score calculation is skipped.
+  const lastCandidateInputRef = useRef<{
+    text: string;
+    cursor: number;
+    dictionary: unknown;
+    tagDict: unknown;
+  } | null>(null);
   useEffect(() => {
+    const last = lastCandidateInputRef.current;
+    if (
+      last &&
+      last.text === activeText &&
+      last.cursor === cursorPos &&
+      last.dictionary === dictionary &&
+      last.tagDict === tagDict
+    ) {
+      return;
+    }
+    lastCandidateInputRef.current = {
+      text: activeText,
+      cursor: cursorPos,
+      dictionary,
+      tagDict,
+    };
     const cursor = matchWordAtPosition(activeText, cursorPos, -1);
     if (!cursor) {
       setCandidates([]);
@@ -14758,7 +14782,7 @@ export function App() {
   ) : editorPopup === "style" ? (
     <div className={popupPanelCompactCls} role="dialog" aria-label="調整設定">
       {styleParams.length === 0 ? (
-        <p className="text-sm text-[var(--dim)]">
+        <p className="text-xs text-[var(--dim)]">
           テンプレートにパラメータがありません。
         </p>
       ) : (
@@ -14766,7 +14790,7 @@ export function App() {
           if (p.kind === "choice") {
             const v = templateValues[p.key];
             return (
-              <div key={p.key} className={i > 0 ? "mt-1.5" : undefined}>
+              <div key={p.key} className={i > 0 ? "mt-1" : undefined}>
                 <div
                   className="flex flex-wrap gap-1"
                   role="group"
@@ -14799,7 +14823,7 @@ export function App() {
                             return { ...prev, [p.key]: cur === opt ? "" : opt };
                           });
                         }}
-                        className="px-2 py-1 text-sm"
+                        className="px-1.5 py-0.5 text-xs"
                         style={{
                           border: "1px solid var(--border)",
                           ...(selected
@@ -14818,10 +14842,10 @@ export function App() {
           const rawVal = templateValues[p.label];
           const sliderVal = typeof rawVal === "number" ? rawVal : p.def;
           return (
-            <div key={p.label} className={i > 0 ? "mt-1.5" : undefined}>
+            <div key={p.label} className={i > 0 ? "mt-1" : undefined}>
               <label
                 htmlFor={`style-param-${i}`}
-                className="flex items-center justify-between text-sm"
+                className="flex items-center justify-between text-xs"
               >
                 <span>{p.label}</span>
                 <span className={MONO}>
@@ -14843,7 +14867,7 @@ export function App() {
                   }))
                 }
                 onBlur={flushSettingsSave}
-                className="w-full"
+                className="block h-4 w-full"
               />
             </div>
           );
@@ -18752,7 +18776,7 @@ export function App() {
                   placeholder="Civitai モデルURL"
                   value={civitaiUrl}
                   onChange={(e) => setCivitaiUrl(e.target.value)}
-                  className={inputCls}
+                  className={`${inputCls} text-xs`}
                 />
                 <button
                   type="button"
@@ -18779,7 +18803,7 @@ export function App() {
                       )
                       .finally(() => setCheckingVersions(false));
                   }}
-                  className="border px-2.5 py-1.5 text-sm font-medium rounded-[var(--radius)] disabled:opacity-40"
+                  className="whitespace-nowrap border px-2 py-1.5 text-xs font-medium rounded-[var(--radius)] disabled:opacity-40"
                   style={{
                     color: "var(--accent-text)",
                     backgroundColor: "var(--accent)",
@@ -18792,7 +18816,7 @@ export function App() {
                   type="button"
                   aria-label="Civitai APIキー設定"
                   onClick={() => setApiKeyPopupOpen(true)}
-                  className="border px-2.5 py-1.5 text-sm font-medium rounded-[var(--radius)]"
+                  className="whitespace-nowrap border px-2 py-1.5 text-xs font-medium rounded-[var(--radius)]"
                   style={{ borderColor: "var(--border)", backgroundColor: "var(--surface)" }}
                 >
                   APIキー
