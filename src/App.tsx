@@ -3474,9 +3474,14 @@ export function App() {
   // display fit must not — otherwise the composited image
   // recenters under the pointer. Frozen at drag start,
   // released on drop (with the capacity allocation).
-  const [panelDisplayFreeze, setPanelDisplayFreeze] = useState<{
-    bbox: { minX: number; minY: number; maxX: number; maxY: number };
-    logical: { w: number; h: number };
+  // Fixed page-to-screen anchor for the layer tool (keim
+  // 2026-12-19): set once on entering the layer tool from
+  // the then-current logical fit; mask drags/drops expand
+  // the logical frame around it without moving the image.
+  const [panelDisplayAnchor, setPanelDisplayAnchor] = useState<{
+    scale: number;
+    ox: number;
+    oy: number;
   } | null>(null);
   // Allocate the compositing bitmap in 512px units. Grow
   // only unless `shrink` (layer-tool enter/exit). Called on
@@ -4144,6 +4149,25 @@ export function App() {
     if (tab === "process") renderDrawBBoxOverlay();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [processZoom.transform, processBox, drawLayers, activeDrawLayerId, tab, cropOpen, layerOpen, inpaintFunc, outpaintPreview, panelMask]);
+  useEffect(() => {
+    if (!layerOpen) {
+      if (panelDisplayAnchor) setPanelDisplayAnchor(null);
+      return;
+    }
+    if (panelDisplayAnchor || !processBox || !drawNatural) return;
+    const bb = panelMaskBBox(panelMask, drawNatural);
+    const logical = panelLogicalSize(panelMask, drawNatural);
+    const scale = Math.min(
+      processBox.w / logical.w,
+      processBox.h / logical.h,
+    );
+    setPanelDisplayAnchor({
+      scale,
+      ox: (processBox.w - logical.w * scale) / 2 - bb.minX * scale,
+      oy: (processBox.h - logical.h * scale) / 2 - bb.minY * scale,
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [layerOpen, processBox, drawNatural, panelDisplayAnchor]);
   useEffect(() => {
     if (tab === "process") paintUpperDrawLayers();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -14858,12 +14882,12 @@ export function App() {
   // Logical image size = panel mask bbox (min 512, process
   // pane only); the layer canvases keep source coordinates,
   // mapped into the logical frame by contentRect below.
-  const panelBBox =
-    panelDisplayFreeze?.bbox ??
-    (drawNatural ? panelMaskBBox(panelMask, drawNatural) : null);
-  const panelLogical =
-    panelDisplayFreeze?.logical ??
-    (drawNatural ? panelLogicalSize(panelMask, drawNatural) : null);
+  const panelBBox = drawNatural
+    ? panelMaskBBox(panelMask, drawNatural)
+    : null;
+  const panelLogical = drawNatural
+    ? panelLogicalSize(panelMask, drawNatural)
+    : null;
   const displayBase = outpaintPreview ?? panelLogical;
   const displayNatural = displayBase
     ? {
@@ -14871,7 +14895,20 @@ export function App() {
         h: displayBase.h + outpaintMargin * 2,
       }
     : null;
-  if (processBox && displayNatural && processBox.w > 0 && processBox.h > 0) {
+  if (
+    panelDisplayAnchor &&
+    panelBBox &&
+    panelLogical &&
+    !outpaintPreview &&
+    !outpaintMargin
+  ) {
+    drawRect = {
+      left: panelDisplayAnchor.ox + panelBBox.minX * panelDisplayAnchor.scale,
+      top: panelDisplayAnchor.oy + panelBBox.minY * panelDisplayAnchor.scale,
+      w: panelLogical.w * panelDisplayAnchor.scale,
+      h: panelLogical.h * panelDisplayAnchor.scale,
+    };
+  } else if (processBox && displayNatural && processBox.w > 0 && processBox.h > 0) {
     const aspect = displayNatural.w / displayNatural.h;
     let w = processBox.w;
     let h = w / aspect;
@@ -14903,17 +14940,24 @@ export function App() {
           w: (drawNatural.w / displayNatural.w) * drawRect.w,
           h: (drawNatural.h / displayNatural.h) * drawRect.h,
         }
-      : drawRect && drawNatural && panelBBox && panelLogical
+      : panelDisplayAnchor && drawNatural && !outpaintPreview && !outpaintMargin
         ? {
-            left:
-              drawRect.left -
-              (panelBBox.minX / panelLogical.w) * drawRect.w,
-            top:
-              drawRect.top -
-              (panelBBox.minY / panelLogical.h) * drawRect.h,
-            w: (drawNatural.w / panelLogical.w) * drawRect.w,
-            h: (drawNatural.h / panelLogical.h) * drawRect.h,
+            left: panelDisplayAnchor.ox,
+            top: panelDisplayAnchor.oy,
+            w: drawNatural.w * panelDisplayAnchor.scale,
+            h: drawNatural.h * panelDisplayAnchor.scale,
           }
+        : drawRect && drawNatural && panelBBox && panelLogical
+          ? {
+              left:
+                drawRect.left -
+                (panelBBox.minX / panelLogical.w) * drawRect.w,
+              top:
+                drawRect.top -
+                (panelBBox.minY / panelLogical.h) * drawRect.h,
+              w: (drawNatural.w / panelLogical.w) * drawRect.w,
+              h: (drawNatural.h / panelLogical.h) * drawRect.h,
+            }
         : (drawRect ?? { left: 0, top: 0, w: 0, h: 0 });
   const previewRect =
     drawRect && displayNatural && outpaintMargin
@@ -16692,10 +16736,6 @@ export function App() {
                             index: Number(vertexAttr ?? edgeAttr ?? 0),
                           };
                           if (!panelMask) setPanelMask(points);
-                          setPanelDisplayFreeze({
-                            bbox: panelMaskBBox(points, drawNatural),
-                            logical: panelLogicalSize(points, drawNatural),
-                          });
                           try {
                             (e.currentTarget as Element).setPointerCapture?.(
                               e.pointerId,
@@ -16823,14 +16863,12 @@ export function App() {
                             e.pointerId
                           ) {
                             panelMaskDragRef.current = null;
-                            setPanelDisplayFreeze(null);
                             // Allocation on drop only (grow).
                             ensurePanelCapacity(panelMask, false);
                           }
                         }}
                         onPointerCancel={() => {
                           panelMaskDragRef.current = null;
-                          setPanelDisplayFreeze(null);
                         }}
                       >
                         {(() => {
@@ -18378,7 +18416,7 @@ export function App() {
                       </div>
                     </div>
                     <div
-                      className="absolute inset-x-0 z-10 border-t border-[var(--border)] bg-[var(--surface)]"
+                      className="absolute inset-x-0 z-[18] border-t border-[var(--border)] bg-[var(--surface)]"
                       role="group"
                       aria-label="レイヤーパネル"
                       style={{ bottom: "4.25rem" }}
