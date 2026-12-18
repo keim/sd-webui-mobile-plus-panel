@@ -389,6 +389,84 @@ function affineFromQuads(src: LayerQuad, dst: LayerQuad): AffineMatrix | null {
   return { a: sx.p, c: sx.q, e: sx.r, b: sy.p, d: sy.q, f: sy.r };
 }
 
+// Panel-layer drag points (keim 2026-12-19): the manga
+// tool's composited image moves like a layer-tool layer —
+// 9 points on its bbox (4 corners, 4 edge midpoints, and
+// the rotation point above the top midpoint). The quad is
+// the image rect's destination; handles sit on the quad's
+// axis-aligned bbox, exactly as the layer tool's do.
+function mangaLayerHandlePoint(
+  handle: string,
+  b: DrawBBox,
+  rotDist: number,
+): QuadPoint {
+  const midX = (b.minX + b.maxX) / 2;
+  const midY = (b.minY + b.maxY) / 2;
+  switch (handle) {
+    case "nw": return { x: b.minX, y: b.minY };
+    case "ne": return { x: b.maxX, y: b.minY };
+    case "se": return { x: b.maxX, y: b.maxY };
+    case "sw": return { x: b.minX, y: b.maxY };
+    case "n": return { x: midX, y: b.minY };
+    case "s": return { x: midX, y: b.maxY };
+    case "w": return { x: b.minX, y: midY };
+    case "e": return { x: b.maxX, y: midY };
+    default: return { x: midX, y: b.minY - rotDist };
+  }
+}
+
+function mangaLayerDragQuad(
+  quad0: LayerQuad,
+  handle: string,
+  point: QuadPoint,
+): LayerQuad {
+  const b = quadBBox(quad0);
+  if (handle === "rotate") {
+    const center = {
+      x: (b.minX + b.maxX) / 2,
+      y: (b.minY + b.maxY) / 2,
+    };
+    const a0 = Math.atan2(b.minY - center.y, 0);
+    const a1 = Math.atan2(point.y - center.y, point.x - center.x);
+    return rotateQuad(quad0, center, a1 - a0);
+  }
+  if (handle === "nw" || handle === "ne" || handle === "sw" || handle === "se") {
+    const anchor: QuadPoint =
+      handle === "nw"
+        ? { x: b.maxX, y: b.maxY }
+        : handle === "ne"
+          ? { x: b.minX, y: b.maxY }
+          : handle === "sw"
+            ? { x: b.maxX, y: b.minY }
+            : { x: b.minX, y: b.minY };
+    const corner = mangaLayerHandlePoint(handle, b, 0);
+    const d0 = Math.hypot(corner.x - anchor.x, corner.y - anchor.y);
+    const d1 = Math.hypot(point.x - anchor.x, point.y - anchor.y);
+    const sc = d0 > 0 ? Math.max(0.02, d1 / d0) : 1;
+    return scaleQuad(quad0, anchor, sc, sc);
+  }
+  if (handle === "e" || handle === "w") {
+    const w0 = b.maxX - b.minX;
+    if (w0 <= 0) return quad0;
+    const kx =
+      handle === "e"
+        ? Math.max(0.02, (point.x - b.minX) / w0)
+        : Math.max(0.02, (b.maxX - point.x) / w0);
+    const anchor: QuadPoint =
+      handle === "e" ? { x: b.minX, y: b.minY } : { x: b.maxX, y: b.minY };
+    return scaleQuad(quad0, anchor, kx, 1);
+  }
+  const h0 = b.maxY - b.minY;
+  if (h0 <= 0) return quad0;
+  const ky =
+    handle === "s"
+      ? Math.max(0.02, (point.y - b.minY) / h0)
+      : Math.max(0.02, (b.maxY - point.y) / h0);
+  const anchor: QuadPoint =
+    handle === "s" ? { x: b.minX, y: b.minY } : { x: b.minX, y: b.maxY };
+  return scaleQuad(quad0, anchor, 1, ky);
+}
+
 // --- Polling self-recovery (2026-11-21) ------------------------------
 // Every polling request (the jobs list fetch and each
 // pollGenerationJob call) carries a hard timeout: a request that
@@ -3246,12 +3324,25 @@ export function App() {
   const [mangaMask, setMangaMask] = useState<
     { x: number; y: number }[] | null
   >(null);
+  // The panel layer (keim 2026-12-19): the whole layer stack
+  // composited into ONE image, paired with the panel-frame
+  // mask but moving independently of it. Its affine placement
+  // (stored as the destination quad of the full image rect)
+  // applies ONLY inside the manga tool; every other tool
+  // renders the layer stack as-is. Null quad = identity.
+  const [mangaLayerQuad, setMangaLayerQuad] =
+    useState<LayerQuad | null>(null);
+  const [mangaLayerImage, setMangaLayerImage] =
+    useState<string | null>(null);
   const mangaDragRef = useRef<{
     pointerId: number;
     startX: number;
     startY: number;
-    orig: { x: number; y: number }[];
-    vertex: number | null;
+    origMask: { x: number; y: number }[];
+    origQuad: LayerQuad;
+    kind: "mask-vertex" | "mask-edge" | "layer-move" | "layer-handle";
+    index: number;
+    handle: string;
   } | null>(null);
   // The process pane's download file name (extension-less;
   // the PNG / JPG buttons append it). Set to the default
@@ -3332,6 +3423,7 @@ export function App() {
     if (tool === "draw") onEnterDrawTool();
     else if (tool === "download") onEnterDownloadTool();
     else if (tool === "inpaint") startInpaint();
+    else if (tool === "manga") refreshMangaLayerImage();
   }
 
   // The process pane's floating tool menu is exclusive: zero or
@@ -3753,6 +3845,13 @@ export function App() {
   });
   const [drawNatural, setDrawNatural] = useState<{ w: number; h: number } | null>(null);
   const [processBox, setProcessBox] = useState<{ w: number; h: number } | null>(null);
+  // Keep the panel layer's snapshot current while the manga
+  // tool is open (covers entering before the source layer
+  // finished loading).
+  useEffect(() => {
+    if (mangaOpen) refreshMangaLayerImage();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mangaOpen, drawNatural, drawLayers]);
   const processBoxRef = useRef<HTMLDivElement | null>(null);
   // Pinch zoom / drag pan for the Preview and 画像加工 images.
   // The key includes the pane so leaving a pane resets its view.
@@ -3886,7 +3985,7 @@ export function App() {
   useEffect(() => {
     if (tab === "process") renderDrawBBoxOverlay();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [processZoom.transform, processBox, drawLayers, activeDrawLayerId, tab, cropOpen, layerOpen, inpaintFunc, outpaintPreview]);
+  }, [processZoom.transform, processBox, drawLayers, activeDrawLayerId, tab, cropOpen, layerOpen, inpaintFunc, outpaintPreview, mangaOpen]);
   useEffect(() => {
     if (tab === "process") paintUpperDrawLayers();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -5635,6 +5734,21 @@ export function App() {
     }
   }
 
+  // Snapshot the composited layer stack as the panel layer's
+  // bitmap (keim 2026-12-19). Refreshed on every manga-tool
+  // entry, so edits made in other tools show up; the panel
+  // layer's quad (its manga-only affine) is kept as-is.
+  function refreshMangaLayerImage() {
+    if (!drawNatural) return;
+    const out = document.createElement("canvas");
+    out.width = drawNatural.w;
+    out.height = drawNatural.h;
+    const ctx = out.getContext("2d");
+    if (!ctx) return;
+    compositeDrawLayers(ctx, out.width, out.height);
+    setMangaLayerImage(out.toDataURL("image/png"));
+  }
+
   // Fill the single initial layer with a copy of the source
   // image. Runs from the pane-mount effect; resetDrawLayer arms
   // the one-shot flag so only a fresh entry's initial layer is
@@ -6129,6 +6243,9 @@ export function App() {
     }
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, aw, ah);
+    // The manga tool draws its own panel / panel-layer
+    // handles; the active layer's bbox stays hidden there.
+    if (mangaOpen) return;
     const bbox = drawBBoxRef.current;
     if (!bbox || disp.width <= 0) return;
     const aRect = area.getBoundingClientRect();
@@ -10270,6 +10387,8 @@ export function App() {
     setDownloadOpen(false);
     setMangaOpen(false);
     setMangaMask(null);
+    setMangaLayerQuad(null);
+    setMangaLayerImage(null);
     setColorPickerOpen(false);
     setDrawTypeOpen(false);
     setBlendPopupOpen(false);
@@ -16355,35 +16474,69 @@ export function App() {
                           height: contentRect.h,
                           transform: processZoom.transform,
                           touchAction: "none",
-                          cursor: "move",
                           zIndex: 15,
-                          // The panel frame may extend beyond
-                          // the image (keim 2026-12-19): render
-                          // and hit-test outside the image box.
+                          // The panel frame and the panel layer
+                          // may extend beyond the image
+                          // (keim 2026-12-19): render and
+                          // hit-test outside the image box.
                           overflow: "visible",
                         }}
                         onPointerDown={(e) => {
                           e.stopPropagation();
-                          const vertexAttr = (
-                            e.target as Element
-                          ).getAttribute("data-manga-vertex");
+                          const target = e.target as Element;
                           const points = mangaMask ?? [
                             { x: 0, y: 0 },
                             { x: drawNatural.w, y: 0 },
                             { x: drawNatural.w, y: drawNatural.h },
                             { x: 0, y: drawNatural.h },
                           ];
+                          const quad: LayerQuad = mangaLayerQuad ?? [
+                            { x: 0, y: 0 },
+                            { x: drawNatural.w, y: 0 },
+                            { x: drawNatural.w, y: drawNatural.h },
+                            { x: 0, y: drawNatural.h },
+                          ];
+                          // Panel-frame handles render above the
+                          // panel layer's, so an overlapping
+                          // grab always takes the frame
+                          // (keim 2026-12-19).
+                          const vertexAttr =
+                            target.getAttribute("data-manga-vertex");
+                          const edgeAttr =
+                            target.getAttribute("data-manga-edge");
+                          const layerHandle =
+                            target.getAttribute("data-manga-layer-handle");
+                          const layerMove =
+                            target.getAttribute("data-manga-layer-move");
+                          if (
+                            vertexAttr == null &&
+                            edgeAttr == null &&
+                            layerHandle == null &&
+                            layerMove == null
+                          ) {
+                            return;
+                          }
                           mangaDragRef.current = {
                             pointerId: e.pointerId,
                             startX: e.clientX,
                             startY: e.clientY,
-                            orig: points.map((pt) => ({ ...pt })),
-                            vertex:
+                            origMask: points.map((pt) => ({ ...pt })),
+                            origQuad: quad.map((pt) => ({
+                              ...pt,
+                            })) as LayerQuad,
+                            kind:
                               vertexAttr != null
-                                ? Number(vertexAttr)
-                                : null,
+                                ? "mask-vertex"
+                                : edgeAttr != null
+                                  ? "mask-edge"
+                                  : layerHandle != null
+                                    ? "layer-handle"
+                                    : "layer-move",
+                            index: Number(vertexAttr ?? edgeAttr ?? 0),
+                            handle: layerHandle ?? "",
                           };
                           if (!mangaMask) setMangaMask(points);
+                          if (!mangaLayerQuad) setMangaLayerQuad(quad);
                           try {
                             (e.currentTarget as Element).setPointerCapture?.(
                               e.pointerId,
@@ -16405,18 +16558,126 @@ export function App() {
                           const scaleY = drawNatural.h / rect.height;
                           const dx = (e.clientX - drag.startX) * scaleX;
                           const dy = (e.clientY - drag.startY) * scaleY;
-                          if (drag.vertex == null) {
-                            setMangaMask(
-                              drag.orig.map((pt) => ({
-                                x: Math.round(pt.x + dx),
-                                y: Math.round(pt.y + dy),
-                              })),
+                          if (drag.kind === "layer-move") {
+                            // The panel layer moves independently;
+                            // the panel frame stays put. (The
+                            // old whole-frame drag is abolished,
+                            // keim 2026-12-19.)
+                            setMangaLayerQuad(
+                              translateQuad(drag.origQuad, dx, dy),
                             );
                             return;
                           }
-                          const i = drag.vertex;
-                          let nx = drag.orig[i]!.x + dx;
-                          let ny = drag.orig[i]!.y + dy;
+                          if (drag.kind === "layer-handle") {
+                            // Same movement as the layer tool's
+                            // bbox handles: corners scale
+                            // uniformly around the opposite
+                            // corner, edges scale one axis
+                            // around the opposite edge, the
+                            // rotation point turns around the
+                            // bbox center.
+                            const b = quadBBox(drag.origQuad);
+                            // Pointer in natural coordinates:
+                            // the handle's start position plus
+                            // the drag delta (the grab offset
+                            // within the hit area is preserved).
+                            const startPt = mangaLayerHandlePoint(
+                              drag.handle,
+                              b,
+                              ROT_HANDLE_DIST_PX /
+                                (contentRect.w / drawNatural.w),
+                            );
+                            const point = {
+                              x: startPt.x + dx,
+                              y: startPt.y + dy,
+                            };
+                            setMangaLayerQuad(
+                              mangaLayerDragQuad(
+                                drag.origQuad,
+                                drag.handle,
+                                point,
+                              ),
+                            );
+                            return;
+                          }
+                          // Panel-frame drags. A vertex never
+                          // crosses the other vertices' range
+                          // (keim 2026-12-19): left vertices stay
+                          // left of both right vertices, top
+                          // vertices above both bottom ones,
+                          // and symmetrically.
+                          const orig = drag.origMask;
+                          const clampVertex = (
+                            i: number,
+                            nx: number,
+                            ny: number,
+                            pts: { x: number; y: number }[],
+                          ) => {
+                            const left = i === 0 || i === 3;
+                            const top = i === 0 || i === 1;
+                            const xs = pts
+                              .filter((_, k) =>
+                                left ? k === 1 || k === 2 : k === 0 || k === 3,
+                              )
+                              .map((pt) => pt.x);
+                            const ys = pts
+                              .filter((_, k) =>
+                                top ? k === 2 || k === 3 : k === 0 || k === 1,
+                              )
+                              .map((pt) => pt.y);
+                            return {
+                              x: left
+                                ? Math.min(nx, Math.min(...xs))
+                                : Math.max(nx, Math.max(...xs)),
+                              y: top
+                                ? Math.min(ny, Math.min(...ys))
+                                : Math.max(ny, Math.max(...ys)),
+                            };
+                          };
+                          if (drag.kind === "mask-edge") {
+                            // Edge midpoint: both vertices move
+                            // together on ONE axis (left/right
+                            // edges x only, top/bottom y only),
+                            // with no detent (keim 2026-12-19).
+                            const i = drag.index;
+                            const j = (i + 1) % 4;
+                            const vertical = i === 1 || i === 3;
+                            let d = vertical ? dx : dy;
+                            // Clamp the shared delta so neither
+                            // vertex crosses the opposite side.
+                            for (const k of [i, j]) {
+                              const moved = clampVertex(
+                                k,
+                                orig[k]!.x + (vertical ? d : 0),
+                                orig[k]!.y + (vertical ? 0 : d),
+                                orig,
+                              );
+                              const allowed = vertical
+                                ? moved.x - orig[k]!.x
+                                : moved.y - orig[k]!.y;
+                              if (Math.abs(allowed) < Math.abs(d)) {
+                                d = allowed;
+                              }
+                            }
+                            setMangaMask(
+                              orig.map((pt, k) =>
+                                k === i || k === j
+                                  ? {
+                                      x: Math.round(
+                                        pt.x + (vertical ? d : 0),
+                                      ),
+                                      y: Math.round(
+                                        pt.y + (vertical ? 0 : d),
+                                      ),
+                                    }
+                                  : pt,
+                              ),
+                            );
+                            return;
+                          }
+                          const i = drag.index;
+                          let nx = orig[i]!.x + dx;
+                          let ny = orig[i]!.y + dy;
                           // Detent (keim 2026-12-19): snap to the
                           // positions where the horizontal edges
                           // are horizontal (y = neighbour's y)
@@ -16426,19 +16687,20 @@ export function App() {
                           const snapX = SNAP_PX * scaleX;
                           const snapY = SNAP_PX * scaleY;
                           for (const j of [(i + 1) % 4, (i + 3) % 4]) {
-                            if (Math.abs(nx - drag.orig[j]!.x) <= snapX) {
-                              nx = drag.orig[j]!.x;
+                            if (Math.abs(nx - orig[j]!.x) <= snapX) {
+                              nx = orig[j]!.x;
                             }
-                            if (Math.abs(ny - drag.orig[j]!.y) <= snapY) {
-                              ny = drag.orig[j]!.y;
+                            if (Math.abs(ny - orig[j]!.y) <= snapY) {
+                              ny = orig[j]!.y;
                             }
                           }
+                          const clamped = clampVertex(i, nx, ny, orig);
                           setMangaMask(
-                            drag.orig.map((pt, k) =>
+                            orig.map((pt, k) =>
                               k === i
                                 ? {
-                                    x: Math.round(nx),
-                                    y: Math.round(ny),
+                                    x: Math.round(clamped.x),
+                                    y: Math.round(clamped.y),
                                   }
                                 : pt,
                             ),
@@ -16463,25 +16725,88 @@ export function App() {
                             { x: drawNatural.w, y: drawNatural.h },
                             { x: 0, y: drawNatural.h },
                           ];
+                          const quad: LayerQuad = mangaLayerQuad ?? [
+                            { x: 0, y: 0 },
+                            { x: drawNatural.w, y: 0 },
+                            { x: drawNatural.w, y: drawNatural.h },
+                            { x: 0, y: drawNatural.h },
+                          ];
+                          const bbox = quadBBox(quad);
+                          const affine = affineFromQuads(
+                            [
+                              { x: 0, y: 0 },
+                              { x: drawNatural.w, y: 0 },
+                              { x: drawNatural.w, y: drawNatural.h },
+                              { x: 0, y: drawNatural.h },
+                            ],
+                            quad,
+                          );
                           const frame = Math.max(
                             2,
                             Math.round(drawNatural.w / 300),
                           );
-                          // Handle sized in display px (the
+                          // Handles sized in display px (the
                           // natural-size handle felt too small
-                          // to grab, keim 2026-12-19): 24px
-                          // visible, 40px hit area.
+                          // to grab, keim 2026-12-19): panel
+                          // frame 24px visible, panel layer
+                          // 12px, both with a 40px hit area
+                          // (the common drag rule).
                           const displayScale =
                             contentRect.w / drawNatural.w;
                           const handle = 24 / displayScale;
+                          const layerHandleSize = 12 / displayScale;
                           const hit = (DRAG_HIT_HALF_PX * 2) / displayScale;
                           const pts = points
+                            .map((pt) => `${pt.x},${pt.y}`)
+                            .join(" ");
+                          const quadPts = quad
                             .map((pt) => `${pt.x},${pt.y}`)
                             .join(" ");
                           const checker = Math.max(
                             8,
                             Math.round(drawNatural.w / 48),
                           );
+                          const extent =
+                            Math.max(drawNatural.w, drawNatural.h) * 4;
+                          const mid = (a: number, b: number) =>
+                            (a + b) / 2;
+                          const layerHandles: {
+                            kind: string;
+                            x: number;
+                            y: number;
+                          }[] = [
+                            { kind: "nw", x: bbox.minX, y: bbox.minY },
+                            { kind: "ne", x: bbox.maxX, y: bbox.minY },
+                            { kind: "se", x: bbox.maxX, y: bbox.maxY },
+                            { kind: "sw", x: bbox.minX, y: bbox.maxY },
+                            {
+                              kind: "n",
+                              x: mid(bbox.minX, bbox.maxX),
+                              y: bbox.minY,
+                            },
+                            {
+                              kind: "e",
+                              x: bbox.maxX,
+                              y: mid(bbox.minY, bbox.maxY),
+                            },
+                            {
+                              kind: "s",
+                              x: mid(bbox.minX, bbox.maxX),
+                              y: bbox.maxY,
+                            },
+                            {
+                              kind: "w",
+                              x: bbox.minX,
+                              y: mid(bbox.minY, bbox.maxY),
+                            },
+                            {
+                              kind: "rotate",
+                              x: mid(bbox.minX, bbox.maxX),
+                              y:
+                                bbox.minY -
+                                ROT_HANDLE_DIST_PX / displayScale,
+                            },
+                          ];
                           return (
                             <>
                               <defs>
@@ -16495,58 +16820,174 @@ export function App() {
                                   <rect width={checker} height={checker} fill="#c6c6c6" />
                                   <rect x={checker} y={checker} width={checker} height={checker} fill="#c6c6c6" />
                                 </pattern>
+                                <clipPath id="manga-panel-clip">
+                                  <polygon points={pts} />
+                                </clipPath>
                               </defs>
                               {/* Outside the panel is not
                                   rendered: the background shows,
                                   as in the final cut-out
                                   (keim 2026-12-19). */}
                               <path
-                                d={`M0 0H${drawNatural.w}V${drawNatural.h}H0Z M${points.map((pt) => `${pt.x} ${pt.y}`).join(" L")}Z`}
+                                d={`M${-extent} ${-extent}H${extent}V${extent}H${-extent}Z M${points.map((pt) => `${pt.x} ${pt.y}`).join(" L")}Z`}
                                 fillRule="evenodd"
                                 style={{ fill: "var(--surface-alt)" }}
                               />
-                              {/* Inside the panel but outside the
-                                  image: transparent checkerboard,
-                                  for placing the image in the
-                                  panel before outpainting
+                              {/* Inside the panel, wherever the
+                                  panel layer does not cover:
+                                  transparent checkerboard, for
+                                  placing the image in the panel
+                                  before outpainting
                                   (keim 2026-12-19). */}
-                              <path
-                                data-manga-checker="true"
-                                d={`M${points.map((pt) => `${pt.x} ${pt.y}`).join(" L")}Z M0 0H${drawNatural.w}V${drawNatural.h}H0Z`}
-                                fill="url(#manga-checker)"
-                                fillRule="evenodd"
-                              />
                               <polygon
-                                data-manga-frame="true"
+                                data-manga-checker="true"
                                 points={pts}
+                                fill="url(#manga-checker)"
+                              />
+                              {/* The panel layer: the composited
+                                  stack as one image, affine-
+                                  transformed, clipped to the
+                                  panel frame. */}
+                              {mangaLayerImage && affine && (
+                                <image
+                                  data-manga-layer-image="true"
+                                  href={mangaLayerImage}
+                                  x={0}
+                                  y={0}
+                                  width={drawNatural.w}
+                                  height={drawNatural.h}
+                                  preserveAspectRatio="none"
+                                  transform={`matrix(${affine.a} ${affine.b} ${affine.c} ${affine.d} ${affine.e} ${affine.f})`}
+                                  clipPath="url(#manga-panel-clip)"
+                                  pointerEvents="none"
+                                />
+                              )}
+                              {/* Panel-layer move area: the image
+                                  quad, clipped to the panel. */}
+                              <polygon
+                                data-manga-layer-move="true"
+                                points={quadPts}
+                                fill="transparent"
+                                clipPath="url(#manga-panel-clip)"
+                                style={{ cursor: "move" }}
+                              />
+                              {/* Panel-layer bbox + 9 drag points
+                                  (4 corners, 4 midpoints,
+                                  rotation), as in the layer tool. */}
+                              <rect
+                                data-manga-layer-bbox="true"
+                                x={bbox.minX}
+                                y={bbox.minY}
+                                width={bbox.maxX - bbox.minX}
+                                height={bbox.maxY - bbox.minY}
                                 fill="none"
                                 stroke="#000"
-                                strokeWidth={frame}
+                                strokeWidth={frame / 2}
+                                strokeDasharray={`${8 / displayScale} ${8 / displayScale}`}
+                                pointerEvents="none"
                               />
-                              {points.map((pt, i) => (
-                                <g key={i}>
+                              <line
+                                x1={mid(bbox.minX, bbox.maxX)}
+                                y1={bbox.minY}
+                                x2={mid(bbox.minX, bbox.maxX)}
+                                y2={
+                                  bbox.minY -
+                                  ROT_HANDLE_DIST_PX / displayScale
+                                }
+                                stroke="#000"
+                                strokeWidth={frame / 2}
+                                strokeDasharray={`${8 / displayScale} ${8 / displayScale}`}
+                                pointerEvents="none"
+                              />
+                              {layerHandles.map((h) => (
+                                <g key={h.kind}>
                                   <rect
-                                    data-manga-vertex={i}
-                                    aria-label={`全体マスク頂点 ${i + 1}`}
-                                    x={pt.x - hit / 2}
-                                    y={pt.y - hit / 2}
+                                    data-manga-layer-handle={h.kind}
+                                    aria-label={`コマレイヤー ${h.kind}`}
+                                    x={h.x - hit / 2}
+                                    y={h.y - hit / 2}
                                     width={hit}
                                     height={hit}
                                     fill="transparent"
                                     style={{ cursor: "grab" }}
                                   />
                                   <rect
-                                    x={pt.x - handle / 2}
-                                    y={pt.y - handle / 2}
-                                    width={handle}
-                                    height={handle}
+                                    x={h.x - layerHandleSize / 2}
+                                    y={h.y - layerHandleSize / 2}
+                                    width={layerHandleSize}
+                                    height={layerHandleSize}
                                     fill="#fff"
                                     stroke="#000"
-                                    strokeWidth={frame}
+                                    strokeWidth={frame / 2}
                                     pointerEvents="none"
                                   />
                                 </g>
                               ))}
+                              {/* Panel frame + its drag points,
+                                  rendered last so they win any
+                                  overlap with the panel layer's. */}
+                              <polygon
+                                data-manga-frame="true"
+                                points={pts}
+                                fill="none"
+                                stroke="#000"
+                                strokeWidth={frame}
+                                pointerEvents="none"
+                              />
+                              {points.map((pt, i) => {
+                                const next = points[(i + 1) % 4]!;
+                                const mx = mid(pt.x, next.x);
+                                const my = mid(pt.y, next.y);
+                                return (
+                                  <g key={i}>
+                                    <rect
+                                      data-manga-edge={i}
+                                      aria-label={`全体マスク辺 ${i + 1} 中点`}
+                                      x={mx - hit / 2}
+                                      y={my - hit / 2}
+                                      width={hit}
+                                      height={hit}
+                                      fill="transparent"
+                                      style={{
+                                        cursor:
+                                          i === 1 || i === 3
+                                            ? "ew-resize"
+                                            : "ns-resize",
+                                      }}
+                                    />
+                                    <rect
+                                      x={mx - handle / 2}
+                                      y={my - handle / 2}
+                                      width={handle}
+                                      height={handle}
+                                      fill="#fff"
+                                      stroke="#000"
+                                      strokeWidth={frame}
+                                      pointerEvents="none"
+                                    />
+                                    <rect
+                                      data-manga-vertex={i}
+                                      aria-label={`全体マスク頂点 ${i + 1}`}
+                                      x={pt.x - hit / 2}
+                                      y={pt.y - hit / 2}
+                                      width={hit}
+                                      height={hit}
+                                      fill="transparent"
+                                      style={{ cursor: "grab" }}
+                                    />
+                                    <rect
+                                      x={pt.x - handle / 2}
+                                      y={pt.y - handle / 2}
+                                      width={handle}
+                                      height={handle}
+                                      fill="#fff"
+                                      stroke="#000"
+                                      strokeWidth={frame}
+                                      pointerEvents="none"
+                                    />
+                                  </g>
+                                );
+                              })}
                             </>
                           );
                         })()}
@@ -18101,23 +18542,32 @@ export function App() {
                       aria-label="漫画パネル"
                       style={{
                         bottom: "4.25rem",
-                        gridTemplateColumns: "3fr 1fr",
+                        gridTemplateColumns: "3fr 1fr 1fr",
                       }}
                     >
                       <span className="flex items-center px-3 text-xs">
-                        全体マスク
+                        コマ枠マスク
                         {mangaMask
                           ? ` ${mangaMask.map((pt) => `(${pt.x},${pt.y})`).join(" ")}`
                           : "（全体）"}
                       </span>
                       <button
                         type="button"
-                        aria-label="全体マスクを全体に戻す"
+                        aria-label="コマ枠マスクを全体に戻す"
                         onClick={() => setMangaMask(null)}
                         className="flex items-center justify-center px-1 py-0 text-xs font-semibold"
                         style={{ minHeight: "3.25rem" }}
                       >
-                        全体に戻す
+                        枠を全体に
+                      </button>
+                      <button
+                        type="button"
+                        aria-label="コマレイヤーを初期位置に戻す"
+                        onClick={() => setMangaLayerQuad(null)}
+                        className="flex items-center justify-center px-1 py-0 text-xs font-semibold"
+                        style={{ minHeight: "3.25rem" }}
+                      >
+                        画像リセット
                       </button>
                     </div>
                   )}
