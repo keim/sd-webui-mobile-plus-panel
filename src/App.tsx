@@ -16361,9 +16361,13 @@ export function App() {
                                 : null,
                           };
                           if (!mangaMask) setMangaMask(points);
-                          (e.currentTarget as Element).setPointerCapture?.(
-                            e.pointerId,
-                          );
+                          try {
+                            (e.currentTarget as Element).setPointerCapture?.(
+                              e.pointerId,
+                            );
+                          } catch {
+                            // Synthetic / already-released pointer.
+                          }
                         }}
                         onPointerMove={(e) => {
                           const drag = mangaDragRef.current;
@@ -16440,10 +16444,14 @@ export function App() {
                             2,
                             Math.round(drawNatural.w / 300),
                           );
-                          const handle = Math.max(
-                            10,
-                            Math.round(drawNatural.w / 60),
-                          );
+                          // Handle sized in display px (the
+                          // natural-size handle felt too small
+                          // to grab, keim 2026-12-19): 24px
+                          // visible, 40px hit area.
+                          const displayScale =
+                            contentRect.w / drawNatural.w;
+                          const handle = 24 / displayScale;
+                          const hit = 40 / displayScale;
                           const pts = points
                             .map((pt) => `${pt.x},${pt.y}`)
                             .join(" ");
@@ -16493,19 +16501,28 @@ export function App() {
                                 strokeWidth={frame}
                               />
                               {points.map((pt, i) => (
-                                <rect
-                                  key={i}
-                                  data-manga-vertex={i}
-                                  aria-label={`全体マスク頂点 ${i + 1}`}
-                                  x={pt.x - handle / 2}
-                                  y={pt.y - handle / 2}
-                                  width={handle}
-                                  height={handle}
-                                  fill="#fff"
-                                  stroke="#000"
-                                  strokeWidth={frame}
-                                  style={{ cursor: "grab" }}
-                                />
+                                <g key={i}>
+                                  <rect
+                                    data-manga-vertex={i}
+                                    aria-label={`全体マスク頂点 ${i + 1}`}
+                                    x={pt.x - hit / 2}
+                                    y={pt.y - hit / 2}
+                                    width={hit}
+                                    height={hit}
+                                    fill="transparent"
+                                    style={{ cursor: "grab" }}
+                                  />
+                                  <rect
+                                    x={pt.x - handle / 2}
+                                    y={pt.y - handle / 2}
+                                    width={handle}
+                                    height={handle}
+                                    fill="#fff"
+                                    stroke="#000"
+                                    strokeWidth={frame}
+                                    pointerEvents="none"
+                                  />
+                                </g>
                               ))}
                             </>
                           );
