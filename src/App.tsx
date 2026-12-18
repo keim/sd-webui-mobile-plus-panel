@@ -3220,6 +3220,26 @@ export function App() {
   const [layerOpen, setLayerOpen] = useState(false);
   const [cropOpen, setCropOpen] = useState(false);
   const [downloadOpen, setDownloadOpen] = useState(false);
+  // Manga tool (keim 2026-12-18): the layer group's final
+  // "overall mask" — after all layers render, the image is
+  // cut out to this shape, which IS the panel. Default is a
+  // rectangle around the whole image (null = full frame);
+  // while the manga tool is selected the shape renders as
+  // the panel frame (black ink) and can be dragged.
+  const [mangaOpen, setMangaOpen] = useState(false);
+  const [mangaMask, setMangaMask] = useState<{
+    x: number;
+    y: number;
+    w: number;
+    h: number;
+  } | null>(null);
+  const mangaDragRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    origX: number;
+    origY: number;
+  } | null>(null);
   // The process pane's download file name (extension-less;
   // the PNG / JPG buttons append it). Set to the default
   // ("s-" + the source image's name) every time the download
@@ -3247,7 +3267,7 @@ export function App() {
   // changes. The menu buttons just call selectProcessTool.
   // （漫画 is an unimplemented, always-disabled menu slot and
   // has no tool state or lifecycle.)
-  type ProcessTool = "draw" | "tone" | "filter" | "inpaint" | "layer" | "crop" | "download";
+  type ProcessTool = "draw" | "tone" | "filter" | "inpaint" | "layer" | "crop" | "download" | "manga";
 
   function onEnterDrawTool() {
     // The draw tool always starts with the pen (the eraser
@@ -3320,6 +3340,7 @@ export function App() {
       layer: layerOpen,
       crop: cropOpen,
       download: downloadOpen,
+      manga: mangaOpen,
     }[tool];
     const next: ProcessTool | null = !open
       ? tool
@@ -3340,7 +3361,9 @@ export function App() {
               ? "crop"
               : downloadOpen
                 ? "download"
-                : null;
+                : mangaOpen
+                  ? "manga"
+                  : null;
     if (current !== next) {
       onExitProcessTool(current);
       onEnterProcessTool(next);
@@ -3352,6 +3375,7 @@ export function App() {
     setLayerOpen(next === "layer");
     setCropOpen(next === "crop");
     setDownloadOpen(next === "download");
+    setMangaOpen(next === "manga");
     setColorPickerOpen(false);
     setBlendPopupOpen(false);
   }
@@ -10222,6 +10246,8 @@ export function App() {
     setLayerOpen(false);
     setCropOpen(false);
     setDownloadOpen(false);
+    setMangaOpen(false);
+    setMangaMask(null);
     setColorPickerOpen(false);
     setDrawTypeOpen(false);
     setBlendPopupOpen(false);
@@ -10273,6 +10299,7 @@ export function App() {
     setLayerOpen(false);
     setCropOpen(false);
     setDownloadOpen(false);
+    setMangaOpen(false);
     setColorPickerOpen(false);
     setDrawTypeOpen(false);
     setBlendPopupOpen(false);
@@ -16292,6 +16319,119 @@ export function App() {
                           </span>
                         </button>
                       ))}
+                    {mangaOpen && drawRect && drawNatural && (
+                      <svg
+                        data-manga-mask="true"
+                        aria-label="全体マスク"
+                        viewBox={`0 0 ${drawNatural.w} ${drawNatural.h}`}
+                        preserveAspectRatio="none"
+                        className="absolute"
+                        style={{
+                          left: contentRect.left,
+                          top: contentRect.top,
+                          width: contentRect.w,
+                          height: contentRect.h,
+                          transform: processZoom.transform,
+                          touchAction: "none",
+                          cursor: "move",
+                          zIndex: 15,
+                        }}
+                        onPointerDown={(e) => {
+                          e.stopPropagation();
+                          const mask = mangaMask ?? {
+                            x: 0,
+                            y: 0,
+                            w: drawNatural.w,
+                            h: drawNatural.h,
+                          };
+                          mangaDragRef.current = {
+                            pointerId: e.pointerId,
+                            startX: e.clientX,
+                            startY: e.clientY,
+                            origX: mask.x,
+                            origY: mask.y,
+                          };
+                          if (!mangaMask) setMangaMask(mask);
+                          (e.target as Element).setPointerCapture?.(
+                            e.pointerId,
+                          );
+                        }}
+                        onPointerMove={(e) => {
+                          const drag = mangaDragRef.current;
+                          if (!drag || drag.pointerId !== e.pointerId) {
+                            return;
+                          }
+                          e.stopPropagation();
+                          const rect = (
+                            e.currentTarget as SVGSVGElement
+                          ).getBoundingClientRect();
+                          const scaleX = drawNatural.w / rect.width;
+                          const scaleY = drawNatural.h / rect.height;
+                          setMangaMask((prev) => {
+                            const mask = prev ?? {
+                              x: 0,
+                              y: 0,
+                              w: drawNatural.w,
+                              h: drawNatural.h,
+                            };
+                            return {
+                              ...mask,
+                              x: Math.round(
+                                drag.origX +
+                                  (e.clientX - drag.startX) * scaleX,
+                              ),
+                              y: Math.round(
+                                drag.origY +
+                                  (e.clientY - drag.startY) * scaleY,
+                              ),
+                            };
+                          });
+                        }}
+                        onPointerUp={(e) => {
+                          if (
+                            mangaDragRef.current?.pointerId ===
+                            e.pointerId
+                          ) {
+                            mangaDragRef.current = null;
+                          }
+                        }}
+                        onPointerCancel={() => {
+                          mangaDragRef.current = null;
+                        }}
+                      >
+                        {(() => {
+                          const mask = mangaMask ?? {
+                            x: 0,
+                            y: 0,
+                            w: drawNatural.w,
+                            h: drawNatural.h,
+                          };
+                          const frame = Math.max(
+                            2,
+                            Math.round(drawNatural.w / 300),
+                          );
+                          return (
+                            <>
+                              <path
+                                d={`M0 0H${drawNatural.w}V${drawNatural.h}H0Z M${mask.x} ${mask.y}h${mask.w}v${mask.h}h${-mask.w}Z`}
+                                fill="rgba(0, 0, 0, 0.45)"
+                                fillRule="evenodd"
+                              />
+                              <rect
+                                data-manga-frame="true"
+                                x={mask.x}
+                                y={mask.y}
+                                width={mask.w}
+                                height={mask.h}
+                                fill="none"
+                                stroke="#000"
+                                strokeWidth={frame}
+                              />
+                            </>
+                          );
+                        })()}
+                      </svg>
+                    )}
                     <canvas
                       ref={drawBBoxOverlayRef}
                       data-draw-bbox-overlay="true"
@@ -17834,6 +17974,33 @@ export function App() {
                     </div>
                     </>
                   )}
+                  {mangaOpen && (
+                    <div
+                      className="absolute inset-x-0 z-10 grid border-t bg-[var(--surface)]"
+                      role="group"
+                      aria-label="漫画パネル"
+                      style={{
+                        bottom: "4.25rem",
+                        gridTemplateColumns: "3fr 1fr",
+                      }}
+                    >
+                      <span className="flex items-center px-3 text-xs">
+                        全体マスク
+                        {mangaMask && drawNatural
+                          ? ` (${mangaMask.x}, ${mangaMask.y}) ${mangaMask.w}x${mangaMask.h}`
+                          : "（全体）"}
+                      </span>
+                      <button
+                        type="button"
+                        aria-label="全体マスクを全体に戻す"
+                        onClick={() => setMangaMask(null)}
+                        className="flex items-center justify-center px-1 py-0 text-xs font-semibold"
+                        style={{ minHeight: "3.25rem" }}
+                      >
+                        全体に戻す
+                      </button>
+                    </div>
+                  )}
                   {downloadOpen && (
                     <div
                       className="absolute inset-x-0 z-10 grid border-t bg-[var(--surface)]"
@@ -18020,9 +18187,16 @@ export function App() {
                     <button
                       type="button"
                       aria-label="漫画"
-                      disabled
-                      className="flex items-center justify-center rounded-full text-[var(--dim)] disabled:opacity-50"
-                      style={{ width: "3rem", height: "3rem" }}
+                      aria-pressed={mangaOpen}
+                      onClick={() => selectProcessTool("manga")}
+                      className="flex items-center justify-center rounded-full"
+                      style={{
+                        width: "3rem",
+                        height: "3rem",
+                        ...(mangaOpen
+                          ? { backgroundColor: "var(--accent)", color: "var(--accent-text)" }
+                          : {}),
+                      }}
                     >
                       <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                         <rect x="3" y="3" width="18" height="18" rx="1" />
