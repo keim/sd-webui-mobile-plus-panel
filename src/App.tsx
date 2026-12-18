@@ -4102,8 +4102,6 @@ export function App() {
     seed: liveSnapshot.seed,
     seedPinned: liveSnapshot.seedPinned,
     img2imgChecked: liveSnapshot.img2imgChecked,
-    denoisingStrength: liveSnapshot.denoisingStrength,
-    resizeMode: liveSnapshot.resizeMode,
     maskMode: liveSnapshot.maskMode,
     maskBlur: liveSnapshot.maskBlur,
     brushSize: liveSnapshot.brushSize,
@@ -4124,7 +4122,15 @@ export function App() {
         // 調整 popup, outside the settings pane: the active
         // template's live values persist immediately.
         ...(t.title === activeTemplate.title
-          ? { templateValues: liveSnapshot.templateValues }
+          ? {
+              templateValues: liveSnapshot.templateValues,
+              // Denoise / resize are per-template (keim
+              // 2026-12-18) but edited on the main pane, so
+              // like templateValues they persist immediately
+              // rather than waiting for the 更新 button.
+              denoisingStrength: liveSnapshot.denoisingStrength,
+              resizeMode: liveSnapshot.resizeMode,
+            }
           : {}),
       }),
     })),
@@ -11149,10 +11155,13 @@ export function App() {
       setPixelSize(nextSettings.pixelSize);
       setBlockSize(nextSettings.blockSize);
       setImg2imgChecked(nextSettings.img2imgChecked);
-      setResizeMode(nextSettings.resizeMode);
       setSeedText(nextSettings.seed);
       setSeedPinned(nextSettings.seedPinned);
     }
+    // Per-template since keim 2026-12-18: applied on every
+    // template switch, not only at startup.
+    setEditorDenoise(nextSettings.denoisingStrength);
+    setResizeMode(nextSettings.resizeMode);
     setSteps(nextSettings.steps);
     setCfg(nextSettings.cfg);
     setSampler(nextSettings.sampler);
@@ -11163,7 +11172,6 @@ export function App() {
     // values that template switches never move. Only the
     // startup restore applies them.
     if (!opts?.skipGlobal) {
-      setEditorDenoise(nextSettings.denoisingStrength);
       setMaskMode(nextSettings.maskMode);
       setMaskBlur(nextSettings.maskBlur);
       setBrushSize(nextSettings.brushSize);
@@ -11224,6 +11232,8 @@ export function App() {
                 ...activeTemplate.settings,
                 ...globalLive,
                 templateValues: liveSnapshot.templateValues,
+                denoisingStrength: liveSnapshot.denoisingStrength,
+                resizeMode: liveSnapshot.resizeMode,
               }),
             }
           : t,
@@ -18483,6 +18493,46 @@ export function App() {
                   className={`${inputCls} resize-none`}
                   style={{ height: "7.5rem" }}
                 />
+              </div>
+              )}
+              {paramTab === "template" && (
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label htmlFor="settings-denoise-slider" className="block text-xs text-[var(--dim)] mb-1">
+                    デノイズ <span className={MONO}>{editorDenoise}</span>
+                  </label>
+                  <input
+                    id="settings-denoise-slider"
+                    aria-label="デノイズ値"
+                    type="range"
+                    min={0}
+                    max={DENOISE_STEPS.length - 1}
+                    step={1}
+                    value={denoiseStepIndex(editorDenoise)}
+                    onChange={(e) =>
+                      setEditorDenoise(String(DENOISE_STEPS[Number(e.target.value)] ?? 0.5))
+                    }
+                    onBlur={flushSettingsSave}
+                    className="w-full"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="settings-resize-mode" className="block text-xs text-[var(--dim)] mb-1">リサイズ</label>
+                  <select
+                    id="settings-resize-mode"
+                    aria-label="リサイズ方法"
+                    value={resizeMode}
+                    onChange={(e) => {
+                      markSettingsImmediate();
+                      setResizeMode(Number(e.target.value));
+                    }}
+                    className={inputCls}
+                  >
+                    {RESIZE_MODES.map((r) => (
+                      <option key={r.value} value={r.value}>{r.label}</option>
+                    ))}
+                  </select>
+                </div>
               </div>
               )}
               {paramTab === "template" && (
