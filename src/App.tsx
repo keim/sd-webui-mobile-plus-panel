@@ -16867,22 +16867,31 @@ export function App() {
                                 fill="url(#manga-checker)"
                               />
                               {/* The panel layer: the composited
-                                  stack as one image, affine-
-                                  transformed, clipped to the
-                                  panel frame. */}
+                                  stack as one image. Order
+                                  (keim 2026-12-19): affine-
+                                  transform the bitmap FIRST,
+                                  then cut it out with the panel
+                                  mask. The clip therefore sits
+                                  on an untransformed <g> in page
+                                  coordinates; putting clipPath
+                                  on the transformed <image>
+                                  itself would transform the
+                                  mask along with the image
+                                  (mask-first order). */}
                               {mangaLayerImage && affine && (
-                                <image
-                                  data-manga-layer-image="true"
-                                  href={mangaLayerImage}
-                                  x={0}
-                                  y={0}
-                                  width={drawNatural.w}
-                                  height={drawNatural.h}
-                                  preserveAspectRatio="none"
-                                  transform={`matrix(${affine.a} ${affine.b} ${affine.c} ${affine.d} ${affine.e} ${affine.f})`}
-                                  clipPath="url(#manga-panel-clip)"
-                                  pointerEvents="none"
-                                />
+                                <g clipPath="url(#manga-panel-clip)">
+                                  <image
+                                    data-manga-layer-image="true"
+                                    href={mangaLayerImage}
+                                    x={0}
+                                    y={0}
+                                    width={drawNatural.w}
+                                    height={drawNatural.h}
+                                    preserveAspectRatio="none"
+                                    transform={`matrix(${affine.a} ${affine.b} ${affine.c} ${affine.d} ${affine.e} ${affine.f})`}
+                                    pointerEvents="none"
+                                  />
+                                </g>
                               )}
                               {/* Panel-layer move area: the image
                                   quad, clipped to the panel. */}
