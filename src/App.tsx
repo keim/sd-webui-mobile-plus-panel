@@ -563,9 +563,15 @@ const PANEL_CAPACITY_UNIT = 512;
 function panelMaskBBox(
   mask: { x: number; y: number }[] | null,
   fallback: { w: number; h: number },
+  origin: { x: number; y: number } = { x: 0, y: 0 },
 ): { minX: number; minY: number; maxX: number; maxY: number } {
   if (!mask || mask.length === 0) {
-    return { minX: 0, minY: 0, maxX: fallback.w, maxY: fallback.h };
+    return {
+      minX: origin.x,
+      minY: origin.y,
+      maxX: origin.x + fallback.w,
+      maxY: origin.y + fallback.h,
+    };
   }
   return {
     minX: Math.min(...mask.map((pt) => pt.x)),
@@ -577,8 +583,9 @@ function panelMaskBBox(
 function panelLogicalSize(
   mask: { x: number; y: number }[] | null,
   fallback: { w: number; h: number },
+  origin: { x: number; y: number } = { x: 0, y: 0 },
 ): { w: number; h: number } {
-  const bb = panelMaskBBox(mask, fallback);
+  const bb = panelMaskBBox(mask, fallback, origin);
   return {
     w: Math.max(PANEL_CAPACITY_UNIT, Math.round(bb.maxX - bb.minX)),
     h: Math.max(PANEL_CAPACITY_UNIT, Math.round(bb.maxY - bb.minY)),
@@ -3469,6 +3476,17 @@ export function App() {
     h: PANEL_CAPACITY_UNIT,
   });
   const panelCompositeRef = useRef<HTMLCanvasElement | null>(null);
+  // Source-image origin in current page coordinates. The
+  // layer canvases are capacity-sized (512 units) covering
+  // the mask bbox + source rect; when the capacity origin
+  // moves, all page coordinates shift so the canvas top-
+  // left stays (0,0) and this origin tracks the source.
+  const [panelOrigin, setPanelOrigin] = useState({ x: 0, y: 0 });
+  const panelOriginRef = useRef({ x: 0, y: 0 });
+  const panelCapacityRef = useRef({
+    w: PANEL_CAPACITY_UNIT,
+    h: PANEL_CAPACITY_UNIT,
+  });
   // Display freeze while a mask point is dragged (keim
   // 2026-12-19): the logical size changes live, but the
   // display fit must not — otherwise the composited image
@@ -3491,24 +3509,118 @@ export function App() {
     shrink: boolean,
   ) {
     if (!drawNatural) return;
-    const needed = panelCapacityNeeded(
-      panelLogicalSize(mask, drawNatural),
-    );
-    setPanelCapacity((cur) => {
-      const next = shrink
-        ? needed
-        : {
-            w: Math.max(cur.w, needed.w),
-            h: Math.max(cur.h, needed.h),
+    const origin = panelOriginRef.current;
+    const bb = panelMaskBBox(mask, drawNatural, origin);
+    const minX = Math.min(bb.minX, origin.x);
+    const minY = Math.min(bb.minY, origin.y);
+    const maxX = Math.max(bb.maxX, origin.x + drawNatural.w);
+    const maxY = Math.max(bb.maxY, origin.y + drawNatural.h);
+    const capX = Math.floor(minX / PANEL_CAPACITY_UNIT) * PANEL_CAPACITY_UNIT;
+    const capY = Math.floor(minY / PANEL_CAPACITY_UNIT) * PANEL_CAPACITY_UNIT;
+    const needed = {
+      w: Math.max(
+        PANEL_CAPACITY_UNIT,
+        Math.ceil((maxX - capX) / PANEL_CAPACITY_UNIT) *
+          PANEL_CAPACITY_UNIT,
+      ),
+      h: Math.max(
+        PANEL_CAPACITY_UNIT,
+        Math.ceil((maxY - capY) / PANEL_CAPACITY_UNIT) *
+          PANEL_CAPACITY_UNIT,
+      ),
+    };
+    const cur = panelCapacityRef.current;
+    const next = shrink
+      ? needed
+      : {
+          w: Math.max(cur.w, needed.w, -capX + cur.w),
+          h: Math.max(cur.h, needed.h, -capY + cur.h),
+        };
+    const dx = -capX;
+    const dy = -capY;
+    if (dx === 0 && dy === 0 && next.w === cur.w && next.h === cur.h) {
+      return;
+    }
+    // Shift every page-coordinate record by (dx, dy) so the
+    // new capacity top-left is (0,0); screen positions stay
+    // put via the anchor adjustment below.
+    stashActiveDrawLayer();
+    if (dx !== 0 || dy !== 0) {
+      for (const data of drawLayerDataRef.current.values()) {
+        if (data.stored) {
+          data.stored = {
+            ...data.stored,
+            x: data.stored.x + dx,
+            y: data.stored.y + dy,
           };
-      if (next.w === cur.w && next.h === cur.h) return cur;
-      const c =
-        panelCompositeRef.current ?? document.createElement("canvas");
-      c.width = next.w;
-      c.height = next.h;
-      panelCompositeRef.current = c;
-      return next;
-    });
+        }
+        if (data.cutout) {
+          data.cutout = {
+            ...data.cutout,
+            affine: {
+              ...data.cutout.affine,
+              e: data.cutout.affine.e + dx,
+              f: data.cutout.affine.f + dy,
+            },
+          };
+        }
+        if (data.bbox) {
+          data.bbox = {
+            minX: data.bbox.minX + dx,
+            minY: data.bbox.minY + dy,
+            maxX: data.bbox.maxX + dx,
+            maxY: data.bbox.maxY + dy,
+          };
+        }
+      }
+      if (drawBBoxRef.current) {
+        drawBBoxRef.current = {
+          minX: drawBBoxRef.current.minX + dx,
+          minY: drawBBoxRef.current.minY + dy,
+          maxX: drawBBoxRef.current.maxX + dx,
+          maxY: drawBBoxRef.current.maxY + dy,
+        };
+      }
+      cropPointsRef.current = cropPointsRef.current.map((pt) => ({
+        x: pt.x + dx,
+        y: pt.y + dy,
+      }));
+      if (cropMaskRef.current) {
+        cropMaskRef.current = {
+          ...cropMaskRef.current,
+          x: cropMaskRef.current.x + dx,
+          y: cropMaskRef.current.y + dy,
+        };
+      }
+      setFaceBoxes((prev) =>
+        prev.map((b) => ({ ...b, x: b.x + dx, y: b.y + dy })),
+      );
+      const newOrigin = { x: origin.x + dx, y: origin.y + dy };
+      panelOriginRef.current = newOrigin;
+      setPanelOrigin(newOrigin);
+      setPanelMask((prev) =>
+        prev
+          ? prev.map((pt) => ({ x: pt.x + dx, y: pt.y + dy }))
+          : prev,
+      );
+      setPanelDisplayAnchor((prev) =>
+        prev
+          ? {
+              ...prev,
+              ox: prev.ox - dx * prev.scale,
+              oy: prev.oy - dy * prev.scale,
+            }
+          : prev,
+      );
+    }
+    panelCapacityRef.current = next;
+    setPanelCapacity(next);
+    const c =
+      panelCompositeRef.current ?? document.createElement("canvas");
+    c.width = next.w;
+    c.height = next.h;
+    panelCompositeRef.current = c;
+    drawReloadPendingRef.current = true;
   }
   // Manga tool: sealed (keim 2026-12-19). The menu slot
   // stays but is disabled; no tool state can open it.
@@ -4150,13 +4262,17 @@ export function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [processZoom.transform, processBox, drawLayers, activeDrawLayerId, tab, cropOpen, layerOpen, inpaintFunc, outpaintPreview, panelMask]);
   useEffect(() => {
+    if (drawNatural) ensurePanelCapacity(panelMask, false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [drawNatural]);
+  useEffect(() => {
     if (!layerOpen) {
       if (panelDisplayAnchor) setPanelDisplayAnchor(null);
       return;
     }
     if (panelDisplayAnchor || !processBox || !drawNatural) return;
-    const bb = panelMaskBBox(panelMask, drawNatural);
-    const logical = panelLogicalSize(panelMask, drawNatural);
+    const bb = panelMaskBBox(panelMask, drawNatural, panelOrigin);
+    const logical = panelLogicalSize(panelMask, drawNatural, panelOrigin);
     const scale = Math.min(
       processBox.w / logical.w,
       processBox.h / logical.h,
@@ -5295,7 +5411,7 @@ export function App() {
     loadDrawLayerToCanvas(drawActiveLayerRef.current);
     rebuildDrawComposites();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tab, drawNatural]);
+  }, [tab, drawNatural, panelCapacity]);
 
   // Expand the painted bounding box by a committed pen path
   // (points ± brush radius). Called only on commit — a discarded
@@ -5661,6 +5777,12 @@ export function App() {
     clearCropSelection();
     markProcessModified();
     drawReloadPendingRef.current = true;
+    panelOriginRef.current = { x: 0, y: 0 };
+    setPanelOrigin({ x: 0, y: 0 });
+    setPanelMask(null);
+    const cap = panelCapacityNeeded({ w, h });
+    panelCapacityRef.current = cap;
+    setPanelCapacity(cap);
     setDrawNatural({ w, h });
     processZoom.resetView();
     setDrawPainted(anyDrawLayerPainted());
@@ -5949,23 +6071,23 @@ export function App() {
       if (!live || live.stored || live.painted || !target) return;
       if (drawHasPaint()) return;
       const full = document.createElement("canvas");
-      full.width = target.width;
-      full.height = target.height;
+      full.width = img.naturalWidth;
+      full.height = img.naturalHeight;
       const fctx = full.getContext("2d");
       if (!fctx) return;
       fctx.drawImage(img, 0, 0, full.width, full.height);
       live.stored = {
         image: full,
-        x: 0,
-        y: 0,
+        x: panelOriginRef.current.x,
+        y: panelOriginRef.current.y,
         w: full.width,
         h: full.height,
       };
       live.bbox = {
-        minX: 0,
-        minY: 0,
-        maxX: full.width - 1,
-        maxY: full.height - 1,
+        minX: panelOriginRef.current.x,
+        minY: panelOriginRef.current.y,
+        maxX: panelOriginRef.current.x + full.width - 1,
+        maxY: panelOriginRef.current.y + full.height - 1,
       };
       live.painted = true;
       // The init layer is the active one: its live bbox follows
@@ -5976,7 +6098,11 @@ export function App() {
         ctx.globalCompositeOperation = "source-over";
         ctx.globalAlpha = 1;
         ctx.clearRect(0, 0, target.width, target.height);
-        ctx.drawImage(full, 0, 0);
+        ctx.drawImage(
+          full,
+          panelOriginRef.current.x,
+          panelOriginRef.current.y,
+        );
       }
       drawThumbsRef.current.set(id, makeDrawThumb());
       setDrawPainted(true);
@@ -6574,6 +6700,28 @@ export function App() {
     point: { x: number; y: number },
     pts: { x: number; y: number }[],
   ): boolean {
+    // Boundary counts as inside (a press exactly on an
+    // edge still arms the selection move).
+    for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+      const a = pts[i] as { x: number; y: number };
+      const b = pts[j] as { x: number; y: number };
+      const dx = b.x - a.x;
+      const dy = b.y - a.y;
+      const len2 = dx * dx + dy * dy;
+      const t =
+        len2 === 0
+          ? 0
+          : Math.max(
+              0,
+              Math.min(
+                1,
+                ((point.x - a.x) * dx + (point.y - a.y) * dy) / len2,
+              ),
+            );
+      if (Math.hypot(point.x - (a.x + t * dx), point.y - (a.y + t * dy)) < 1e-6) {
+        return true;
+      }
+    }
     let inside = false;
     for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
       const a = pts[i] as { x: number; y: number };
@@ -6786,24 +6934,33 @@ export function App() {
     raw: number,
     lo0: number,
     hi0: number,
-    size: number,
+    hiLine: number,
     band: number,
     fitTol: number,
+    loLine = 0,
   ): number {
+    const size = hiLine - loLine;
     const effHi0 =
       Math.abs(hi0 - lo0 - size) < fitTol ? lo0 + size : hi0;
-    // Max edge first (the loser of any conflict).
     let t = raw;
-    if (effHi0 <= size) {
+    if (effHi0 <= hiLine + 1) {
       const rMax = effHi0 + raw;
       const mMax =
-        rMax > size + band ? rMax - band : rMax >= size ? size : rMax;
+        rMax > hiLine + band
+          ? rMax - band
+          : rMax >= hiLine
+            ? hiLine
+            : rMax;
       t = mMax - effHi0;
     }
-    // Min edge second (the winner).
-    if (lo0 >= 0) {
+    if (lo0 >= loLine - 1) {
       const rMin = lo0 + t;
-      const mMin = rMin < -band ? rMin + band : rMin <= 0 ? 0 : rMin;
+      const mMin =
+        rMin < loLine - band
+          ? rMin + band
+          : rMin <= loLine
+            ? loLine
+            : rMin;
       t = mMin - lo0;
     }
     return t;
@@ -6831,12 +6988,13 @@ export function App() {
   function detentPointAxis(
     v: number,
     v0: number,
-    size: number,
+    hiLine: number,
     band: number,
+    loLine = 0,
   ): number {
     let r = v;
-    if (v0 <= size) r = detentMaxCoord(r, size, band);
-    if (v0 >= 0) r = detentMinCoord(r, 0, band);
+    if (v0 <= hiLine) r = detentMaxCoord(r, hiLine, band);
+    if (v0 >= loLine) r = detentMinCoord(r, loLine, band);
     return r;
   }
 
@@ -6853,8 +7011,8 @@ export function App() {
       if (!canvas) return translateQuad(q0, rawX, rawY);
       const band = 20 * (point.scale ?? 1);
       const fitTol = 4 * (point.scale ?? 1);
-      const tx = detentTranslation(rawX, b.minX, b.maxX, canvas.width, band, fitTol);
-      const ty = detentTranslation(rawY, b.minY, b.maxY, canvas.height, band, fitTol);
+      const tx = detentTranslation(rawX, b.minX, b.maxX, panelOriginRef.current.x + (drawNatural?.w ?? canvas.width), band, fitTol, panelOriginRef.current.x);
+      const ty = detentTranslation(rawY, b.minY, b.maxY, panelOriginRef.current.y + (drawNatural?.h ?? canvas.height), band, fitTol, panelOriginRef.current.y);
       return translateQuad(q0, tx, ty);
     }
     // Scale-then-rotate frame math (keim 2026-12-19): the
@@ -6893,33 +7051,33 @@ export function App() {
         // by the same correction.
         const cx = corner.x + (px - drag.start.x);
         const cy = corner.y + (py - drag.start.y);
-        if (maxX ? corner.x <= canvas.width : corner.x >= 0) {
+        if (maxX ? corner.x <= panelOriginRef.current.x + (drawNatural?.w ?? canvas.width) : corner.x >= panelOriginRef.current.x) {
           const mapped = maxX
-            ? detentMaxCoord(cx, canvas.width, band)
-            : detentMinCoord(cx, 0, band);
+            ? detentMaxCoord(cx, panelOriginRef.current.x + (drawNatural?.w ?? canvas.width), band)
+            : detentMinCoord(cx, panelOriginRef.current.x, band);
           px += mapped - cx;
         }
-        if (maxY ? corner.y <= canvas.height : corner.y >= 0) {
+        if (maxY ? corner.y <= panelOriginRef.current.y + (drawNatural?.h ?? canvas.height) : corner.y >= panelOriginRef.current.y) {
           const mapped = maxY
-            ? detentMaxCoord(cy, canvas.height, band)
-            : detentMinCoord(cy, 0, band);
+            ? detentMaxCoord(cy, panelOriginRef.current.y + (drawNatural?.h ?? canvas.height), band)
+            : detentMinCoord(cy, panelOriginRef.current.y, band);
           py += mapped - cy;
         }
       } else if (kind === "e" || kind === "w") {
         const edgeX = kind === "e" ? q0[1].x : q0[0].x;
         const dragged = edgeX + (px - drag.start.x);
-        if (kind === "e" && edgeX <= canvas.width) {
-          px += detentMaxCoord(dragged, canvas.width, band) - dragged;
-        } else if (kind === "w" && edgeX >= 0) {
-          px += detentMinCoord(dragged, 0, band) - dragged;
+        if (kind === "e" && edgeX <= panelOriginRef.current.x + (drawNatural?.w ?? canvas.width)) {
+          px += detentMaxCoord(dragged, panelOriginRef.current.x + (drawNatural?.w ?? canvas.width), band) - dragged;
+        } else if (kind === "w" && edgeX >= panelOriginRef.current.x) {
+          px += detentMinCoord(dragged, panelOriginRef.current.x, band) - dragged;
         }
       } else {
         const edgeY = kind === "s" ? q0[2].y : q0[0].y;
         const dragged = edgeY + (py - drag.start.y);
-        if (kind === "s" && edgeY <= canvas.height) {
-          py += detentMaxCoord(dragged, canvas.height, band) - dragged;
-        } else if (kind === "n" && edgeY >= 0) {
-          py += detentMinCoord(dragged, 0, band) - dragged;
+        if (kind === "s" && edgeY <= panelOriginRef.current.y + (drawNatural?.h ?? canvas.height)) {
+          py += detentMaxCoord(dragged, panelOriginRef.current.y + (drawNatural?.h ?? canvas.height), band) - dragged;
+        } else if (kind === "n" && edgeY >= panelOriginRef.current.y) {
+          py += detentMinCoord(dragged, panelOriginRef.current.y, band) - dragged;
         }
       }
     }
@@ -7315,8 +7473,8 @@ export function App() {
         const cvsP = drawCurrentRef.current;
         if (cvsP) {
           const band = 20 * (point.scale || 1);
-          rawPt.x = detentPointAxis(rawPt.x, pd.grab.x, cvsP.width, band);
-          rawPt.y = detentPointAxis(rawPt.y, pd.grab.y, cvsP.height, band);
+          rawPt.x = detentPointAxis(rawPt.x, pd.grab.x, panelOriginRef.current.x + (drawNatural?.w ?? cvsP.width), band, panelOriginRef.current.x);
+          rawPt.y = detentPointAxis(rawPt.y, pd.grab.y, panelOriginRef.current.y + (drawNatural?.h ?? cvsP.height), band, panelOriginRef.current.y);
         }
         pts[pd.index] = rawPt;
         if (cropClosedRef.current) updateCropUsable();
@@ -7356,8 +7514,8 @@ export function App() {
           if (p.x > maxX) maxX = p.x;
           if (p.y > maxY) maxY = p.y;
         }
-        dx = detentTranslation(dx, minX, maxX, cvsM.width, band, fitTol);
-        dy = detentTranslation(dy, minY, maxY, cvsM.height, band, fitTol);
+        dx = detentTranslation(dx, minX, maxX, panelOriginRef.current.x + (drawNatural?.w ?? cvsM.width), band, fitTol, panelOriginRef.current.x);
+        dy = detentTranslation(dy, minY, maxY, panelOriginRef.current.y + (drawNatural?.h ?? cvsM.height), band, fitTol, panelOriginRef.current.y);
       }
       cropPointsRef.current = md.snapshotPoints.map((p) => ({
         x: p.x + dx,
@@ -7977,7 +8135,8 @@ export function App() {
       x:
         sameImage || !canvas
           ? clip.stored.x
-          : Math.round((canvas.width - clip.stored.w) / 2),
+          : panelOriginRef.current.x +
+            Math.round(((drawNatural?.w ?? canvas.width) - clip.stored.w) / 2),
       y:
         sameImage || !canvas
           ? clip.stored.y
@@ -9104,8 +9263,11 @@ export function App() {
     if (!cur) return;
     cropMaskRef.current = null;
     cropPointsRef.current = rectSelectionPoints(
-      { x: 0, y: 0 },
-      { x: cur.width, y: cur.height },
+      { x: panelOriginRef.current.x, y: panelOriginRef.current.y },
+      {
+        x: panelOriginRef.current.x + (drawNatural?.w ?? cur.width),
+        y: panelOriginRef.current.y + (drawNatural?.h ?? cur.height),
+      },
     );
     cropClosedRef.current = true;
     setCropClosed(true);
@@ -10416,8 +10578,8 @@ export function App() {
   function exportPanelComposite(): HTMLCanvasElement | null {
     const canvas = drawCurrentRef.current;
     if (!canvas || !drawNatural) return null;
-    const logical = panelLogicalSize(panelMask, drawNatural);
-    const bb = panelMaskBBox(panelMask, drawNatural);
+    const logical = panelLogicalSize(panelMask, drawNatural, panelOrigin);
+    const bb = panelMaskBBox(panelMask, drawNatural, panelOrigin);
     const needed = panelCapacityNeeded(logical);
     let pool = panelCompositeRef.current;
     if (!pool || pool.width < needed.w || pool.height < needed.h) {
@@ -10553,6 +10715,8 @@ export function App() {
     setCropOpen(false);
     setDownloadOpen(false);
     setPanelMask(null);
+    panelOriginRef.current = { x: 0, y: 0 };
+    setPanelOrigin({ x: 0, y: 0 });
     setColorPickerOpen(false);
     setDrawTypeOpen(false);
     setBlendPopupOpen(false);
@@ -13682,7 +13846,7 @@ export function App() {
     // working size, so outpaint expansion updates it.
     const plateNatural = hideName
       ? drawNatural
-        ? panelLogicalSize(panelMask, drawNatural)
+        ? panelLogicalSize(panelMask, drawNatural, panelOrigin)
         : null
       : editorNatural;
     if (hideName && !plateNatural) return null;
@@ -14877,10 +15041,10 @@ export function App() {
   // pane only); the layer canvases keep source coordinates,
   // mapped into the logical frame by contentRect below.
   const panelBBox = drawNatural
-    ? panelMaskBBox(panelMask, drawNatural)
+    ? panelMaskBBox(panelMask, drawNatural, panelOrigin)
     : null;
   const panelLogical = drawNatural
-    ? panelLogicalSize(panelMask, drawNatural)
+    ? panelLogicalSize(panelMask, drawNatural, panelOrigin)
     : null;
   const displayBase = outpaintPreview ?? panelLogical;
   const displayNatural = displayBase
@@ -14938,8 +15102,8 @@ export function App() {
         ? {
             left: panelDisplayAnchor.ox,
             top: panelDisplayAnchor.oy,
-            w: drawNatural.w * panelDisplayAnchor.scale,
-            h: drawNatural.h * panelDisplayAnchor.scale,
+            w: panelCapacity.w * panelDisplayAnchor.scale,
+            h: panelCapacity.h * panelDisplayAnchor.scale,
           }
         : drawRect && drawNatural && panelBBox && panelLogical
           ? {
@@ -14949,8 +15113,8 @@ export function App() {
               top:
                 drawRect.top -
                 (panelBBox.minY / panelLogical.h) * drawRect.h,
-              w: (drawNatural.w / panelLogical.w) * drawRect.w,
-              h: (drawNatural.h / panelLogical.h) * drawRect.h,
+              w: (panelCapacity.w / panelLogical.w) * drawRect.w,
+              h: (panelCapacity.h / panelLogical.h) * drawRect.h,
             }
         : (drawRect ?? { left: 0, top: 0, w: 0, h: 0 });
   const previewRect =
@@ -16456,8 +16620,8 @@ export function App() {
                         ref={drawLowerRef}
                         data-draw-lower-canvas="true"
                         aria-hidden="true"
-                        width={drawNatural.w}
-                        height={drawNatural.h}
+                        width={panelCapacity.w}
+                        height={panelCapacity.h}
                         className="absolute"
                         style={{
                           left: contentRect.left,
@@ -16474,8 +16638,8 @@ export function App() {
                         ref={drawCurrentRef}
                         data-draw-canvas="true"
                         aria-hidden="true"
-                        width={drawNatural.w}
-                        height={drawNatural.h}
+                        width={panelCapacity.w}
+                        height={panelCapacity.h}
                         className="absolute"
                         style={{
                           left: contentRect.left,
@@ -16500,8 +16664,8 @@ export function App() {
                         ref={drawPreviewRef}
                         data-draw-preview-canvas="true"
                         aria-label="描画エリア"
-                        width={outpaintPreview?.w ?? drawNatural.w}
-                        height={outpaintPreview?.h ?? drawNatural.h}
+                        width={outpaintPreview?.w ?? panelCapacity.w}
+                        height={outpaintPreview?.h ?? panelCapacity.h}
                         data-outpaint-margin={outpaintMargin || undefined}
                         onPointerDown={dofOpen ? onDofPointerDown : cropOpen || layerOpen || inpaintOpen || (filterOpen && !filterFunc) ? onCropPointerDown : onDrawPointerDown}
                         onPointerMove={dofOpen ? onDofPointerMove : cropOpen || layerOpen || inpaintOpen || (filterOpen && !filterFunc) ? onCropPointerMove : onDrawPointerMove}
@@ -16680,7 +16844,7 @@ export function App() {
                       <svg
                         data-panel-mask="true"
                         aria-label="コマ枠マスク"
-                        viewBox={`0 0 ${drawNatural.w} ${drawNatural.h}`}
+                        viewBox={`0 0 ${panelCapacity.w} ${panelCapacity.h}`}
                         preserveAspectRatio="none"
                         className="absolute"
                         style={{
@@ -16713,10 +16877,13 @@ export function App() {
                           }
                           e.stopPropagation();
                           const points = panelMask ?? [
-                            { x: 0, y: 0 },
-                            { x: drawNatural.w, y: 0 },
-                            { x: drawNatural.w, y: drawNatural.h },
-                            { x: 0, y: drawNatural.h },
+                            { x: panelOrigin.x, y: panelOrigin.y },
+                            { x: panelOrigin.x + drawNatural.w, y: panelOrigin.y },
+                            {
+                              x: panelOrigin.x + drawNatural.w,
+                              y: panelOrigin.y + drawNatural.h,
+                            },
+                            { x: panelOrigin.x, y: panelOrigin.y + drawNatural.h },
                           ];
                           panelMaskDragRef.current = {
                             pointerId: e.pointerId,
@@ -16747,8 +16914,8 @@ export function App() {
                           const rect = (
                             e.currentTarget as SVGSVGElement
                           ).getBoundingClientRect();
-                          const scaleX = drawNatural.w / rect.width;
-                          const scaleY = drawNatural.h / rect.height;
+                          const scaleX = panelCapacity.w / rect.width;
+                          const scaleY = panelCapacity.h / rect.height;
                           const dx = (e.clientX - drag.startX) * scaleX;
                           const dy = (e.clientY - drag.startY) * scaleY;
                           // A vertex never crosses the other
@@ -16880,7 +17047,7 @@ export function App() {
                           // visible, 40px hit area (the common
                           // drag rule).
                           const displayScale =
-                            contentRect.w / drawNatural.w;
+                            contentRect.w / panelCapacity.w;
                           const handle = 24 / displayScale;
                           const hit = (DRAG_HIT_HALF_PX * 2) / displayScale;
                           const pts = points
@@ -16903,7 +17070,7 @@ export function App() {
                               <path
                                 data-panel-outside="true"
                                 d={(() => {
-                                  const bb = panelMaskBBox(points, drawNatural);
+                                  const bb = panelMaskBBox(points, drawNatural, panelOrigin);
                                   return `M${-extent} ${-extent}H${extent}V${extent}H${-extent}Z M${bb.minX} ${bb.minY}H${bb.maxX}V${bb.maxY}H${bb.minX}Z`;
                                 })()}
                                 fillRule="evenodd"
@@ -18432,7 +18599,7 @@ export function App() {
                             ? ` ${panelMask.map((pt) => `(${pt.x},${pt.y})`).join(" ")}`
                             : "（全体）"}
                           {drawNatural
-                            ? ` ${panelLogicalSize(panelMask, drawNatural).w}x${panelLogicalSize(panelMask, drawNatural).h}（確保${panelCapacity.w}x${panelCapacity.h}）`
+                            ? ` ${panelLogicalSize(panelMask, drawNatural, panelOrigin).w}x${panelLogicalSize(panelMask, drawNatural, panelOrigin).h}（確保${panelCapacity.w}x${panelCapacity.h}）`
                             : ""}
                         </span>
                         <button
