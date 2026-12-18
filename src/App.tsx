@@ -3119,6 +3119,7 @@ export function App() {
     }[];
   } | null>(null);
   const [checkingVersions, setCheckingVersions] = useState(false);
+  const [apiKeyPopupOpen, setApiKeyPopupOpen] = useState(false);
   const [civitaiUrl, setCivitaiUrl] = useState("");
   const [civitaiKeyText, setCivitaiKeyText] = useState("");
   const [modelTabMsg, setModelTabMsg] = useState<string | null>(null);
@@ -18380,28 +18381,6 @@ export function App() {
                 it. */}
             {paramTab === "model" && (
             <div className="mb-2">
-              <label htmlFor="civitai-api-key" className={labelCls}>
-                Civitai APIキー{modelFiles?.hasApiKey ? "（設定済み）" : "（未設定）"}
-              </label>
-              <input
-                id="civitai-api-key"
-                type="password"
-                autoComplete="off"
-                placeholder={modelFiles?.hasApiKey ? "設定済み（変更時のみ入力）" : "APIキーを入力"}
-                value={civitaiKeyText}
-                onChange={(e) => setCivitaiKeyText(e.target.value)}
-                onBlur={() => {
-                  if (!civitaiKeyText.trim()) return;
-                  void api
-                    .setCivitaiApiKey({ apiKey: civitaiKeyText.trim() })
-                    .then(() => {
-                      setCivitaiKeyText("");
-                      reloadModelFiles();
-                    })
-                    .catch(() => {});
-                }}
-                className={inputCls}
-              />
               {modelTabMsg && (
                 <p className="mt-1 text-xs" role="status">{modelTabMsg}</p>
               )}
@@ -18461,13 +18440,16 @@ export function App() {
                     {items.map((item) => (
                       <div
                         key={item.name}
-                        className="flex items-center gap-2 border border-[var(--border)] px-2 py-1.5 rounded-[var(--radius)]"
-                        style={{ backgroundColor: "var(--surface)" }}
+                        className="grid items-center gap-2 border border-[var(--border)] px-2 py-1.5 rounded-[var(--radius)]"
+                        style={{
+                          backgroundColor: "var(--surface)",
+                          gridTemplateColumns: "10fr 3fr 2fr",
+                        }}
                       >
-                        <span className="min-w-0 flex-1 truncate text-sm">
+                        <span className="min-w-0 truncate text-sm">
                           {item.name}
                         </span>
-                        <span className={`shrink-0 text-xs text-[var(--dim)] ${MONO}`}>
+                        <span className={`min-w-0 truncate text-right text-xs text-[var(--dim)] ${MONO}`}>
                           {item.size >= 1024 ** 3
                             ? `${(item.size / 1024 ** 3).toFixed(1)}GB`
                             : `${Math.round(item.size / 1024 ** 2)}MB`}
@@ -18478,7 +18460,7 @@ export function App() {
                           onClick={() =>
                             setModelDeleteTarget({ kind, name: item.name })
                           }
-                          className="flex shrink-0 items-center justify-center"
+                          className="flex items-center justify-center justify-self-center"
                           style={{ color: "var(--err)", width: "2rem", height: "2rem" }}
                         >
                           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -18516,22 +18498,18 @@ export function App() {
               {paramTab === "template" && (
               <div className="grid grid-cols-2 gap-2">
                 <div>
-                  <label htmlFor="settings-denoise-slider" className="block text-xs text-[var(--dim)] mb-1">
-                    デノイズ <span className={MONO}>{editorDenoise}</span>
+                  <label htmlFor="settings-denoise-value" className="block text-xs text-[var(--dim)] mb-1">
+                    デノイズ
                   </label>
                   <input
-                    id="settings-denoise-slider"
+                    {...FIELD_PROPS.createJob.denoisingStrength}
+                    id="settings-denoise-value"
                     aria-label="デノイズ値"
-                    type="range"
-                    min={0}
-                    max={DENOISE_STEPS.length - 1}
-                    step={1}
-                    value={denoiseStepIndex(editorDenoise)}
-                    onChange={(e) =>
-                      setEditorDenoise(String(DENOISE_STEPS[Number(e.target.value)] ?? 0.5))
-                    }
+                    inputMode="decimal"
+                    value={editorDenoise}
+                    onChange={(e) => setEditorDenoise(e.target.value)}
                     onBlur={flushSettingsSave}
-                    className="w-full"
+                    className={`${inputCls} ${MONO}`}
                   />
                 </div>
                 <div>
@@ -18767,7 +18745,7 @@ export function App() {
             {paramTab === "model" && (
               <div
                 className="grid gap-2 border-t border-[var(--border)] bg-[var(--surface)] px-3 py-2"
-                style={{ gridTemplateColumns: "2fr 1fr" }}
+                style={{ gridTemplateColumns: "2fr 1fr 1fr" }}
               >
                 <input
                   aria-label="Civitai URL"
@@ -18809,6 +18787,15 @@ export function App() {
                   }}
                 >
                   {checkingVersions ? "確認中…" : "インポート"}
+                </button>
+                <button
+                  type="button"
+                  aria-label="Civitai APIキー設定"
+                  onClick={() => setApiKeyPopupOpen(true)}
+                  className="border px-2.5 py-1.5 text-sm font-medium rounded-[var(--radius)]"
+                  style={{ borderColor: "var(--border)", backgroundColor: "var(--surface)" }}
+                >
+                  APIキー
                 </button>
               </div>
             )}
@@ -18882,6 +18869,68 @@ export function App() {
             リロード
           </button>
             </div>
+            {apiKeyPopupOpen && (
+              <div
+                className="fixed inset-0 z-50 flex items-center justify-center px-4"
+                style={{ background: "rgba(0, 0, 0, 0.45)" }}
+                role="dialog"
+                aria-modal="true"
+                aria-label="Civitai APIキー設定"
+              >
+                <div className="w-full max-w-sm border border-[var(--border)] bg-[var(--surface)] p-5 rounded-[var(--radius)]">
+                  <h3 className="text-base font-semibold">
+                    Civitai APIキー{modelFiles?.hasApiKey ? "（設定済み）" : "（未設定）"}
+                  </h3>
+                  <input
+                    id="civitai-api-key"
+                    aria-label="Civitai APIキー"
+                    type="password"
+                    autoComplete="off"
+                    placeholder={modelFiles?.hasApiKey ? "設定済み（変更時のみ入力）" : "APIキーを入力"}
+                    value={civitaiKeyText}
+                    onChange={(e) => setCivitaiKeyText(e.target.value)}
+                    className={`${inputCls} mt-3`}
+                  />
+                  <div className="mt-4 flex flex-col gap-2">
+                    <button
+                      type="button"
+                      aria-label="APIキーを保存"
+                      disabled={!civitaiKeyText.trim()}
+                      onClick={() => {
+                        void api
+                          .setCivitaiApiKey({ apiKey: civitaiKeyText.trim() })
+                          .then(() => {
+                            setCivitaiKeyText("");
+                            setApiKeyPopupOpen(false);
+                            reloadModelFiles();
+                          })
+                          .catch(() => {});
+                      }}
+                      className="border px-3 py-2 text-sm font-medium rounded-[var(--radius)] disabled:opacity-40"
+                      style={{
+                        color: "var(--accent-text)",
+                        backgroundColor: "var(--accent)",
+                        borderColor: "var(--accent)",
+                      }}
+                    >
+                      保存
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="APIキー設定をキャンセル"
+                      onClick={() => {
+                        setCivitaiKeyText("");
+                        setApiKeyPopupOpen(false);
+                      }}
+                      className="border px-3 py-2 text-sm font-medium rounded-[var(--radius)]"
+                      style={{ borderColor: "var(--border)", backgroundColor: "var(--surface)" }}
+                    >
+                      キャンセル
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
             {versionPicker && (
               <div
                 className="fixed inset-0 z-50 flex items-center justify-center px-4"
