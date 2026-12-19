@@ -17907,7 +17907,7 @@ export function App() {
                         button per layer (top layer first,
                         mirroring the layer panel) whose face is
                         the layer's thumbnail as a rounded
-                        square 1/6 of the overall width (keim
+                        square 1/6 of the overall width minus 8px (keim
                         2026-12-19 revision), each floating
                         independently with a small margin and
                         shadow; inside, the panel-frame bbox
@@ -17922,11 +17922,11 @@ export function App() {
                     <div
                       role="group"
                       aria-label="レイヤーサムネイル"
-                      className="absolute z-10 flex flex-col items-end gap-2"
+                      className="absolute z-10 flex flex-col items-end gap-1"
                       style={{
-                        right: "0.5rem",
+                        right: "4px",
                         zIndex: 20,
-                        bottom: "calc(0.5rem + 53px)",
+                        bottom: "calc(4px + 53px)",
                       }}
                     >
                       <button
@@ -17991,9 +17991,9 @@ export function App() {
                               }}
                               className="flex shrink-0 items-center justify-center overflow-hidden"
                               style={{
-                                width: "calc(100vw / 6)",
-                                height: "calc(100vw / 6)",
-                                minHeight: "calc(100vw / 6)",
+                                width: "calc(100vw / 6 - 8px)",
+                                height: "calc(100vw / 6 - 8px)",
+                                minHeight: "calc(100vw / 6 - 8px)",
                                 padding: 0,
                                 touchAction: "none",
                                 userSelect: "none",
