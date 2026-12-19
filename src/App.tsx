@@ -16,6 +16,13 @@ import {
   type ApiResponse,
 } from "./api";
 import perlinNoiseUrl from "./assets/perlin-256.png";
+import {
+  DEFAULT_OUTLINE_EFFECT,
+  OUTLINE_WIDTH_MAX,
+  outlineBandRGBA,
+  signedDistanceField,
+  type LayerOutlineEffect,
+} from "./outline";
 import { loadTagDict, searchTagDict, type TagDictIndex } from "./tagdict";
 import {
   appendStyleTemplate,
@@ -147,6 +154,16 @@ type DrawLayerData = {
   // globalCompositeOperation value and an opacity percent.
   blend: string;
   alpha: number;
+  // Non-destructive outline effect (keim 2026-12-19):
+  // params only, the layer pixels are never touched. The
+  // stroke is generated from the layer alpha in page
+  // (image-pixel) coordinates at paint time; null = no
+  // effect ever configured on this layer.
+  outline: LayerOutlineEffect | null;
+  // Bumped when the layer pixels settle into a new state
+  // (stroke / drag / crop erase); outline cache entries
+  // record the version they were generated from.
+  contentVersion: number;
 };
 // Layer blend modes (value = canvas globalCompositeOperation;
 // the CSS mix-blend-mode name is the same except source-over,
@@ -3446,6 +3463,9 @@ export function App() {
   // rows carry the blend / alpha / visibility controls; the
   // separate プロパティ tool is gone).
   const [blendPopupOpen, setBlendPopupOpen] = useState(false);
+  const [outlinePopupOpen, setOutlinePopupOpen] = useState(false);
+  const [outlineColorPickerOpen, setOutlineColorPickerOpen] =
+    useState(false);
   const [layerOpen, setLayerOpen] = useState(false);
   const [cropOpen, setCropOpen] = useState(false);
   const [downloadOpen, setDownloadOpen] = useState(false);
@@ -3546,6 +3566,7 @@ export function App() {
     // put via the anchor adjustment below.
     stashActiveDrawLayer();
     if (dx !== 0 || dy !== 0) {
+      drawOutlineCacheRef.current.clear();
       for (const data of drawLayerDataRef.current.values()) {
         if (data.stored) {
           data.stored = {
@@ -3697,6 +3718,9 @@ export function App() {
   function onExitProcessTool(tool: ProcessTool | null) {
     if (tool === "crop") onExitCropTool();
     if (tool === "layer") {
+      setBlendPopupOpen(false);
+      setOutlinePopupOpen(false);
+      setOutlineColorPickerOpen(false);
       ensurePanelCapacity(panelMask, true);
       // Leaving the layer tool drops a bbox drag in flight
       // (an armed one rolls back to its snapshot).
@@ -3866,6 +3890,36 @@ export function App() {
   const drawUpperRefs = useRef(
     new Map<number, HTMLCanvasElement>(),
   );
+  // Outline effect canvases: the ACTIVE layer's outline sits
+  // on a capacity canvas below the current layer (outside
+  // position) or above it (inside / center, where the stroke
+  // must cover the subject edge). Upper layers each get a
+  // crop-sized outline canvas beside their subject canvas.
+  const drawOutlineBelowRef = useRef<HTMLCanvasElement | null>(null);
+  const drawOutlineAboveRef = useRef<HTMLCanvasElement | null>(null);
+  const drawUpperOutlineRefs = useRef(
+    new Map<number, HTMLCanvasElement>(),
+  );
+  // Generated outline bitmaps per layer, with the distance
+  // field retained for the layer being edited so width /
+  // color / position changes skip the EDT.
+  const drawOutlineCacheRef = useRef(
+    new Map<
+      number,
+      {
+        canvas: HTMLCanvasElement;
+        x: number;
+        y: number;
+        sdf: Float32Array | null;
+        sdfX: number;
+        sdfY: number;
+        sdfW: number;
+        sdfH: number;
+        threshold: number;
+        version: number;
+      }
+    >(),
+  );
   const drawSnapshotRef = useRef<HTMLCanvasElement | null>(null);
   // How many of the in-progress eraser stroke's dabs have
   // already been applied to the layer (dabs are applied
@@ -3886,8 +3940,19 @@ export function App() {
   // drawing code; the state below only mirrors them for the
   // layer panel's rendering.
   const [drawLayers, setDrawLayers] = useState<
-    { id: number; thumb: string | null; visible: boolean; blend: string; alpha: number; painted: boolean }[]
-  >([{ id: 1, thumb: null, visible: true, blend: "source-over", alpha: 100, painted: false }]);
+    {
+      id: number;
+      thumb: string | null;
+      visible: boolean;
+      blend: string;
+      alpha: number;
+      painted: boolean;
+      outline: LayerOutlineEffect | null;
+      // Cached outline bitmap geometry (page coordinates),
+      // for sizing the upper layers' outline canvases.
+      outlineGeom: { x: number; y: number; w: number; h: number } | null;
+    }[]
+  >([{ id: 1, thumb: null, visible: true, blend: "source-over", alpha: 100, painted: false, outline: null, outlineGeom: null }]);
   const [activeDrawLayerId, setActiveDrawLayerId] = useState(1);
   // There is no fixed base image any more: on pane entry the
   // source image is copied into the single initial layer (an
@@ -3898,7 +3963,7 @@ export function App() {
   const drawActiveLayerRef = useRef(1);
   const drawLayerDataRef = useRef<Map<number, DrawLayerData>>(
     new Map([
-      [1, { stored: null, cutout: null, bbox: null, painted: false, visible: true, blend: "source-over", alpha: 100 }],
+      [1, { stored: null, cutout: null, bbox: null, painted: false, visible: true, blend: "source-over", alpha: 100, outline: null, contentVersion: 0 }],
     ]),
   );
   const drawThumbsRef = useRef<Map<number, string | null>>(
@@ -5523,6 +5588,278 @@ export function App() {
     }
   }
 
+  // --- outline effect (keim 2026-12-19) ------------------
+  // The stroke is generated from the layer alpha in page
+  // coordinates (image pixels) and painted as a separate
+  // normal-blend element attached to the layer: below the
+  // subject for the outside position, above it for inside /
+  // center (where the band must cover the subject edge).
+  // Its opacity is the layer alpha times the effect
+  // opacity; the layer blend mode applies to the subject
+  // only, so a white fringe survives a multiply layer.
+  function invalidateOutline(id: number) {
+    drawOutlineCacheRef.current.delete(id);
+  }
+
+  function outlineCanvasFromBand(
+    sdf: Float32Array,
+    w: number,
+    h: number,
+    originX: number,
+    originY: number,
+    effect: LayerOutlineEffect,
+  ): { canvas: HTMLCanvasElement; x: number; y: number } {
+    const { rgba, bounds } = outlineBandRGBA(sdf, w, h, effect);
+    const canvas = document.createElement("canvas");
+    if (!bounds) {
+      canvas.width = 1;
+      canvas.height = 1;
+      return { canvas, x: originX, y: originY };
+    }
+    const bw = bounds.maxX - bounds.minX + 1;
+    const bh = bounds.maxY - bounds.minY + 1;
+    canvas.width = bw;
+    canvas.height = bh;
+    const ctx = canvas.getContext("2d");
+    if (ctx) {
+      const cropped = new Uint8ClampedArray(bw * bh * 4);
+      for (let y = 0; y < bh; y++) {
+        const srcRow = ((bounds.minY + y) * w + bounds.minX) * 4;
+        cropped.set(rgba.subarray(srcRow, srcRow + bw * 4), y * bw * 4);
+      }
+      ctx.putImageData(new ImageData(cropped, bw, bh), 0, 0);
+    }
+    return { canvas, x: originX + bounds.minX, y: originY + bounds.minY };
+  }
+
+  // The layer's alpha over a page-coordinate region. Cutout
+  // layers render through their affine; the active raster
+  // layer reads its live canvas (falling back to the stored
+  // image when the canvas is blank after a remount).
+  function outlineSubjectAlpha(
+    id: number,
+    data: DrawLayerData,
+    rx: number,
+    ry: number,
+    rw: number,
+    rh: number,
+  ): Uint8ClampedArray | null {
+    const tmp = document.createElement("canvas");
+    tmp.width = rw;
+    tmp.height = rh;
+    const ctx = tmp.getContext("2d");
+    if (!ctx) return null;
+    if (data.cutout) {
+      const shift: AffineMatrix = {
+        a: 1, b: 0, c: 0, d: 1, e: -rx, f: -ry,
+      };
+      drawBitmapAffine(
+        ctx,
+        data.cutout.image,
+        data.cutout.x,
+        data.cutout.y,
+        affineCompose(shift, data.cutout.affine),
+      );
+    } else if (
+      data.stored &&
+      (id !== drawActiveLayerRef.current || !drawHasPaint())
+    ) {
+      ctx.drawImage(data.stored.image, data.stored.x - rx, data.stored.y - ry);
+    } else {
+      const cur = drawCurrentRef.current;
+      if (!cur) return null;
+      ctx.drawImage(cur, rx, ry, rw, rh, 0, 0, rw, rh);
+    }
+    const px = ctx.getImageData(0, 0, rw, rh).data;
+    const alpha = new Uint8ClampedArray(rw * rh);
+    for (let i = 0; i < rw * rh; i++) alpha[i] = px[i * 4 + 3] ?? 0;
+    return alpha;
+  }
+
+  // The cached outline bitmap for a layer, generating it
+  // (alpha extract + EDT + band) on a cache miss. The
+  // distance field is retained only for the active layer,
+  // where the parameter sliders redraw the band from it.
+  function getOutlineEntry(id: number, data: DrawLayerData) {
+    const effect = data.outline;
+    if (!effect?.enabled || !data.painted) return null;
+    const cached = drawOutlineCacheRef.current.get(id);
+    if (
+      cached &&
+      cached.threshold === effect.threshold &&
+      cached.version === data.contentVersion
+    ) {
+      return cached;
+    }
+    const bbox =
+      id === drawActiveLayerRef.current
+        ? (drawBBoxRef.current ?? data.bbox)
+        : data.bbox;
+    if (!bbox) return null;
+    const capW = drawCurrentRef.current?.width ?? panelCapacityRef.current.w;
+    const capH = drawCurrentRef.current?.height ?? panelCapacityRef.current.h;
+    const margin = OUTLINE_WIDTH_MAX + 2;
+    const rx = Math.max(0, Math.floor(bbox.minX) - margin);
+    const ry = Math.max(0, Math.floor(bbox.minY) - margin);
+    const rx2 = Math.min(capW, Math.ceil(bbox.maxX) + margin);
+    const ry2 = Math.min(capH, Math.ceil(bbox.maxY) + margin);
+    const rw = rx2 - rx;
+    const rh = ry2 - ry;
+    if (rw <= 0 || rh <= 0) return null;
+    const alpha = outlineSubjectAlpha(id, data, rx, ry, rw, rh);
+    if (!alpha) return null;
+    const sdf = signedDistanceField(alpha, rw, rh, effect.threshold);
+    const { canvas, x, y } = outlineCanvasFromBand(sdf, rw, rh, rx, ry, effect);
+    const entry = {
+      canvas,
+      x,
+      y,
+      sdf: id === drawActiveLayerRef.current ? sdf : null,
+      sdfX: rx,
+      sdfY: ry,
+      sdfW: rw,
+      sdfH: rh,
+      threshold: effect.threshold,
+      version: data.contentVersion,
+    };
+    drawOutlineCacheRef.current.set(id, entry);
+    return entry;
+  }
+
+  // Redraw the band from the retained distance field after
+  // a width / color / position change; without a field the
+  // entry is dropped and regenerated on next paint.
+  function redrawOutlineBand(id: number, data: DrawLayerData) {
+    const effect = data.outline;
+    const entry = drawOutlineCacheRef.current.get(id);
+    if (!effect || !entry?.sdf) {
+      invalidateOutline(id);
+      return;
+    }
+    const { canvas, x, y } = outlineCanvasFromBand(
+      entry.sdf,
+      entry.sdfW,
+      entry.sdfH,
+      entry.sdfX,
+      entry.sdfY,
+      effect,
+    );
+    entry.canvas = canvas;
+    entry.x = x;
+    entry.y = y;
+  }
+
+  function paintOutlineInto(
+    ctx: CanvasRenderingContext2D,
+    id: number,
+    data: DrawLayerData,
+    opacityScale: number,
+    transform?: AffineMatrix,
+  ) {
+    const effect = data.outline;
+    if (!effect?.enabled) return;
+    const entry = getOutlineEntry(id, data);
+    if (!entry) return;
+    ctx.save();
+    ctx.globalCompositeOperation = "source-over";
+    ctx.globalAlpha = Math.max(
+      0,
+      Math.min(1, (effect.opacity / 100) * opacityScale),
+    );
+    if (transform) {
+      drawBitmapAffine(ctx, entry.canvas, entry.x, entry.y, transform);
+    } else {
+      ctx.drawImage(entry.canvas, entry.x, entry.y);
+    }
+    ctx.restore();
+    ctx.globalAlpha = 1;
+    ctx.globalCompositeOperation = "source-over";
+  }
+
+  // Paint one layer (outline + subject) in stack order.
+  // The subject callback sets its own blend / alpha.
+  // opacityScale defaults to the layer alpha; thumbnails
+  // and the merge bake pass 1 for the layer whose alpha
+  // the result retains.
+  function paintLayerWithOutline(
+    ctx: CanvasRenderingContext2D,
+    id: number,
+    data: DrawLayerData,
+    subject: () => void,
+    opacityScale: number = data.alpha / 100,
+  ) {
+    const position = data.outline?.enabled ? data.outline.position : null;
+    if (position === "outside") {
+      paintOutlineInto(ctx, id, data, opacityScale);
+    }
+    subject();
+    if (position === "inside" || position === "center") {
+      paintOutlineInto(ctx, id, data, opacityScale);
+    }
+  }
+
+  // The active layer's outline on its dedicated canvas
+  // (below the subject for outside, above for inside /
+  // center). During a transform drag the cached bitmap is
+  // drawn through the drag affine as an approximation; the
+  // drop settles the pixels and regenerates it exactly, so
+  // the width returns to the specified image pixels.
+  function paintActiveOutline(transform?: AffineMatrix) {
+    const clear = (canvas: HTMLCanvasElement | null) => {
+      const ctx = canvas?.getContext("2d");
+      if (!canvas || !ctx) return;
+      ctx.globalCompositeOperation = "source-over";
+      ctx.globalAlpha = 1;
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+    };
+    clear(drawOutlineBelowRef.current);
+    clear(drawOutlineAboveRef.current);
+    const id = drawActiveLayerRef.current;
+    const data = drawLayerDataRef.current.get(id);
+    if (!data?.outline?.enabled || !data.visible) return;
+    const target =
+      data.outline.position === "outside"
+        ? drawOutlineBelowRef.current
+        : drawOutlineAboveRef.current;
+    const ctx = target?.getContext("2d");
+    if (!target || !ctx) return;
+    paintOutlineInto(ctx, id, data, data.alpha / 100, transform);
+  }
+
+  // Edit the active layer's outline effect (the property
+  // popup). Threshold changes re-run the EDT; width / color
+  // / position redraw the band from the cached field.
+  function updateOutlineEffect(patch: Partial<LayerOutlineEffect>) {
+    const id = drawActiveLayerRef.current;
+    const data = drawLayerDataRef.current.get(id);
+    if (!data) return;
+    const prev = data.outline;
+    data.outline = {
+      ...(prev ?? DEFAULT_OUTLINE_EFFECT),
+      ...patch,
+      enabled: patch.enabled ?? prev?.enabled ?? false,
+    };
+    markProcessModified();
+    if (
+      patch.threshold !== undefined &&
+      patch.threshold !== prev?.threshold
+    ) {
+      invalidateOutline(id);
+    } else if (
+      patch.width !== undefined ||
+      patch.color !== undefined ||
+      patch.position !== undefined
+    ) {
+      redrawOutlineBand(id, data);
+    }
+    drawThumbsRef.current.set(
+      id,
+      data.painted ? makeDrawThumb() : null,
+    );
+    syncDrawLayerUI();
+    rebuildDrawComposites();
+  }
+
   // The frame quad of a cutout layer: its base rect corners
   // mapped through its affine.
   function cutoutFrameQuad(cutout: DrawCutout): LayerQuad {
@@ -5560,6 +5897,16 @@ export function App() {
         blend: drawLayerDataRef.current.get(id)?.blend ?? "source-over",
         alpha: drawLayerDataRef.current.get(id)?.alpha ?? 100,
         painted: drawLayerDataRef.current.get(id)?.painted ?? false,
+        outline: (() => {
+          const o = drawLayerDataRef.current.get(id)?.outline;
+          return o ? { ...o } : null;
+        })(),
+        outlineGeom: (() => {
+          const e = drawOutlineCacheRef.current.get(id);
+          return e
+            ? { x: e.x, y: e.y, w: e.canvas.width, h: e.canvas.height }
+            : null;
+        })(),
       })),
     );
     setActiveDrawLayerId(drawActiveLayerRef.current);
@@ -5585,7 +5932,22 @@ export function App() {
     c.height = h;
     const ctx = c.getContext("2d");
     if (!ctx) return null;
-    ctx.drawImage(src, 0, 0, w, h);
+    const id = drawActiveLayerRef.current;
+    const data = drawLayerDataRef.current.get(id);
+    if (data?.outline?.enabled) {
+      ctx.save();
+      ctx.scale(scale, scale);
+      paintLayerWithOutline(
+        ctx,
+        id,
+        data,
+        () => ctx.drawImage(src, 0, 0),
+        1,
+      );
+      ctx.restore();
+    } else {
+      ctx.drawImage(src, 0, 0, w, h);
+    }
     return c.toDataURL("image/png");
   }
 
@@ -5596,10 +5958,15 @@ export function App() {
     const id = drawActiveLayerRef.current;
     const data = drawLayerDataRef.current.get(id);
     const painted = drawHasPaint();
-    if (data) data.painted = painted;
+    if (data) {
+      data.painted = painted;
+      data.contentVersion++;
+    }
+    invalidateOutline(id);
     drawThumbsRef.current.set(id, painted ? makeDrawThumb() : null);
     setDrawPainted(anyDrawLayerPainted());
     syncDrawLayerUI();
+    paintActiveOutline();
   }
 
   // Park the active layer into its record (stored image + bbox +
@@ -5664,17 +6031,20 @@ export function App() {
           // over the rest of the stack as-is, so the bottom layer
           // of a composite does not blend against the content
           // under the composite itself.)
-          ctx.globalAlpha = Math.max(0, Math.min(100, d.alpha)) / 100;
-          ctx.globalCompositeOperation =
-            d.blend as GlobalCompositeOperation;
-          drawInactiveLayerData(ctx, d);
-          ctx.globalAlpha = 1;
-          ctx.globalCompositeOperation = "source-over";
+          paintLayerWithOutline(ctx, id, d, () => {
+            ctx.globalAlpha = Math.max(0, Math.min(100, d.alpha)) / 100;
+            ctx.globalCompositeOperation =
+              d.blend as GlobalCompositeOperation;
+            drawInactiveLayerData(ctx, d);
+            ctx.globalAlpha = 1;
+            ctx.globalCompositeOperation = "source-over";
+          });
         }
       }
     };
     paint(drawLowerRef.current, ai > 0 ? order.slice(0, ai) : []);
     paintUpperDrawLayers();
+    paintActiveOutline();
   }
 
   // Paint each upper layer's raw bitmap into its own canvas.
@@ -5691,6 +6061,7 @@ export function App() {
   // freshly mounted upper canvas is not in the ref map yet
   // when a layer operation calls rebuildDrawComposites.
   function paintUpperDrawLayers() {
+    let generatedOutline = false;
     for (const [id, canvas] of drawUpperRefs.current) {
       const ctx = canvas.getContext("2d");
       if (!ctx) continue;
@@ -5702,6 +6073,23 @@ export function App() {
         drawInactiveLayerData(ctx, d);
       }
     }
+    for (const [id, canvas] of drawUpperOutlineRefs.current) {
+      const ctx = canvas.getContext("2d");
+      if (!ctx) continue;
+      ctx.globalCompositeOperation = "source-over";
+      ctx.globalAlpha = 1;
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      const d = drawLayerDataRef.current.get(id);
+      if (!d?.outline?.enabled || !d.visible) continue;
+      const had = drawOutlineCacheRef.current.has(id);
+      const entry = getOutlineEntry(id, d);
+      if (!entry) continue;
+      if (!had) generatedOutline = true;
+      // The canvas is crop-sized at the entry geometry; the
+      // element style carries opacity / visibility.
+      ctx.drawImage(entry.canvas, 0, 0);
+    }
+    if (generatedOutline) syncDrawLayerUI();
   }
 
   function selectDrawLayer(id: number) {
@@ -5775,13 +6163,20 @@ export function App() {
           maxY: data.bbox.maxY - ry,
         };
       }
+      invalidateOutline(id);
       if (data.painted) {
         const solo = document.createElement("canvas");
         solo.width = w;
         solo.height = h;
         const soloCtx = solo.getContext("2d");
         if (soloCtx) {
-          drawInactiveLayerData(soloCtx, data);
+          paintLayerWithOutline(
+            soloCtx,
+            id,
+            data,
+            () => drawInactiveLayerData(soloCtx, data),
+            1,
+          );
           const tscale = Math.min(56 / w, 56 / h, 1);
           const tc = document.createElement("canvas");
           tc.width = Math.max(1, Math.round(w * tscale));
@@ -5828,6 +6223,8 @@ export function App() {
       visible: true,
       blend: "source-over",
       alpha: 100,
+      outline: null,
+      contentVersion: 0,
     });
     drawThumbsRef.current.set(id, null);
     drawActiveLayerRef.current = id;
@@ -5984,6 +6381,7 @@ export function App() {
     order.splice(i, 1);
     drawLayerDataRef.current.delete(id);
     drawThumbsRef.current.delete(id);
+    invalidateOutline(id);
     if (wasActive) {
       // Prefer the layer below; fall back to the one above.
       const next =
@@ -6046,16 +6444,18 @@ export function App() {
     for (const id of drawLayerOrderRef.current) {
       const d = drawLayerDataRef.current.get(id);
       if (!d || !d.visible) continue;
-      ctx.globalAlpha = Math.max(0, Math.min(100, d.alpha)) / 100;
-      ctx.globalCompositeOperation = d.blend as GlobalCompositeOperation;
-      if (id === drawActiveLayerRef.current) {
-        const c = drawCurrentRef.current;
-        if (c) ctx.drawImage(c, 0, 0, w, h);
-      } else {
-        drawInactiveLayerData(ctx, d);
-      }
-      ctx.globalAlpha = 1;
-      ctx.globalCompositeOperation = "source-over";
+      paintLayerWithOutline(ctx, id, d, () => {
+        ctx.globalAlpha = Math.max(0, Math.min(100, d.alpha)) / 100;
+        ctx.globalCompositeOperation = d.blend as GlobalCompositeOperation;
+        if (id === drawActiveLayerRef.current) {
+          const c = drawCurrentRef.current;
+          if (c) ctx.drawImage(c, 0, 0, w, h);
+        } else {
+          drawInactiveLayerData(ctx, d);
+        }
+        ctx.globalAlpha = 1;
+        ctx.globalCompositeOperation = "source-over";
+      });
     }
   }
 
@@ -6111,6 +6511,7 @@ export function App() {
         maxY: panelOriginRef.current.y + full.height - 1,
       };
       live.painted = true;
+      live.contentVersion++;
       // The init layer is the active one: its live bbox follows
       // (a later stash materializes from it).
       drawBBoxRef.current = live.bbox;
@@ -6176,7 +6577,13 @@ export function App() {
       visible: src.visible,
       blend: src.blend,
       alpha: src.alpha,
+      outline: src.outline ? { ...src.outline } : null,
+      contentVersion: src.contentVersion,
     });
+    const srcOutlineEntry = drawOutlineCacheRef.current.get(srcId);
+    if (srcOutlineEntry) {
+      drawOutlineCacheRef.current.set(id, { ...srcOutlineEntry });
+    }
     drawThumbsRef.current.set(id, drawThumbsRef.current.get(srcId) ?? null);
     const ai = order.indexOf(srcId);
     order.splice(ai + 1, 0, id);
@@ -6209,17 +6616,47 @@ export function App() {
     tmp.height = canvas.height;
     const tctx = tmp.getContext("2d");
     if (!tctx) return;
-    drawInactiveLayerData(tctx, below);
+    paintLayerWithOutline(
+      tctx,
+      belowId,
+      below,
+      () => drawInactiveLayerData(tctx, below),
+      1,
+    );
     // Merge reflects the layer's blend mode and alpha
     // (keim 2026-12-15).
-    tctx.save();
-    tctx.globalAlpha = Math.max(0, Math.min(100, activeData.alpha)) / 100;
-    tctx.globalCompositeOperation =
-      activeData.blend as GlobalCompositeOperation;
-    tctx.drawImage(canvas, 0, 0);
-    tctx.restore();
+    paintLayerWithOutline(tctx, activeId, activeData, () => {
+      tctx.save();
+      tctx.globalAlpha = Math.max(0, Math.min(100, activeData.alpha)) / 100;
+      tctx.globalCompositeOperation =
+        activeData.blend as GlobalCompositeOperation;
+      tctx.drawImage(canvas, 0, 0);
+      tctx.restore();
+    });
+    // The baked outline extends the merged bbox by its
+    // width (outside / center positions).
+    const outlinePad = (d: DrawLayerData) =>
+      d.outline?.enabled
+        ? d.outline.position === "outside"
+          ? d.outline.width
+          : d.outline.position === "center"
+            ? d.outline.width / 2
+            : 0
+        : 0;
+    const padBox = (b: DrawBBox | null, pad: number): DrawBBox | null =>
+      b
+        ? {
+            minX: b.minX - pad,
+            minY: b.minY - pad,
+            maxX: b.maxX + pad,
+            maxY: b.maxY + pad,
+          }
+        : null;
     let bbox: DrawBBox | null = null;
-    for (const b of [below.bbox, drawBBoxRef.current]) {
+    for (const b of [
+      padBox(below.bbox, outlinePad(below)),
+      padBox(drawBBoxRef.current, outlinePad(activeData)),
+    ]) {
       if (!b) continue;
       bbox = bbox
         ? {
@@ -6234,6 +6671,10 @@ export function App() {
     below.cutout = null;
     below.bbox = bbox;
     below.painted = below.painted || activePainted;
+    below.outline = null;
+    below.contentVersion++;
+    invalidateOutline(belowId);
+    invalidateOutline(activeId);
     order.splice(ai, 1);
     drawLayerDataRef.current.delete(activeId);
     drawThumbsRef.current.delete(activeId);
@@ -7154,6 +7595,7 @@ export function App() {
     }
     drawBBoxRef.current = quadBBox(quad);
     renderDrawBBoxOverlay();
+    paintActiveOutline(m);
   }
 
   // Move mode: the topmost layer at a natural point — scan
@@ -7233,6 +7675,7 @@ export function App() {
     }
     drawBBoxRef.current = drag.bbox0;
     renderDrawBBoxOverlay();
+    paintActiveOutline();
   }
 
   // Restore the points snapshot taken when a selection-move
@@ -8797,6 +9240,8 @@ export function App() {
       visible: true,
       blend: "source-over",
       alpha,
+      outline: null,
+      contentVersion: 0,
     });
     order.splice(activeIdx + 1, 0, id);
     drawActiveLayerRef.current = id;
@@ -8830,6 +9275,8 @@ export function App() {
       visible: true,
       blend: "source-over",
       alpha: 100,
+      outline: null,
+      contentVersion: 0,
     });
     order.splice(activeIdx + 1, 0, id);
     drawActiveLayerRef.current = id;
@@ -9662,15 +10109,18 @@ export function App() {
     const ctx = out.getContext("2d");
     if (!ctx) return null;
     for (let i = 0; i <= ai; i++) {
-      const d = drawLayerDataRef.current.get(order[i] as number);
+      const id = order[i] as number;
+      const d = drawLayerDataRef.current.get(id);
       if (!d || !d.visible) continue;
-      ctx.globalAlpha = Math.max(0, Math.min(100, d.alpha)) / 100;
-      ctx.globalCompositeOperation =
-        d.blend as GlobalCompositeOperation;
-      if (i === ai) ctx.drawImage(cur, 0, 0);
-      else drawInactiveLayerData(ctx, d);
-      ctx.globalAlpha = 1;
-      ctx.globalCompositeOperation = "source-over";
+      paintLayerWithOutline(ctx, id, d, () => {
+        ctx.globalAlpha = Math.max(0, Math.min(100, d.alpha)) / 100;
+        ctx.globalCompositeOperation =
+          d.blend as GlobalCompositeOperation;
+        if (i === ai) ctx.drawImage(cur, 0, 0);
+        else drawInactiveLayerData(ctx, d);
+        ctx.globalAlpha = 1;
+        ctx.globalCompositeOperation = "source-over";
+      });
     }
     return out;
   }
@@ -9942,6 +10392,7 @@ export function App() {
         };
       }
     }
+    drawOutlineCacheRef.current.clear();
     cropPointsRef.current = cropPointsRef.current.map((pt) => ({
       x: pt.x + out.dx,
       y: pt.y + out.dy,
@@ -10572,7 +11023,11 @@ export function App() {
     };
     clear(drawCurrentRef.current);
     clear(drawLowerRef.current);
+    clear(drawOutlineBelowRef.current);
+    clear(drawOutlineAboveRef.current);
     for (const c of drawUpperRefs.current.values()) clear(c);
+    for (const c of drawUpperOutlineRefs.current.values()) clear(c);
+    drawOutlineCacheRef.current.clear();
     drawDrawingRef.current = false;
     drawLastPointRef.current = null;
     drawBBoxRef.current = null;
@@ -10580,7 +11035,7 @@ export function App() {
     drawLayerOrderRef.current = [id];
     drawActiveLayerRef.current = id;
     drawLayerDataRef.current = new Map([
-      [id, { stored: null, cutout: null, bbox: null, painted: false, visible: true, blend: "source-over", alpha: 100 }],
+      [id, { stored: null, cutout: null, bbox: null, painted: false, visible: true, blend: "source-over", alpha: 100, outline: null, contentVersion: 0 }],
     ]);
     drawThumbsRef.current = new Map([[id, null]]);
     setDrawPainted(false);
@@ -15190,6 +15645,10 @@ export function App() {
   const activeAlpha = activeLayerEntry?.alpha ?? 100;
   const activeVisible = activeLayerEntry?.visible ?? true;
   const activePainted = activeLayerEntry?.painted ?? false;
+  const activeOutline: LayerOutlineEffect = activeLayerEntry?.outline ?? {
+    ...DEFAULT_OUTLINE_EFFECT,
+    enabled: false,
+  };
   const activeBlendStyle = {
     opacity: activeAlpha / 100,
     mixBlendMode: (activeBlend === "source-over"
@@ -16679,6 +17138,28 @@ export function App() {
                     )}
                     {drawRect && drawNatural && (
                       <canvas
+                        ref={drawOutlineBelowRef}
+                        data-draw-outline-below="true"
+                        aria-hidden="true"
+                        width={panelCapacity.w}
+                        height={panelCapacity.h}
+                        className="absolute"
+                        style={{
+                          left: contentRect.left,
+                          top: contentRect.top,
+                          width: contentRect.w,
+                          height: contentRect.h,
+                          pointerEvents: "none",
+                          transform: processZoom.transform,
+                          transformOrigin: zoomOrigin(contentRect.left, contentRect.top),
+                          visibility: activeLayerVisible
+                            ? undefined
+                            : "hidden",
+                        }}
+                      />
+                    )}
+                    {drawRect && drawNatural && (
+                      <canvas
                         ref={drawCurrentRef}
                         data-draw-canvas="true"
                         aria-hidden="true"
@@ -16701,6 +17182,28 @@ export function App() {
                             ? undefined
                             : "hidden",
                           ...activeBlendStyle,
+                        }}
+                      />
+                    )}
+                    {drawRect && drawNatural && (
+                      <canvas
+                        ref={drawOutlineAboveRef}
+                        data-draw-outline-above="true"
+                        aria-hidden="true"
+                        width={panelCapacity.w}
+                        height={panelCapacity.h}
+                        className="absolute"
+                        style={{
+                          left: contentRect.left,
+                          top: contentRect.top,
+                          width: contentRect.w,
+                          height: contentRect.h,
+                          pointerEvents: "none",
+                          transform: processZoom.transform,
+                          transformOrigin: zoomOrigin(contentRect.left, contentRect.top),
+                          visibility: activeLayerVisible
+                            ? undefined
+                            : "hidden",
                         }}
                       />
                     )}
@@ -16752,7 +17255,58 @@ export function App() {
                             (l) => l.id === activeDrawLayerId,
                           ) + 1,
                         )
-                        .map((l) => (
+                        .flatMap((l) => {
+                          const outlineCanvas =
+                            l.outline?.enabled && l.outlineGeom ? (
+                              <canvas
+                                key={`${l.id}-outline`}
+                                ref={(el) => {
+                                  if (el) {
+                                    drawUpperOutlineRefs.current.set(l.id, el);
+                                  } else {
+                                    drawUpperOutlineRefs.current.delete(l.id);
+                                  }
+                                }}
+                                data-draw-upper-outline={l.id}
+                                aria-hidden="true"
+                                width={l.outlineGeom.w}
+                                height={l.outlineGeom.h}
+                                className="absolute"
+                                style={{
+                                  left:
+                                    contentRect.left +
+                                    l.outlineGeom.x *
+                                      (contentRect.w / panelCapacity.w),
+                                  top:
+                                    contentRect.top +
+                                    l.outlineGeom.y *
+                                      (contentRect.h / panelCapacity.h),
+                                  width:
+                                    l.outlineGeom.w *
+                                    (contentRect.w / panelCapacity.w),
+                                  height:
+                                    l.outlineGeom.h *
+                                    (contentRect.h / panelCapacity.h),
+                                  pointerEvents: "none",
+                                  transform: processZoom.transform,
+                                  transformOrigin: zoomOrigin(
+                                    contentRect.left +
+                                      l.outlineGeom.x *
+                                        (contentRect.w / panelCapacity.w),
+                                    contentRect.top +
+                                      l.outlineGeom.y *
+                                        (contentRect.h / panelCapacity.h),
+                                  ),
+                                  opacity:
+                                    (l.alpha / 100) *
+                                    (l.outline.opacity / 100),
+                                  visibility: l.visible
+                                    ? undefined
+                                    : "hidden",
+                                }}
+                              />
+                            ) : null;
+                          const subjectCanvas = (
                           <canvas
                             key={l.id}
                             ref={(el) => {
@@ -16784,7 +17338,11 @@ export function App() {
                                 : "hidden",
                             }}
                           />
-                        ))}
+                          );
+                          return l.outline?.position === "outside"
+                            ? [outlineCanvas, subjectCanvas]
+                            : [subjectCanvas, outlineCanvas];
+                        })}
                     {dofOpen && dofPreviewDims && drawRect && drawNatural && (
                       <canvas
                         ref={dofPreviewCanvasRef}
@@ -17375,6 +17933,7 @@ export function App() {
                                 WebkitUserSelect: "none",
                                 WebkitTouchCallout: "none",
                                 opacity: layerDragId === layer.id ? 0.55 : undefined,
+                                position: "relative",
                                 borderRadius: "0.375rem",
                                 backgroundColor: "#fff",
                                 backgroundImage:
@@ -17399,6 +17958,25 @@ export function App() {
                                   }}
                                 />
                               ) : null}
+                              {layer.outline?.enabled && (
+                                <span
+                                  data-layer-outline-badge="true"
+                                  aria-hidden="true"
+                                  style={{
+                                    position: "absolute",
+                                    right: 1,
+                                    bottom: 1,
+                                    fontSize: "8px",
+                                    lineHeight: 1,
+                                    padding: "1px 3px",
+                                    borderRadius: "4px",
+                                    backgroundColor: "var(--accent)",
+                                    color: "var(--accent-text)",
+                                  }}
+                                >
+                                  fx
+                                </span>
+                              )}
                             </button>
                           );
                         })}
@@ -18575,6 +19153,198 @@ export function App() {
                         </div>
                       </div>
                     )}
+                    {outlinePopupOpen && (
+                      <div
+                        className="absolute z-30 border border-[var(--border)] bg-[var(--surface)] px-2 py-1"
+                        role="group"
+                        aria-label="輪郭線効果"
+                        style={{ bottom: "11.25rem", left: 0, width: "80%" }}
+                      >
+                        <div
+                          className="grid items-center gap-1"
+                          style={{ gridTemplateColumns: "3.5rem 1fr 1fr 1fr" }}
+                        >
+                          <button
+                            type="button"
+                            aria-label="輪郭線の有効切替"
+                            aria-pressed={activeOutline.enabled}
+                            onClick={() =>
+                              updateOutlineEffect({
+                                enabled: !activeOutline.enabled,
+                              })
+                            }
+                            className="flex items-center justify-center px-1 py-0 text-xs font-semibold"
+                            style={{
+                              minHeight: "2.25rem",
+                              backgroundColor: activeOutline.enabled
+                                ? "var(--surface-alt)"
+                                : undefined,
+                            }}
+                          >
+                            {activeOutline.enabled ? "ON" : "OFF"}
+                          </button>
+                          {(
+                            [
+                              ["outside", "外側"],
+                              ["inside", "内側"],
+                              ["center", "中心"],
+                            ] as const
+                          ).map(([value, label]) => (
+                            <button
+                              key={value}
+                              type="button"
+                              aria-label={`輪郭線の位置：${label}`}
+                              aria-pressed={activeOutline.position === value}
+                              onClick={() =>
+                                updateOutlineEffect({ position: value })
+                              }
+                              className="flex items-center justify-center px-1 py-0 text-xs font-semibold"
+                              style={{
+                                minHeight: "2.25rem",
+                                backgroundColor:
+                                  activeOutline.position === value
+                                    ? "var(--surface-alt)"
+                                    : undefined,
+                              }}
+                            >
+                              {label}
+                            </button>
+                          ))}
+                        </div>
+                        <div
+                          className="grid items-center gap-1"
+                          style={{ gridTemplateColumns: "5.5rem 1fr" }}
+                        >
+                          <span className="text-xs font-semibold">
+                            太さ {activeOutline.width}px
+                          </span>
+                          <input
+                            type="range"
+                            min={0.5}
+                            max={64}
+                            step={0.5}
+                            aria-label="輪郭線の太さ"
+                            value={activeOutline.width}
+                            onChange={(e) =>
+                              updateOutlineEffect({
+                                width: Number(e.target.value),
+                              })
+                            }
+                            className="w-full"
+                            style={{ height: "1.25rem", minHeight: "1.25rem", padding: 0, margin: 0 }}
+                          />
+                        </div>
+                        <div
+                          className="grid items-center gap-1"
+                          style={{ gridTemplateColumns: "5.5rem 1fr 1fr 1fr" }}
+                        >
+                          <span className="text-xs font-semibold">色</span>
+                          <button
+                            type="button"
+                            aria-label="輪郭線の色：黒"
+                            aria-pressed={activeOutline.color === "#000000"}
+                            onClick={() =>
+                              updateOutlineEffect({ color: "#000000" })
+                            }
+                            className="flex items-center justify-center px-1 py-0"
+                            style={{ minHeight: "2.25rem" }}
+                          >
+                            <span
+                              aria-hidden="true"
+                              className="block h-5 w-8 border border-[var(--border)]"
+                              style={{ backgroundColor: "#000000" }}
+                            />
+                          </button>
+                          <button
+                            type="button"
+                            aria-label="輪郭線の色：白"
+                            aria-pressed={activeOutline.color === "#ffffff"}
+                            onClick={() =>
+                              updateOutlineEffect({ color: "#ffffff" })
+                            }
+                            className="flex items-center justify-center px-1 py-0"
+                            style={{ minHeight: "2.25rem" }}
+                          >
+                            <span
+                              aria-hidden="true"
+                              className="block h-5 w-8 border border-[var(--border)]"
+                              style={{ backgroundColor: "#ffffff" }}
+                            />
+                          </button>
+                          <button
+                            type="button"
+                            aria-label="輪郭線の色：カスタム"
+                            aria-expanded={outlineColorPickerOpen}
+                            onClick={() =>
+                              setOutlineColorPickerOpen((v) => !v)
+                            }
+                            className="flex items-center justify-center px-1 py-0"
+                            style={{ minHeight: "2.25rem" }}
+                          >
+                            <span
+                              aria-hidden="true"
+                              className="block h-5 w-8 border border-[var(--border)]"
+                              style={{ backgroundColor: activeOutline.color }}
+                            />
+                          </button>
+                        </div>
+                        {outlineColorPickerOpen && (
+                          <HexColorPicker
+                            color={activeOutline.color}
+                            onChange={(color) =>
+                              updateOutlineEffect({ color })
+                            }
+                            style={{ width: "100%", height: 140 }}
+                          />
+                        )}
+                        <div
+                          className="grid items-center gap-1"
+                          style={{ gridTemplateColumns: "5.5rem 1fr" }}
+                        >
+                          <span className="text-xs font-semibold">
+                            不透明度 {activeOutline.opacity}%
+                          </span>
+                          <input
+                            type="range"
+                            min={0}
+                            max={100}
+                            step={1}
+                            aria-label="輪郭線の不透明度"
+                            value={activeOutline.opacity}
+                            onChange={(e) =>
+                              updateOutlineEffect({
+                                opacity: Number(e.target.value),
+                              })
+                            }
+                            className="w-full"
+                            style={{ height: "1.25rem", minHeight: "1.25rem", padding: 0, margin: 0 }}
+                          />
+                        </div>
+                        <div
+                          className="grid items-center gap-1"
+                          style={{ gridTemplateColumns: "5.5rem 1fr" }}
+                        >
+                          <span className="text-xs font-semibold">
+                            閾値 {activeOutline.threshold}
+                          </span>
+                          <input
+                            type="range"
+                            min={1}
+                            max={255}
+                            step={1}
+                            aria-label="輪郭線の閾値"
+                            value={activeOutline.threshold}
+                            onChange={(e) =>
+                              updateOutlineEffect({
+                                threshold: Number(e.target.value),
+                              })
+                            }
+                            className="w-full"
+                            style={{ height: "1.25rem", minHeight: "1.25rem", padding: 0, margin: 0 }}
+                          />
+                        </div>
+                      </div>
+                    )}
                     <div
                       className="absolute z-20 grid border-y border-r border-[var(--border)] bg-[var(--surface)]"
                       role="group"
@@ -18583,7 +19353,7 @@ export function App() {
                         bottom: "7.75rem",
                         left: 0,
                         width: "80%",
-                        gridTemplateColumns: "1fr 1fr 3fr",
+                        gridTemplateColumns: "1fr 1fr 1fr 2fr",
                       }}
                     >
                       <button
@@ -18615,7 +19385,10 @@ export function App() {
                         type="button"
                         aria-label="レイヤーの合成"
                         aria-expanded={blendPopupOpen}
-                        onClick={() => setBlendPopupOpen((v) => !v)}
+                        onClick={() => {
+                          setOutlinePopupOpen(false);
+                          setBlendPopupOpen((v) => !v);
+                        }}
                         className="flex flex-col items-center justify-center gap-0.5 px-1 py-0"
                         style={{ minHeight: "3.25rem" }}
                       >
@@ -18627,6 +19400,29 @@ export function App() {
                           style={{ fontSize: "0.65rem" }}
                         >
                           {DRAW_BLEND_MODES.find((m) => m.value === activeBlend)?.label ?? "通常"}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        aria-label="レイヤーの輪郭線"
+                        aria-expanded={outlinePopupOpen}
+                        onClick={() => {
+                          setBlendPopupOpen(false);
+                          setOutlinePopupOpen((v) => !v);
+                        }}
+                        className="flex flex-col items-center justify-center gap-0.5 px-1 py-0"
+                        style={{ minHeight: "3.25rem" }}
+                      >
+                        <span className="text-xs font-semibold leading-none">
+                          輪郭
+                        </span>
+                        <span
+                          className="whitespace-nowrap font-semibold leading-tight"
+                          style={{ fontSize: "0.65rem" }}
+                        >
+                          {activeOutline.enabled
+                            ? `${activeOutline.width}px`
+                            : "OFF"}
                         </span>
                       </button>
                       <div className="flex flex-col items-center justify-center gap-0.5 px-1" style={{ minHeight: "3.25rem" }}>
