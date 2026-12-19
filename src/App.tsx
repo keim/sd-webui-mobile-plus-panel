@@ -3561,6 +3561,7 @@ export function App() {
     const dx = -capX;
     const dy = -capY;
     if (dx === 0 && dy === 0 && next.w === cur.w && next.h === cur.h) {
+      regenerateAllDrawThumbs(mask);
       return;
     }
     // Shift every page-coordinate record by (dx, dy) so the
@@ -3655,6 +3656,12 @@ export function App() {
     c.height = next.h;
     panelCompositeRef.current = c;
     drawReloadPendingRef.current = true;
+    // After the reload flag: the active layer's thumbnail
+    // must render from its stashed (shifted) record, not
+    // the live canvas still in pre-shift coordinates.
+    regenerateAllDrawThumbs(
+      mask ? mask.map((pt) => ({ x: pt.x + dx, y: pt.y + dy })) : null,
+    );
   }
   // Manga tool: sealed (keim 2026-12-19). The menu slot
   // stays but is disabled; no tool state can open it.
@@ -5927,36 +5934,75 @@ export function App() {
     return false;
   }
 
-  // A small PNG of the current canvas's whole layer, for the
-  // layer panel's row thumbnails.
-  function makeDrawThumb(): string | null {
-    const src = drawCurrentRef.current;
-    if (!src || src.width <= 0 || src.height <= 0) return null;
-    const scale = Math.min(56 / src.width, 56 / src.height, 1);
-    const w = Math.max(1, Math.round(src.width * scale));
-    const h = Math.max(1, Math.round(src.height * scale));
+  // A small PNG of one layer cropped to the panel-frame
+  // bounding box (keim 2026-12-19): the thumbnail's sides
+  // follow the bbox aspect with the SHORT side matched to
+  // the rail size (56px bitmap for the 2.25rem frame), so
+  // the thumbnail shows where the layer sits inside the
+  // frame instead of a square crop of the whole canvas.
+  function makeLayerThumb(
+    id: number,
+    mask: { x: number; y: number }[] | null = panelMask,
+  ): string | null {
+    const data = drawLayerDataRef.current.get(id);
+    if (!data?.painted) return null;
+    const bb = drawNatural
+      ? panelMaskBBox(mask, drawNatural, panelOriginRef.current)
+      : null;
+    const bw = bb ? Math.max(1, bb.maxX - bb.minX) : 0;
+    const bh = bb ? Math.max(1, bb.maxY - bb.minY) : 0;
+    if (!bb || bw <= 0 || bh <= 0) return null;
+    const scale = 56 / Math.min(bw, bh);
     const c = document.createElement("canvas");
-    c.width = w;
-    c.height = h;
+    c.width = Math.max(1, Math.round(bw * scale));
+    c.height = Math.max(1, Math.round(bh * scale));
     const ctx = c.getContext("2d");
     if (!ctx) return null;
-    const id = drawActiveLayerRef.current;
-    const data = drawLayerDataRef.current.get(id);
-    if (data?.outline?.enabled) {
-      ctx.save();
-      ctx.scale(scale, scale);
-      paintLayerWithOutline(
-        ctx,
-        id,
-        data,
-        () => ctx.drawImage(src, 0, 0),
-        1,
-      );
-      ctx.restore();
+    ctx.save();
+    ctx.scale(scale, scale);
+    ctx.translate(-bb.minX, -bb.minY);
+    const paintSubject = () => {
+      const src = drawCurrentRef.current;
+      if (
+        id === drawActiveLayerRef.current &&
+        !data.cutout &&
+        !drawReloadPendingRef.current &&
+        src &&
+        src.width > 0
+      ) {
+        ctx.drawImage(src, 0, 0);
+      } else {
+        drawInactiveLayerData(ctx, data);
+      }
+    };
+    if (data.outline?.enabled) {
+      paintLayerWithOutline(ctx, id, data, paintSubject, 1);
     } else {
-      ctx.drawImage(src, 0, 0, w, h);
+      paintSubject();
     }
+    ctx.restore();
     return c.toDataURL("image/png");
+  }
+
+  function makeDrawThumb(): string | null {
+    return makeLayerThumb(drawActiveLayerRef.current);
+  }
+
+  // Refresh every layer's thumbnail for a (possibly new)
+  // panel mask; called from ensurePanelCapacity so mask
+  // drops / resets / layer-tool transitions keep the rail
+  // aspect in sync for inactive layers too.
+  function regenerateAllDrawThumbs(
+    mask: { x: number; y: number }[] | null,
+  ) {
+    for (const id of drawLayerOrderRef.current) {
+      const data = drawLayerDataRef.current.get(id);
+      drawThumbsRef.current.set(
+        id,
+        data?.painted ? makeLayerThumb(id, mask) : null,
+      );
+    }
+    syncDrawLayerUI();
   }
 
   // Settle the active layer's painted flag / thumbnail / the
@@ -17859,19 +17905,34 @@ export function App() {
                         that adds a new layer; below it, one
                         button per layer (top layer first,
                         mirroring the layer panel) whose face is
-                        the layer's thumbnail at 2.25rem square,
-                        slightly rounded, filling the frame with
-                        object-cover (overflow cropped). Tapping
+                        the layer's thumbnail with its short
+                        side at 2.25rem and the long side
+                        following the panel-frame bbox aspect
+                        (keim 2026-12-19), slightly rounded,
+                        right-aligned so wider thumbnails grow
+                        leftward. Tapping
                         a thumbnail activates that layer; the
                         active layer is told apart by its frame
                         thickness alone (3px black vs 1px). */}
-                    {(drawOpen || cropOpen || layerOpen ||
+                    {(() => {
+                      const bbW = panelBBox
+                        ? Math.max(1, panelBBox.maxX - panelBBox.minX)
+                        : 1;
+                      const bbH = panelBBox
+                        ? Math.max(1, panelBBox.maxY - panelBBox.minY)
+                        : 1;
+                      const shortSide = 2.25;
+                      const thumbW =
+                        bbW <= bbH ? shortSide : (shortSide * bbW) / bbH;
+                      const thumbH =
+                        bbH <= bbW ? shortSide : (shortSide * bbH) / bbW;
+                      return (drawOpen || cropOpen || layerOpen ||
                       (inpaintOpen && !inpaintFunc) ||
                       (filterOpen && !filterFunc)) && (
                     <div
                       role="group"
                       aria-label="レイヤーサムネイル"
-                      className="absolute z-10 flex flex-col items-center gap-1.5"
+                      className="absolute z-10 flex flex-col items-end gap-1.5"
                       style={{
                         right: "0.5rem",
                         zIndex: 20,
@@ -17940,9 +18001,9 @@ export function App() {
                               }}
                               className="flex shrink-0 items-center justify-center overflow-hidden"
                               style={{
-                                width: "2.25rem",
-                                height: "2.25rem",
-                                minHeight: "2.25rem",
+                                width: `${thumbW}rem`,
+                                height: `${thumbH}rem`,
+                                minHeight: `${thumbH}rem`,
                                 padding: 0,
                                 touchAction: "none",
                                 userSelect: "none",
@@ -17966,7 +18027,7 @@ export function App() {
                                   src={layer.thumb}
                                   alt=""
                                   draggable={false}
-                                  className="h-full w-full object-cover"
+                                  className="h-full w-full object-fill"
                                   style={{
                                     opacity: layer.visible
                                       ? undefined
@@ -17997,7 +18058,8 @@ export function App() {
                           );
                         })}
                     </div>
-                    )}
+                    );
+                    })()}
                   </div>
                   {imageNamePlate("left-0", true)}
                   <svg aria-hidden="true" style={{ position: "absolute", width: 0, height: 0 }}>
@@ -19157,7 +19219,7 @@ export function App() {
                                 setDrawLayerBlend(activeDrawLayerId, m.value);
                                 setBlendPopupOpen(false);
                               }}
-                              className="flex items-center justify-center px-1 py-0 text-xs font-semibold"
+                              className="flex items-center justify-center px-1 py-0 text-[11px] font-semibold"
                               style={{
                                 minHeight: "2.5rem",
                                 backgroundColor:
