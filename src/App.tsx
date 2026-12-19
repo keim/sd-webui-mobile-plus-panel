@@ -369,7 +369,11 @@ function drawBitmapAffine(
   m: AffineMatrix,
 ) {
   ctx.save();
-  ctx.setTransform(
+  // Compose with the caller's transform (thumbnail scaling,
+  // 2026-12-19): setTransform here used to wipe it, so a
+  // cutout layer's thumbnail was drawn at page coordinates
+  // into the small canvas — a top-left crop.
+  ctx.transform(
     m.a,
     m.b,
     m.c,
@@ -379,7 +383,6 @@ function drawBitmapAffine(
   );
   ctx.drawImage(image, 0, 0);
   ctx.restore();
-  ctx.setTransform(1, 0, 0, 1, 0, 0);
 }
 
 function affineFromQuads(src: LayerQuad, dst: LayerQuad): AffineMatrix | null {
