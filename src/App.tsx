@@ -14428,7 +14428,7 @@ export function App() {
     }
     return (
       <div
-        className={`pointer-events-none absolute top-0 max-w-[90%] px-1.5 py-1 ${positionCls}`}
+        className={`pointer-events-none absolute top-0 z-[19] max-w-[90%] px-1.5 py-1 ${positionCls}`}
         style={{ backgroundColor: "rgba(255, 255, 255, 0.7)" }}
       >
         <span className={`block truncate text-[10px] leading-tight ${MONO}`}>
@@ -18073,7 +18073,7 @@ export function App() {
                     type="button"
                     aria-label="Editorに戻る"
                     onClick={() => onProcessBackButton()}
-                    className="absolute right-2 top-2 z-10 flex items-center justify-center rounded-full border border-[var(--border)] bg-[var(--surface)] text-[var(--text)]"
+                    className="absolute right-2 top-2 z-[19] flex items-center justify-center rounded-full border border-[var(--border)] bg-[var(--surface)] text-[var(--text)]"
                     style={{ width: "3.375rem", height: "3.375rem", minHeight: "3.375rem" }}
                   >
                     <svg
