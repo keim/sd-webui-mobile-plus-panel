@@ -7025,6 +7025,16 @@ export function App() {
   ): LayerQuad {
     const q0 = drag.quad0;
     const b = drag.bbox0;
+    // Detent lines are the PANEL FRAME bbox (keim
+    // 2026-12-19), not the source image bbox.
+    const detentBBox = drawNatural
+      ? panelMaskBBox(panelMask, drawNatural, panelOriginRef.current)
+      : {
+          minX: panelOriginRef.current.x,
+          minY: panelOriginRef.current.y,
+          maxX: panelOriginRef.current.x + (drawCurrentRef.current?.width ?? 0),
+          maxY: panelOriginRef.current.y + (drawCurrentRef.current?.height ?? 0),
+        };
     if (drag.kind === "move") {
       const rawX = point.x - drag.start.x;
       const rawY = point.y - drag.start.y;
@@ -7032,8 +7042,8 @@ export function App() {
       if (!canvas) return translateQuad(q0, rawX, rawY);
       const band = 20 * (point.scale ?? 1);
       const fitTol = 4 * (point.scale ?? 1);
-      const tx = detentTranslation(rawX, b.minX, b.maxX, panelOriginRef.current.x + (drawNatural?.w ?? canvas.width), band, fitTol, panelOriginRef.current.x);
-      const ty = detentTranslation(rawY, b.minY, b.maxY, panelOriginRef.current.y + (drawNatural?.h ?? canvas.height), band, fitTol, panelOriginRef.current.y);
+      const tx = detentTranslation(rawX, b.minX, b.maxX, detentBBox.maxX, band, fitTol, detentBBox.minX);
+      const ty = detentTranslation(rawY, b.minY, b.maxY, detentBBox.maxY, band, fitTol, detentBBox.minY);
       return translateQuad(q0, tx, ty);
     }
     // Scale-then-rotate frame math (keim 2026-12-19): the
@@ -7072,33 +7082,33 @@ export function App() {
         // by the same correction.
         const cx = corner.x + (px - drag.start.x);
         const cy = corner.y + (py - drag.start.y);
-        if (maxX ? corner.x <= panelOriginRef.current.x + (drawNatural?.w ?? canvas.width) : corner.x >= panelOriginRef.current.x) {
+        if (maxX ? corner.x <= detentBBox.maxX : corner.x >= detentBBox.minX) {
           const mapped = maxX
-            ? detentMaxCoord(cx, panelOriginRef.current.x + (drawNatural?.w ?? canvas.width), band)
-            : detentMinCoord(cx, panelOriginRef.current.x, band);
+            ? detentMaxCoord(cx, detentBBox.maxX, band)
+            : detentMinCoord(cx, detentBBox.minX, band);
           px += mapped - cx;
         }
-        if (maxY ? corner.y <= panelOriginRef.current.y + (drawNatural?.h ?? canvas.height) : corner.y >= panelOriginRef.current.y) {
+        if (maxY ? corner.y <= detentBBox.maxY : corner.y >= detentBBox.minY) {
           const mapped = maxY
-            ? detentMaxCoord(cy, panelOriginRef.current.y + (drawNatural?.h ?? canvas.height), band)
-            : detentMinCoord(cy, panelOriginRef.current.y, band);
+            ? detentMaxCoord(cy, detentBBox.maxY, band)
+            : detentMinCoord(cy, detentBBox.minY, band);
           py += mapped - cy;
         }
       } else if (kind === "e" || kind === "w") {
         const edgeX = kind === "e" ? q0[1].x : q0[0].x;
         const dragged = edgeX + (px - drag.start.x);
-        if (kind === "e" && edgeX <= panelOriginRef.current.x + (drawNatural?.w ?? canvas.width)) {
-          px += detentMaxCoord(dragged, panelOriginRef.current.x + (drawNatural?.w ?? canvas.width), band) - dragged;
-        } else if (kind === "w" && edgeX >= panelOriginRef.current.x) {
-          px += detentMinCoord(dragged, panelOriginRef.current.x, band) - dragged;
+        if (kind === "e" && edgeX <= detentBBox.maxX) {
+          px += detentMaxCoord(dragged, detentBBox.maxX, band) - dragged;
+        } else if (kind === "w" && edgeX >= detentBBox.minX) {
+          px += detentMinCoord(dragged, detentBBox.minX, band) - dragged;
         }
       } else {
         const edgeY = kind === "s" ? q0[2].y : q0[0].y;
         const dragged = edgeY + (py - drag.start.y);
-        if (kind === "s" && edgeY <= panelOriginRef.current.y + (drawNatural?.h ?? canvas.height)) {
-          py += detentMaxCoord(dragged, panelOriginRef.current.y + (drawNatural?.h ?? canvas.height), band) - dragged;
-        } else if (kind === "n" && edgeY >= panelOriginRef.current.y) {
-          py += detentMinCoord(dragged, panelOriginRef.current.y, band) - dragged;
+        if (kind === "s" && edgeY <= detentBBox.maxY) {
+          py += detentMaxCoord(dragged, detentBBox.maxY, band) - dragged;
+        } else if (kind === "n" && edgeY >= detentBBox.minY) {
+          py += detentMinCoord(dragged, detentBBox.minY, band) - dragged;
         }
       }
     }
