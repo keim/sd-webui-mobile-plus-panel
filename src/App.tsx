@@ -3592,6 +3592,17 @@ export function App() {
           y: cropMaskRef.current.y + dy,
         };
       }
+      if (drawClipboardRef.current) {
+        const clip = drawClipboardRef.current;
+        drawClipboardRef.current = {
+          ...clip,
+          stored: {
+            ...clip.stored,
+            x: clip.stored.x + dx,
+            y: clip.stored.y + dy,
+          },
+        };
+      }
       setFaceBoxes((prev) =>
         prev.map((b) => ({ ...b, x: b.x + dx, y: b.y + dy })),
       );
@@ -4284,6 +4295,16 @@ export function App() {
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [layerOpen, processBox, drawNatural, panelDisplayAnchor]);
+  useEffect(() => {
+    // Capacity resize clears every stacked canvas bitmap;
+    // repaint the composites (active layer reloads via
+    // drawReloadPendingRef).
+    if (tab === "process") {
+      rebuildDrawComposites();
+      paintUpperDrawLayers();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [panelCapacity]);
   useEffect(() => {
     if (tab === "process") paintUpperDrawLayers();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -15117,6 +15138,17 @@ export function App() {
               h: (panelCapacity.h / panelLogical.h) * drawRect.h,
             }
         : (drawRect ?? { left: 0, top: 0, w: 0, h: 0 });
+  // Zoom transform origin: the AREA center for every
+  // stacked element (keim bug 2026-12-19). The zoom math
+  // is focal-around-area-center; with the CSS default
+  // (each element's own center), elements whose geometry
+  // differs (backdrop vs capacity canvases) scale around
+  // different points and drift apart, and a capacity
+  // change on mask drop shifted the image on screen.
+  const zoomOrigin = (left: number, top: number) =>
+    processBox
+      ? `${processBox.w / 2 - left}px ${processBox.h / 2 - top}px`
+      : undefined;
   const previewRect =
     drawRect && displayNatural && outpaintMargin
       ? {
@@ -16590,6 +16622,7 @@ export function App() {
                             "repeating-conic-gradient(#c6c6c6 0% 25%, #f0f0f0 0% 50%)",
                           backgroundSize: "16px 16px",
                           transform: processZoom.transform,
+                          transformOrigin: zoomOrigin(drawRect.left, drawRect.top),
                         }}
                       />
                     )}
@@ -16630,6 +16663,7 @@ export function App() {
                           height: contentRect.h,
                           pointerEvents: "none",
                           transform: processZoom.transform,
+                          transformOrigin: zoomOrigin(contentRect.left, contentRect.top),
                         }}
                       />
                     )}
@@ -16648,6 +16682,7 @@ export function App() {
                           height: contentRect.h,
                           pointerEvents: "none",
                           transform: processZoom.transform,
+                          transformOrigin: zoomOrigin(contentRect.left, contentRect.top),
                           // The preview is a selection-masked
                           // patch over the visible source layer
                           // (keim 2026-12-10), exactly like the
@@ -16684,6 +16719,14 @@ export function App() {
                           touchAction: "none",
                           cursor: "crosshair",
                           transform: processZoom.transform,
+                          transformOrigin: zoomOrigin(
+                            outpaintMargin
+                              ? (previewRect?.left ?? drawRect.left)
+                              : contentRect.left,
+                            outpaintMargin
+                              ? (previewRect?.top ?? drawRect.top)
+                              : contentRect.top,
+                          ),
                           visibility: activeLayerVisible
                             ? undefined
                             : "hidden",
@@ -16721,6 +16764,7 @@ export function App() {
                               height: contentRect.h,
                               pointerEvents: "none",
                               transform: processZoom.transform,
+                          transformOrigin: zoomOrigin(contentRect.left, contentRect.top),
                               opacity: l.alpha / 100,
                               mixBlendMode: (l.blend === "source-over"
                                 ? "normal"
@@ -16746,6 +16790,7 @@ export function App() {
                           height: contentRect.h,
                           pointerEvents: "none",
                           transform: processZoom.transform,
+                          transformOrigin: zoomOrigin(contentRect.left, contentRect.top),
                           visibility: dofBypass ? "hidden" : undefined,
                         }}
                       />
@@ -16769,6 +16814,7 @@ export function App() {
                           visibility: filterBypass ? "hidden" : undefined,
                           pointerEvents: "none",
                           transform: processZoom.transform,
+                          transformOrigin: zoomOrigin(contentRect.left, contentRect.top),
                         }}
                       />
                     )}
@@ -16792,6 +16838,10 @@ export function App() {
                           width: ((drawNatural.w + (outpaintDir === "left" || outpaintDir === "right" ? outpaintBand : 0)) / displayNatural.w) * drawRect.w,
                           height: ((drawNatural.h + (outpaintDir === "up" || outpaintDir === "down" ? outpaintBand : 0)) / displayNatural.h) * drawRect.h,
                           transform: processZoom.transform,
+                          transformOrigin: zoomOrigin(
+                            drawRect.left + ((128 - (outpaintDir === "left" ? outpaintBand : 0)) / displayNatural.w) * drawRect.w,
+                            drawRect.top + ((128 - (outpaintDir === "up" ? outpaintBand : 0)) / displayNatural.h) * drawRect.h,
+                          ),
                         }}
                       />
                     )}
@@ -16809,13 +16859,17 @@ export function App() {
                           }
                           className="absolute border-2 border-dashed"
                           style={{
-                            left: contentRect.left + (b.x / drawNatural.w) * contentRect.w,
-                            top: contentRect.top + (b.y / drawNatural.h) * contentRect.h,
-                            width: (b.w / drawNatural.w) * contentRect.w,
-                            height: (b.h / drawNatural.h) * contentRect.h,
+                            left: contentRect.left + (b.x / panelCapacity.w) * contentRect.w,
+                            top: contentRect.top + (b.y / panelCapacity.h) * contentRect.h,
+                            width: (b.w / panelCapacity.w) * contentRect.w,
+                            height: (b.h / panelCapacity.h) * contentRect.h,
                             borderColor: b.selected ? "var(--accent)" : "rgba(128,128,128,0.8)",
                             background: b.selected ? "rgba(255,255,255,0.08)" : "transparent",
                             transform: processZoom.transform,
+                            transformOrigin: zoomOrigin(
+                              contentRect.left + (b.x / panelCapacity.w) * contentRect.w,
+                              contentRect.top + (b.y / panelCapacity.h) * contentRect.h,
+                            ),
                             padding: 0,
                             minHeight: 0,
                           }}
@@ -16853,6 +16907,7 @@ export function App() {
                           width: contentRect.w,
                           height: contentRect.h,
                           transform: processZoom.transform,
+                          transformOrigin: zoomOrigin(contentRect.left, contentRect.top),
                           touchAction: "none",
                           zIndex: 15,
                           // The panel frame may extend beyond
