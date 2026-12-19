@@ -16754,8 +16754,8 @@ export function App() {
                             }}
                             data-draw-upper-canvas={l.id}
                             aria-hidden="true"
-                            width={drawNatural.w}
-                            height={drawNatural.h}
+                            width={panelCapacity.w}
+                            height={panelCapacity.h}
                             className="absolute"
                             style={{
                               left: contentRect.left,
