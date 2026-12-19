@@ -15729,7 +15729,7 @@ export function App() {
             type="button"
             aria-label="戻る"
             onClick={() => window.history.back()}
-            className="absolute right-2 top-2 z-10 flex items-center justify-center rounded-full border border-[var(--border)] bg-[var(--surface)] text-[var(--text)]"
+            className="absolute right-2 top-2 z-[19] flex items-center justify-center rounded-full border border-[var(--border)] bg-[var(--surface)] text-[var(--text)]"
             style={{ width: "3.375rem", height: "3.375rem", minHeight: "3.375rem" }}
           >
             <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" aria-hidden="true">
@@ -18638,16 +18638,30 @@ export function App() {
                         />
                       </div>
                     </div>
+                    {layerOpen && (
+                      <button
+                        type="button"
+                        aria-label="コマ枠マスクを全体に戻す"
+                        onClick={() => {
+                          setPanelMask(null);
+                          ensurePanelCapacity(null, false);
+                        }}
+                        className="absolute left-2 z-[19] flex items-center justify-center rounded-full border border-[var(--border)] bg-[var(--surface)] px-3 text-xs font-semibold text-[var(--text)]"
+                        style={{
+                          bottom: "11.5rem",
+                          minHeight: "2.25rem",
+                        }}
+                      >
+                        枠を全体に
+                      </button>
+                    )}
                     <div
                       className="absolute inset-x-0 z-[18] border-t border-[var(--border)] bg-[var(--surface)]"
                       role="group"
                       aria-label="レイヤーパネル"
                       style={{ bottom: "4.25rem" }}
                     >
-                      <div
-                        className="grid border-b border-[var(--border)]"
-                        style={{ gridTemplateColumns: "3fr 1fr" }}
-                      >
+                      <div className="border-b border-[var(--border)]">
                         <span className="flex items-center px-3 text-xs">
                           コマ枠マスク
                           {panelMask
@@ -18657,18 +18671,6 @@ export function App() {
                             ? ` ${panelLogicalSize(panelMask, drawNatural, panelOrigin).w}x${panelLogicalSize(panelMask, drawNatural, panelOrigin).h}（確保${panelCapacity.w}x${panelCapacity.h}）`
                             : ""}
                         </span>
-                        <button
-                          type="button"
-                          aria-label="コマ枠マスクを全体に戻す"
-                          onClick={() => {
-                            setPanelMask(null);
-                            ensurePanelCapacity(null, false);
-                          }}
-                          className="flex items-center justify-center px-1 py-0 text-xs font-semibold"
-                          style={{ minHeight: "2.25rem" }}
-                        >
-                          枠を全体に
-                        </button>
                       </div>
                       <div
                         className="grid"
