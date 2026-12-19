@@ -5934,12 +5934,11 @@ export function App() {
     return false;
   }
 
-  // A small PNG of one layer cropped to the panel-frame
-  // bounding box (keim 2026-12-19): the thumbnail's sides
-  // follow the bbox aspect with the SHORT side matched to
-  // the rail size (56px bitmap for the 2.25rem frame), so
-  // the thumbnail shows where the layer sits inside the
-  // frame instead of a square crop of the whole canvas.
+  // A small square PNG of one layer (keim 2026-12-19
+  // revision): the panel-frame bounding box cropped with
+  // its SHORT side matched to the square (cover, centered;
+  // the long side's overflow is cropped), so the thumbnail
+  // shows where the layer sits inside the frame.
   function makeLayerThumb(
     id: number,
     mask: { x: number; y: number }[] | null = panelMask,
@@ -5952,15 +5951,17 @@ export function App() {
     const bw = bb ? Math.max(1, bb.maxX - bb.minX) : 0;
     const bh = bb ? Math.max(1, bb.maxY - bb.minY) : 0;
     if (!bb || bw <= 0 || bh <= 0) return null;
-    const scale = 56 / Math.min(bw, bh);
+    const THUMB_PX = 144;
+    const scale = THUMB_PX / Math.min(bw, bh);
     const c = document.createElement("canvas");
-    c.width = Math.max(1, Math.round(bw * scale));
-    c.height = Math.max(1, Math.round(bh * scale));
+    c.width = THUMB_PX;
+    c.height = THUMB_PX;
     const ctx = c.getContext("2d");
     if (!ctx) return null;
     ctx.save();
+    ctx.translate(THUMB_PX / 2, THUMB_PX / 2);
     ctx.scale(scale, scale);
-    ctx.translate(-bb.minX, -bb.minY);
+    ctx.translate(-(bb.minX + bw / 2), -(bb.minY + bh / 2));
     const paintSubject = () => {
       const src = drawCurrentRef.current;
       if (
@@ -5990,8 +5991,8 @@ export function App() {
 
   // Refresh every layer's thumbnail for a (possibly new)
   // panel mask; called from ensurePanelCapacity so mask
-  // drops / resets / layer-tool transitions keep the rail
-  // aspect in sync for inactive layers too.
+  // drops / resets / layer-tool transitions keep the bbox
+  // crop in sync for inactive layers too.
   function regenerateAllDrawThumbs(
     mask: { x: number; y: number }[] | null,
   ) {
@@ -17905,34 +17906,23 @@ export function App() {
                         that adds a new layer; below it, one
                         button per layer (top layer first,
                         mirroring the layer panel) whose face is
-                        the layer's thumbnail with its short
-                        side at 2.25rem and the long side
-                        following the panel-frame bbox aspect
-                        (keim 2026-12-19), slightly rounded,
-                        right-aligned so wider thumbnails grow
-                        leftward. Tapping
+                        the layer's thumbnail as a rounded
+                        square 1/6 of the overall width (keim
+                        2026-12-19 revision), each floating
+                        independently with a small margin and
+                        shadow; inside, the panel-frame bbox
+                        crop with its short side matched.
+                        Tapping
                         a thumbnail activates that layer; the
                         active layer is told apart by its frame
                         thickness alone (3px black vs 1px). */}
-                    {(() => {
-                      const bbW = panelBBox
-                        ? Math.max(1, panelBBox.maxX - panelBBox.minX)
-                        : 1;
-                      const bbH = panelBBox
-                        ? Math.max(1, panelBBox.maxY - panelBBox.minY)
-                        : 1;
-                      const shortSide = 2.25;
-                      const thumbW =
-                        bbW <= bbH ? shortSide : (shortSide * bbW) / bbH;
-                      const thumbH =
-                        bbH <= bbW ? shortSide : (shortSide * bbH) / bbW;
-                      return (drawOpen || cropOpen || layerOpen ||
+                    {(drawOpen || cropOpen || layerOpen ||
                       (inpaintOpen && !inpaintFunc) ||
                       (filterOpen && !filterFunc)) && (
                     <div
                       role="group"
                       aria-label="レイヤーサムネイル"
-                      className="absolute z-10 flex flex-col items-end gap-1.5"
+                      className="absolute z-10 flex flex-col items-end gap-2"
                       style={{
                         right: "0.5rem",
                         zIndex: 20,
@@ -18001,9 +17991,9 @@ export function App() {
                               }}
                               className="flex shrink-0 items-center justify-center overflow-hidden"
                               style={{
-                                width: `${thumbW}rem`,
-                                height: `${thumbH}rem`,
-                                minHeight: `${thumbH}rem`,
+                                width: "calc(100vw / 6)",
+                                height: "calc(100vw / 6)",
+                                minHeight: "calc(100vw / 6)",
                                 padding: 0,
                                 touchAction: "none",
                                 userSelect: "none",
@@ -18011,12 +18001,12 @@ export function App() {
                                 WebkitTouchCallout: "none",
                                 opacity: layerDragId === layer.id ? 0.55 : undefined,
                                 position: "relative",
-                                borderRadius: "0.375rem",
+                                borderRadius: "0.75rem",
                                 backgroundColor: "#fff",
                                 backgroundImage:
                                   "repeating-conic-gradient(#d4d4d4 0% 25%, #f4f4f4 0% 50%)",
                                 backgroundSize: "9px 9px",
-                                boxShadow: "0 1px 4px rgba(0, 0, 0, 0.3)",
+                                boxShadow: "0 2px 8px rgba(0, 0, 0, 0.35)",
                                 border: isActive
                                   ? "3px solid #000"
                                   : "1px solid var(--border)",
@@ -18027,7 +18017,7 @@ export function App() {
                                   src={layer.thumb}
                                   alt=""
                                   draggable={false}
-                                  className="h-full w-full object-fill"
+                                  className="h-full w-full object-cover"
                                   style={{
                                     opacity: layer.visible
                                       ? undefined
@@ -18058,8 +18048,7 @@ export function App() {
                           );
                         })}
                     </div>
-                    );
-                    })()}
+                    )}
                   </div>
                   {imageNamePlate("left-0", true)}
                   <svg aria-hidden="true" style={{ position: "absolute", width: 0, height: 0 }}>
