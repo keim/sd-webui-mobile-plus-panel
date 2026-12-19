@@ -3466,6 +3466,8 @@ export function App() {
   const [outlinePopupOpen, setOutlinePopupOpen] = useState(false);
   const [outlineColorPickerOpen, setOutlineColorPickerOpen] =
     useState(false);
+  const [alphaPopupOpen, setAlphaPopupOpen] = useState(false);
+  const [layerTypePopupOpen, setLayerTypePopupOpen] = useState(false);
   const [layerOpen, setLayerOpen] = useState(false);
   const [cropOpen, setCropOpen] = useState(false);
   const [downloadOpen, setDownloadOpen] = useState(false);
@@ -3721,6 +3723,8 @@ export function App() {
       setBlendPopupOpen(false);
       setOutlinePopupOpen(false);
       setOutlineColorPickerOpen(false);
+      setAlphaPopupOpen(false);
+      setLayerTypePopupOpen(false);
       ensurePanelCapacity(panelMask, true);
       // Leaving the layer tool drops a bbox drag in flight
       // (an armed one rolls back to its snapshot).
@@ -3800,6 +3804,10 @@ export function App() {
     setDownloadOpen(next === "download");
     setColorPickerOpen(false);
     setBlendPopupOpen(false);
+    setOutlinePopupOpen(false);
+    setOutlineColorPickerOpen(false);
+    setAlphaPopupOpen(false);
+    setLayerTypePopupOpen(false);
   }
   const [tone, setTone] = useState({ brightness: 0, saturation: 0, contrast: 0, temperature: 0 });
   const [editError, setEditError] = useState<string | null>(null);
@@ -11206,6 +11214,10 @@ export function App() {
     setColorPickerOpen(false);
     setDrawTypeOpen(false);
     setBlendPopupOpen(false);
+    setOutlinePopupOpen(false);
+    setOutlineColorPickerOpen(false);
+    setAlphaPopupOpen(false);
+    setLayerTypePopupOpen(false);
     setAutoSelectOpen(false);
     setCropSizeOpen(false);
     setMaskBlurPopupOpen(false);
@@ -11257,6 +11269,10 @@ export function App() {
     setColorPickerOpen(false);
     setDrawTypeOpen(false);
     setBlendPopupOpen(false);
+    setOutlinePopupOpen(false);
+    setOutlineColorPickerOpen(false);
+    setAlphaPopupOpen(false);
+    setLayerTypePopupOpen(false);
     setMaskBlurPopupOpen(false);
     // Leaving the pane skips the tool-switch exit hooks, so
     // run the crop / layer drag cleanup here too (popups,
@@ -19114,18 +19130,21 @@ export function App() {
                         edge, as with the other tools), the former
                         property panel as a popup above the action
                         row, and the 4-button action row in the
-                        usual panel slot. The property popup is
-                        80% wide and left-aligned so the rail
+                        usual panel slot. The property panel is
+                        5/6 wide and left-aligned so the rail
                         thumbnails stay visible beside it; its
-                        blend popup stacks above it at the same
-                        width. Both act on the active layer,
-                        exactly as the old property panel did. */}
+                        popups stack above it at the same width.
+                        Five equal buttons (keim 2026-12-19):
+                        visibility / blend / outline / alpha /
+                        type. Alpha is a numeric button opening
+                        a slider popup; type is normal-only for
+                        now. All act on the active layer. */}
                     {blendPopupOpen && (
                       <div
                         className="absolute z-30 border border-[var(--border)] bg-[var(--surface)]"
                         role="group"
                         aria-label="合成の選択"
-                        style={{ bottom: "11.25rem", left: 0, width: "80%" }}
+                        style={{ bottom: "11.25rem", left: 0, width: "calc(100% * 5 / 6)" }}
                       >
                         <div className="grid grid-cols-4">
                           {DRAW_BLEND_MODES.map((m) => (
@@ -19158,7 +19177,7 @@ export function App() {
                         className="absolute z-30 border border-[var(--border)] bg-[var(--surface)] px-2 py-1"
                         role="group"
                         aria-label="輪郭線効果"
-                        style={{ bottom: "11.25rem", left: 0, width: "80%" }}
+                        style={{ bottom: "11.25rem", left: 0, width: "calc(100% * 5 / 6)" }}
                       >
                         <div
                           className="grid items-center gap-1"
@@ -19345,6 +19364,60 @@ export function App() {
                         </div>
                       </div>
                     )}
+                    {alphaPopupOpen && (
+                      <div
+                        className="absolute z-30 border border-[var(--border)] bg-[var(--surface)] px-2 py-1"
+                        role="group"
+                        aria-label="アルファの調整"
+                        style={{ bottom: "11.25rem", left: 0, width: "calc(100% * 5 / 6)" }}
+                      >
+                        <div
+                          className="grid items-center gap-1"
+                          style={{ gridTemplateColumns: "5.5rem 1fr" }}
+                        >
+                          <span className="text-xs font-semibold">
+                            アルファ {activeAlpha}%
+                          </span>
+                          <input
+                            type="range"
+                            min={0}
+                            max={100}
+                            step={1}
+                            aria-label="レイヤーのアルファ値"
+                            value={activeAlpha}
+                            onChange={(e) =>
+                              setDrawLayerAlpha(activeDrawLayerId, Number(e.target.value))
+                            }
+                            className="w-full"
+                            style={{ height: "1.25rem", minHeight: "1.25rem", padding: 0, margin: 0 }}
+                          />
+                        </div>
+                      </div>
+                    )}
+                    {layerTypePopupOpen && (
+                      <div
+                        className="absolute z-30 border border-[var(--border)] bg-[var(--surface)]"
+                        role="group"
+                        aria-label="種類の選択"
+                        style={{ bottom: "11.25rem", left: 0, width: "calc(100% * 5 / 6)" }}
+                      >
+                        <div className="grid grid-cols-1">
+                          <button
+                            type="button"
+                            aria-label="ノーマル"
+                            aria-pressed={true}
+                            onClick={() => setLayerTypePopupOpen(false)}
+                            className="flex items-center justify-center px-1 py-0 text-xs font-semibold"
+                            style={{
+                              minHeight: "2.5rem",
+                              backgroundColor: "var(--surface-alt)",
+                            }}
+                          >
+                            ノーマル
+                          </button>
+                        </div>
+                      </div>
+                    )}
                     <div
                       className="absolute z-20 grid border-y border-r border-[var(--border)] bg-[var(--surface)]"
                       role="group"
@@ -19352,8 +19425,8 @@ export function App() {
                       style={{
                         bottom: "7.75rem",
                         left: 0,
-                        width: "80%",
-                        gridTemplateColumns: "1fr 1fr 1fr 2fr",
+                        width: "calc(100% * 5 / 6)",
+                        gridTemplateColumns: "repeat(5, minmax(0, 1fr))",
                       }}
                     >
                       <button
@@ -19387,6 +19460,8 @@ export function App() {
                         aria-expanded={blendPopupOpen}
                         onClick={() => {
                           setOutlinePopupOpen(false);
+                          setAlphaPopupOpen(false);
+                          setLayerTypePopupOpen(false);
                           setBlendPopupOpen((v) => !v);
                         }}
                         className="flex flex-col items-center justify-center gap-0.5 px-1 py-0"
@@ -19408,6 +19483,8 @@ export function App() {
                         aria-expanded={outlinePopupOpen}
                         onClick={() => {
                           setBlendPopupOpen(false);
+                          setAlphaPopupOpen(false);
+                          setLayerTypePopupOpen(false);
                           setOutlinePopupOpen((v) => !v);
                         }}
                         className="flex flex-col items-center justify-center gap-0.5 px-1 py-0"
@@ -19425,24 +19502,52 @@ export function App() {
                             : "OFF"}
                         </span>
                       </button>
-                      <div className="flex flex-col items-center justify-center gap-0.5 px-1" style={{ minHeight: "3.25rem" }}>
+                      <button
+                        type="button"
+                        aria-label="レイヤーのアルファ"
+                        aria-expanded={alphaPopupOpen}
+                        onClick={() => {
+                          setBlendPopupOpen(false);
+                          setOutlinePopupOpen(false);
+                          setLayerTypePopupOpen(false);
+                          setAlphaPopupOpen((v) => !v);
+                        }}
+                        className="flex flex-col items-center justify-center gap-0.5 px-1 py-0"
+                        style={{ minHeight: "3.25rem" }}
+                      >
                         <span className="text-xs font-semibold leading-none">
-                          アルファ {activeAlpha}%
+                          アルファ
                         </span>
-                        <input
-                          type="range"
-                          min={0}
-                          max={100}
-                          step={1}
-                          aria-label="レイヤーのアルファ"
-                          value={activeAlpha}
-                          onChange={(e) =>
-                            setDrawLayerAlpha(activeDrawLayerId, Number(e.target.value))
-                          }
-                          className="w-full"
-                          style={{ height: "1.25rem", minHeight: "1.25rem", padding: 0, margin: 0 }}
-                        />
-                      </div>
+                        <span
+                          className="whitespace-nowrap font-semibold leading-tight"
+                          style={{ fontSize: "0.65rem" }}
+                        >
+                          {activeAlpha}%
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        aria-label="レイヤーの種類"
+                        aria-expanded={layerTypePopupOpen}
+                        onClick={() => {
+                          setBlendPopupOpen(false);
+                          setOutlinePopupOpen(false);
+                          setAlphaPopupOpen(false);
+                          setLayerTypePopupOpen((v) => !v);
+                        }}
+                        className="flex flex-col items-center justify-center gap-0.5 px-1 py-0"
+                        style={{ minHeight: "3.25rem" }}
+                      >
+                        <span className="text-xs font-semibold leading-none">
+                          種類
+                        </span>
+                        <span
+                          className="whitespace-nowrap font-semibold leading-tight"
+                          style={{ fontSize: "0.65rem" }}
+                        >
+                          ノーマル
+                        </span>
+                      </button>
                     </div>
                     {layerOpen && (
                       <button
