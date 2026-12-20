@@ -110,6 +110,8 @@ const state: Rec = {
   downloaded: new Map<number, Rec>(),
   trash: [] as Rec[],
   trashSeq: 1,
+  promptHistory: [] as Rec[],
+  promptHistorySeq: 1,
   nextJobId: 1,
   nextUploadId: 1,
   nextSavedId: 1,
@@ -460,6 +462,28 @@ function learnPromptWords(dictionary: Rec, prompt: string) {
 }
 
 // --- simulated generation -----------------------------------------------------
+function trimPromptHistory() {
+  const cap = state.promptHistoryCap ?? 200;
+  while (state.promptHistory.length > cap) {
+    const old = state.promptHistory.shift();
+    if (old?.thumbKey) deleteFile(old.thumbKey);
+  }
+}
+function recordPromptHistory(jobId: number, prompt: string) {
+  const text = (prompt ?? "").trim();
+  if (!text) return;
+  const latest = state.promptHistory[state.promptHistory.length - 1];
+  if (latest && latest.prompt === text) return;
+  state.promptHistory.push({
+    id: state.promptHistorySeq++,
+    prompt: text,
+    thumbKey: null,
+    jobId,
+    createdAt: nowIso(),
+  });
+  trimPromptHistory();
+}
+
 function tick() {
   const now = Date.now();
   for (const job of state.jobs.values()) {
@@ -482,6 +506,13 @@ function tick() {
     job.displayKey = `jobs/${job.id}.display.jpg`;
     copyFixtureTo(`${sample}.png`, job.imageKey);
     copyFixtureTo(`${sample}.display.jpg`, job.displayKey);
+    const histEntry = [...state.promptHistory].reverse().find(
+      (h: Rec) => h.jobId === job.id && !h.thumbKey,
+    );
+    if (histEntry) {
+      histEntry.thumbKey = `prompt-history/${histEntry.id}.thumb.jpg`;
+      copyFixtureTo(`${sample}.display.jpg`, histEntry.thumbKey);
+    }
     job.resultSeed =
       job.seedInput ?? Math.floor(Math.random() * 4294967295);
     const p = job.payload ?? {};
@@ -563,6 +594,7 @@ const ACTIONS: Record<string, (args: Rec) => Promise<unknown>> = {
     saveIndex: storedSaveIndex(),
     downloadedRetentionDays: state.downloadedRetentionDays ?? 30,
     trashRetentionDays: state.trashRetentionDays ?? 30,
+    promptHistoryCap: state.promptHistoryCap ?? 200,
     autoDeleted: state.autoDeleted ?? { downloaded: 0, trash: 0 },
   }),
   ackAutoDeleted: async () => {
@@ -810,6 +842,11 @@ const ACTIONS: Record<string, (args: Rec) => Promise<unknown>> = {
     } catch {
       // learning must not block generation
     }
+    try {
+      recordPromptHistory(id, args.generationPrompt ?? args.prompt ?? "");
+    } catch {
+      // history must not block generation
+    }
     return { ok: true, jobId: id, error: null };
   },
   createEditedJob: async (args) => {
@@ -989,6 +1026,34 @@ const ACTIONS: Record<string, (args: Rec) => Promise<unknown>> = {
       deleted++;
     }
     return { ok: true, deleted };
+  },
+  listPromptHistory: async () => ({
+    items: [...state.promptHistory].reverse().map((h: Rec) => ({
+      id: h.id,
+      prompt: h.prompt,
+      thumbUrl: fileUrl(h.thumbKey),
+      createdAt: h.createdAt,
+    })),
+  }),
+  deletePromptHistory: async (args) => {
+    let deleted = 0;
+    for (const id of args.ids ?? []) {
+      const i = state.promptHistory.findIndex((h: Rec) => h.id === id);
+      if (i < 0) continue;
+      const [item] = state.promptHistory.splice(i, 1);
+      if (item.thumbKey) deleteFile(item.thumbKey);
+      deleted++;
+    }
+    return { ok: true, deleted };
+  },
+  setPromptHistoryCap: async (args) => {
+    const cap = Number(args.cap);
+    if (!Number.isInteger(cap) || cap < 1 || cap > 100000) {
+      return { ok: false, error: "プロンプト履歴の上限は 1 以上の整数（件）で指定してください。" };
+    }
+    state.promptHistoryCap = cap;
+    trimPromptHistory();
+    return { ok: true, error: null, cap };
   },
   recordDownload: async (args) => {
     let fileName = String(args.fileName ?? "").trim();

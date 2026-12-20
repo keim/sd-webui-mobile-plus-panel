@@ -41,6 +41,8 @@ const state = {
   downloaded: new Map(), // id -> downloaded copy record
   trash: [],
   trashSeq: 1,
+  promptHistory: [],
+  promptHistorySeq: 1,
   nextJobId: 1,
   nextUploadId: 1,
   nextSavedId: 1,
@@ -445,6 +447,28 @@ function learnPromptWords(dictionary, prompt) {
 
 // Advance running jobs whose simulated time has elapsed. Called from
 // the read paths so no timers are involved.
+async function trimPromptHistory() {
+  const cap = state.promptHistoryCap ?? 200;
+  while (state.promptHistory.length > cap) {
+    const old = state.promptHistory.shift();
+    if (old?.thumbKey) await deleteFile(old.thumbKey);
+  }
+}
+async function recordPromptHistory(jobId, prompt) {
+  const text = (prompt ?? "").trim();
+  if (!text) return;
+  const latest = state.promptHistory[state.promptHistory.length - 1];
+  if (latest && latest.prompt === text) return;
+  state.promptHistory.push({
+    id: state.promptHistorySeq++,
+    prompt: text,
+    thumbKey: null,
+    jobId,
+    createdAt: nowIso(),
+  });
+  await trimPromptHistory();
+}
+
 async function tick() {
   const now = Date.now();
   for (const job of state.jobs.values()) {
@@ -475,6 +499,13 @@ async function tick() {
     await copyFixtureTo(`${sample}.png`, job.imageKey);
     await copyFixtureTo(`${sample}.display.jpg`, job.displayKey);
     await copyFixtureTo(`${sample}.display.jpg`, thumbKeyOf(job.imageKey));
+    const histEntry = [...state.promptHistory].reverse().find(
+      (h) => h.jobId === job.id && !h.thumbKey,
+    );
+    if (histEntry) {
+      histEntry.thumbKey = `prompt-history/${histEntry.id}.thumb.jpg`;
+      await copyFixtureTo(`${sample}.display.jpg`, histEntry.thumbKey);
+    }
     job.byteSize = (await readFile(join(FILES, job.imageKey))).length;
     job.resultSeed =
       job.seedInput ?? Math.floor(Math.random() * 4294967295);
@@ -569,6 +600,7 @@ const ACTIONS = {
     saveIndex: await storedSaveIndex(),
     downloadedRetentionDays: state.downloadedRetentionDays ?? 30,
     trashRetentionDays: state.trashRetentionDays ?? 30,
+    promptHistoryCap: state.promptHistoryCap ?? 200,
     autoDeleted: state.autoDeleted ?? { downloaded: 0, trash: 0 },
     };
   },
@@ -866,6 +898,7 @@ const ACTIONS = {
     state.jobs.set(id, job);
     try {
       learnPromptWords(state.dictionary, args.prompt ?? "");
+      await recordPromptHistory(id, args.generationPrompt ?? args.prompt ?? "");
     } catch {
       // learning must not block generation
     }
@@ -1045,6 +1078,34 @@ const ACTIONS = {
     }
     return { ok: true, deleted };
   },
+  listPromptHistory: async () => ({
+    items: [...state.promptHistory].reverse().map((h) => ({
+      id: h.id,
+      prompt: h.prompt,
+      thumbUrl: fileUrl(h.thumbKey),
+      createdAt: h.createdAt,
+    })),
+  }),
+  deletePromptHistory: async (args) => {
+    let deleted = 0;
+    for (const id of args.ids ?? []) {
+      const i = state.promptHistory.findIndex((h) => h.id === id);
+      if (i < 0) continue;
+      const [item] = state.promptHistory.splice(i, 1);
+      if (item.thumbKey) await deleteFile(item.thumbKey);
+      deleted++;
+    }
+    return { ok: true, deleted };
+  },
+  setPromptHistoryCap: async (args) => {
+    const cap = Number(args.cap);
+    if (!Number.isInteger(cap) || cap < 1 || cap > 100000) {
+      return { ok: false, error: "プロンプト履歴の上限は 1 以上の整数（件）で指定してください。" };
+    }
+    state.promptHistoryCap = cap;
+    await trimPromptHistory();
+    return { ok: true, error: null, cap };
+  },
   recordDownload: async (args) => {
     let fileName = String(args.fileName ?? "").trim();
     let bytes = null;
@@ -1193,6 +1254,22 @@ const server = Bun.serve({
         trash: Number(body.trash ?? 0),
       };
       return Response.json({ ok: true, autoDeleted: state.autoDeleted });
+    }
+    if (path === "/__mock/seedPromptHistory" && req.method === "POST") {
+      const body = await req.json().catch(() => ({}));
+      for (const prompt of body.prompts ?? []) {
+        const entry = {
+          id: state.promptHistorySeq++,
+          prompt: String(prompt),
+          thumbKey: null,
+          jobId: null,
+          createdAt: nowIso(),
+        };
+        entry.thumbKey = `prompt-history/${entry.id}.thumb.jpg`;
+        await copyFixtureTo("sample-1.display.jpg", entry.thumbKey);
+        state.promptHistory.push(entry);
+      }
+      return Response.json({ ok: true, count: state.promptHistory.length });
     }
     if (path === "/__mock/state" && req.method === "GET") {
       return Response.json({

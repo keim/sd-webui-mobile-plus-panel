@@ -233,6 +233,13 @@ export interface TrashItemView {
   deletedAt: string;
 }
 
+export interface PromptHistoryItemView {
+  id: number;
+  prompt: string;
+  thumbUrl: string | null;
+  createdAt: string;
+}
+
 export interface SavedImageView {
   id: number;
   counter: number;
@@ -300,6 +307,7 @@ export interface Actions {
       saveIndex: number;
       downloadedRetentionDays?: number;
       trashRetentionDays?: number;
+      promptHistoryCap?: number;
       // Startup retention-sweep counts (keim 2026-12-20):
       // reported once, cleared via ackAutoDeleted after the
       // confirmation popup.
@@ -526,6 +534,18 @@ export interface Actions {
   deleteTrash: {
     request: { ids: number[] };
     response: { ok: boolean; deleted: number };
+  };
+  listPromptHistory: {
+    request: Record<string, never>;
+    response: { items: PromptHistoryItemView[] };
+  };
+  deletePromptHistory: {
+    request: { ids: number[] };
+    response: { ok: boolean; deleted: number };
+  };
+  setPromptHistoryCap: {
+    request: { cap: number };
+    response: { ok: boolean; error?: string | null; cap?: number };
   };
   listModelFiles: {
     request: Record<string, never>;

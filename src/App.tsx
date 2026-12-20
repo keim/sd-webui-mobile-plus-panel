@@ -2179,6 +2179,17 @@ export function App() {
     () => trashQuery.data?.items ?? [],
     [trashQuery.data],
   );
+  // Generation prompt history (keim 2026-12-20): prompt +
+  // thumbnail copy only, recorded server-side at generation
+  // start when the prompt changed.
+  const promptHistoryQuery = useQuery({
+    queryKey: ["promptHistory"],
+    queryFn: () => api.listPromptHistory({}),
+  });
+  const promptHistoryItems = useMemo(
+    () => promptHistoryQuery.data?.items ?? [],
+    [promptHistoryQuery.data],
+  );
   // Upload library (the History pane's 「アップロード」 tab, and
   // half of the Editor side preview column's merged list): one
   // record per uploaded image, accumulated server-side.
@@ -3348,7 +3359,7 @@ export function App() {
   // The History pane's top tabs switch its list between the normal
   // output history ("output") and the saved-image list ("saved").
   // Pane-local state only — not part of the hub navigation.
-  const [historyTab, setHistoryTab] = useState<"output" | "saved" | "uploads" | "downloaded" | "trash">("output");
+  const [historyTab, setHistoryTab] = useState<"output" | "saved" | "uploads" | "downloaded" | "prompt" | "trash">("output");
   const [paramTab, setParamTab] = useState<"template" | "model" | "global">("template");
   // Model tab (keim 2026-12-18): checkpoint / LoRA file lists,
   // Civitai URL import (latest version), API key entry.
@@ -3444,6 +3455,9 @@ export function App() {
     if (tab === "history" && historyTab === "downloaded") {
       void downloadedQuery.refetch();
     }
+    if (tab === "history" && historyTab === "prompt") {
+      void queryClient.invalidateQueries({ queryKey: ["promptHistory"] });
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab, historyTab]);
   const [uploadDeleteError, setUploadDeleteError] = useState<string | null>(null);
@@ -3454,6 +3468,8 @@ export function App() {
   const [savedDeleteError, setSavedDeleteError] = useState<string | null>(null);
   const [checkedDownloadedIds, setCheckedDownloadedIds] = useState<number[]>([]);
   const [checkedTrashIds, setCheckedTrashIds] = useState<number[]>([]);
+  const [checkedPromptHistoryIds, setCheckedPromptHistoryIds] = useState<number[]>([]);
+  const [promptHistorySearch, setPromptHistorySearch] = useState("");
   const [showDownloadedDeleteConfirm, setShowDownloadedDeleteConfirm] = useState(false);
   const [downloadedDeleteError, setDownloadedDeleteError] = useState<string | null>(null);
   // Save feedback: after a successful save, the assigned
@@ -4549,6 +4565,7 @@ export function App() {
   const [saveIndexText, setSaveIndexText] = useState("");
   const [downloadedRetentionText, setDownloadedRetentionText] = useState("");
   const [trashRetentionText, setTrashRetentionText] = useState("");
+  const [promptHistoryCapText, setPromptHistoryCapText] = useState("");
   // First-run initialization gate: on a fresh install (no saved
   // settings on the server) the app asks 「初期化しますか？」 and
   // saves NOTHING to the server until the user answers はい
@@ -4600,6 +4617,25 @@ export function App() {
     } else if (saveIndexRef.current != null) {
       // Invalid edit: revert the field to the current value.
       setSaveIndexText(String(saveIndexRef.current));
+    }
+  }
+
+  function commitPromptHistoryCap() {
+    const parsed = Number(promptHistoryCapText);
+    if (
+      promptHistoryCapText.trim() !== "" &&
+      Number.isInteger(parsed) &&
+      parsed >= 1 &&
+      parsed <= 100000
+    ) {
+      void api
+        .setPromptHistoryCap({ cap: parsed })
+        .then(() => {
+          void queryClient.invalidateQueries({
+            queryKey: ["promptHistory"],
+          });
+        })
+        .catch(() => {});
     }
   }
 
@@ -4865,8 +4901,10 @@ export function App() {
         setSaveIndexText(String(data.saveIndex));
       setDownloadedRetentionText(String(data.downloadedRetentionDays ?? 30));
       setTrashRetentionText(String(data.trashRetentionDays ?? 30));
+      setPromptHistoryCapText(String(data.promptHistoryCap ?? 200));
         setDownloadedRetentionText(String(data.downloadedRetentionDays ?? 30));
         setTrashRetentionText(String(data.trashRetentionDays ?? 30));
+      setPromptHistoryCapText(String(data.promptHistoryCap ?? 200));
       }
       initPendingRef.current = true;
       setInitConfirmOpen(true);
@@ -4899,6 +4937,7 @@ export function App() {
       setSaveIndexText(String(data.saveIndex));
       setDownloadedRetentionText(String(data.downloadedRetentionDays ?? 30));
       setTrashRetentionText(String(data.trashRetentionDays ?? 30));
+      setPromptHistoryCapText(String(data.promptHistoryCap ?? 200));
     }
     const savedPromptRecord = parseJsonRecord(data.prompt);
     const savedNegative =
@@ -13223,6 +13262,37 @@ export function App() {
       void queryClient.invalidateQueries({ queryKey: ["trash"] });
     },
   });
+  const deletePromptHistory = useMutation({
+    mutationFn: (ids: number[]) => api.deletePromptHistory({ ids }),
+    onSuccess: () => {
+      setCheckedPromptHistoryIds([]);
+      void queryClient.invalidateQueries({ queryKey: ["promptHistory"] });
+    },
+  });
+  const filteredPromptHistory = useMemo(() => {
+    const q = promptHistorySearch.trim().toLowerCase();
+    if (!q) return promptHistoryItems;
+    return promptHistoryItems.filter((item) =>
+      item.prompt.toLowerCase().includes(q),
+    );
+  }, [promptHistoryItems, promptHistorySearch]);
+  const allPromptHistorySelected =
+    filteredPromptHistory.length > 0 &&
+    filteredPromptHistory.every((item) =>
+      checkedPromptHistoryIds.includes(item.id),
+    );
+  function toggleCheckedPromptHistory(id: number, checked: boolean) {
+    setCheckedPromptHistoryIds((prev) =>
+      checked ? [...prev, id] : prev.filter((x) => x !== id),
+    );
+  }
+  function toggleSelectAllPromptHistory() {
+    setCheckedPromptHistoryIds(
+      allPromptHistorySelected
+        ? []
+        : filteredPromptHistory.map((item) => item.id),
+    );
+  }
   const allTrashSelected =
     trashItems.length > 0 &&
     trashItems.every((t) => checkedTrashIds.includes(t.id));
@@ -20691,6 +20761,17 @@ export function App() {
                 onBlur={() => commitRetention("trash")}
                 className={inputCls}
               />
+              <label htmlFor="prompt-history-cap" className={labelCls}>プロンプト履歴の上限（件）</label>
+              <input
+                id="prompt-history-cap"
+                type="number"
+                inputMode="numeric"
+                min={1}
+                value={promptHistoryCapText}
+                onChange={(e) => setPromptHistoryCapText(e.target.value)}
+                onBlur={commitPromptHistoryCap}
+                className={inputCls}
+              />
             </div>
             )}
             </div>
@@ -21160,9 +21241,21 @@ export function App() {
                         ? "アーカイブ一覧"
                         : historyTab === "trash"
                           ? "ゴミ箱（自動削除）"
-                          : "ダウンロード履歴（自動削除）"}
+                          : historyTab === "prompt"
+                            ? "プロンプト履歴"
+                            : "ダウンロード履歴（自動削除）"}
                 </h2>
               </div>
+              {historyTab === "prompt" && (
+                <input
+                  type="search"
+                  aria-label="プロンプト履歴を検索"
+                  placeholder="プロンプトで絞り込み"
+                  value={promptHistorySearch}
+                  onChange={(e) => setPromptHistorySearch(e.target.value)}
+                  className="mt-1.5 w-full border border-[var(--border)] bg-[var(--surface)] px-2 py-1.5 text-sm text-[var(--text)] rounded-[var(--radius)]"
+                />
+              )}
               {historyTab === "output" && activeGroup && (
                 <nav aria-label="パンくずリスト" className="mt-1.5 flex items-center gap-1 text-sm">
                   <button
@@ -21432,6 +21525,62 @@ export function App() {
               </>
               )}
 
+              {historyTab === "prompt" && (
+              <>
+              {promptHistoryQuery.isPending && <p className="px-3 py-2 text-sm text-[var(--dim)]">読み込み中…</p>}
+              {promptHistoryQuery.error && (
+                <p className="px-3 py-2 text-sm" style={{ color: "var(--err)" }}>
+                  プロンプト履歴を読み込めませんでした。
+                  <button type="button" onClick={() => void promptHistoryQuery.refetch()} className="ml-2 underline">再読み込み</button>
+                </p>
+              )}
+              {promptHistoryQuery.data && filteredPromptHistory.length === 0 && (
+                <p className="px-3 py-2 text-sm text-[var(--dim)]">
+                  {promptHistoryItems.length === 0
+                    ? "まだプロンプト履歴がありません。"
+                    : "絞り込みに一致する履歴がありません。"}
+                </p>
+              )}
+              <ul>
+                {filteredPromptHistory.map((item) => {
+                  const isChecked = checkedPromptHistoryIds.includes(item.id);
+                  return (
+                  <li key={item.id} className="flex items-center gap-2 border-b border-[var(--border)] px-3">
+                    <label className="flex shrink-0 cursor-pointer items-center gap-2">
+                      <input
+                        type="checkbox"
+                        checked={isChecked}
+                        onChange={(e) => toggleCheckedPromptHistory(item.id, e.target.checked)}
+                        className="h-5 w-5"
+                        style={{ accentColor: "var(--accent)" }}
+                        aria-label={`プロンプト履歴 ${item.prompt} を選択`}
+                      />
+                      {item.thumbUrl ? (
+                        <img src={item.thumbUrl} loading="lazy" alt="" className="h-16 w-16 shrink-0 object-cover" />
+                      ) : (
+                        <span className="flex h-16 w-16 shrink-0 items-center justify-center bg-[var(--surface-alt)] text-xs text-[var(--dim)]">画像なし</span>
+                      )}
+                    </label>
+                    <button
+                      type="button"
+                      aria-label={`プロンプト履歴「${item.prompt}」を採用`}
+                      onClick={() => {
+                        setPrompt(item.prompt);
+                        if (textTarget === "main") recordHistory(item.prompt);
+                        switchTab("editor");
+                      }}
+                      className="min-w-0 flex-1 py-1 text-left"
+                    >
+                      <span className={`block text-sm leading-tight ${MONO}`} style={{ display: "-webkit-box", WebkitLineClamp: 3, WebkitBoxOrient: "vertical", overflow: "hidden" }}>{item.prompt}</span>
+                      <span className={`block text-[10px] leading-tight text-[var(--dim)] ${MONO}`}>{fmtTime(item.createdAt)}</span>
+                    </button>
+                  </li>
+                  );
+                })}
+              </ul>
+              </>
+              )}
+
               {historyTab === "trash" && (
               <>
               {trashQuery.isPending && <p className="px-3 py-2 text-sm text-[var(--dim)]">読み込み中…</p>}
@@ -21674,7 +21823,7 @@ export function App() {
                   </button>
                 </>
               )}
-              <div role="tablist" aria-label="一覧の切り替え" className="grid grid-cols-5 gap-1" style={{ marginInline: "-0.5rem" }}>
+              <div role="tablist" aria-label="一覧の切り替え" className="grid grid-cols-6 gap-1" style={{ marginInline: "-0.5rem" }}>
                   <button
                     type="button"
                     role="tab"
@@ -21734,6 +21883,20 @@ export function App() {
                   <button
                     type="button"
                     role="tab"
+                    aria-selected={historyTab === "prompt"}
+                    onClick={() => setHistoryTab("prompt")}
+                    className="flex items-center justify-center border border-t-0 border-[var(--border)] px-1.5 text-[11px] font-semibold whitespace-nowrap"
+                    style={
+                      historyTab === "prompt"
+                        ? { backgroundColor: "var(--accent)", color: "var(--accent-text)", height: "1.75rem", minHeight: "1.75rem", borderRadius: "0 0 var(--radius) var(--radius)", transform: "translateY(2px)", boxShadow: "0 2px 4px rgba(0,0,0,0.25)", position: "relative", zIndex: 1 }
+                        : { backgroundColor: "var(--surface)", color: "var(--text)", height: "1.75rem", minHeight: "1.75rem", borderRadius: "0 0 var(--radius) var(--radius)" }
+                    }
+                  >
+                    <span>プロンプト</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
                     aria-selected={historyTab === "trash"}
                     onClick={() => setHistoryTab("trash")}
                     className="flex items-center justify-center border border-t-0 border-[var(--border)] px-1.5 text-[11px] font-semibold whitespace-nowrap"
@@ -21764,7 +21927,9 @@ export function App() {
                           ? toggleSelectAllUploads
                           : historyTab === "trash"
                             ? toggleSelectAllTrash
-                            : toggleSelectAllDownloaded
+                            : historyTab === "prompt"
+                              ? toggleSelectAllPromptHistory
+                              : toggleSelectAllDownloaded
                   }
                   disabled={
                     historyTab === "output"
@@ -21777,7 +21942,9 @@ export function App() {
                           ? uploadImages.length === 0
                           : historyTab === "trash"
                             ? trashItems.length === 0
-                            : downloadedItems.length === 0
+                            : historyTab === "prompt"
+                              ? filteredPromptHistory.length === 0
+                              : downloadedItems.length === 0
                   }
                   className="flex h-full flex-1 flex-col items-center justify-center gap-0.5 rounded-full px-2 text-[10px] font-medium whitespace-nowrap disabled:opacity-50"
                   style={{ color: "var(--text)" }}
@@ -21793,7 +21960,9 @@ export function App() {
                             ? allUploadsSelected
                             : historyTab === "trash"
                               ? allTrashSelected
-                              : allDownloadedSelected
+                              : historyTab === "prompt"
+                                ? allPromptHistorySelected
+                                : allDownloadedSelected
                     )
                       ? "全解除"
                       : "全選択"
@@ -21812,7 +21981,9 @@ export function App() {
                           ? allUploadsSelected
                           : historyTab === "trash"
                             ? allTrashSelected
-                            : allDownloadedSelected
+                            : historyTab === "prompt"
+                              ? allPromptHistorySelected
+                              : allDownloadedSelected
                   )
                     ? "全解除"
                     : "全選択"}
@@ -21859,7 +22030,9 @@ export function App() {
                           ? () => { setUploadDeleteError(null); setShowUploadBulkDeleteConfirm(true); }
                           : historyTab === "trash"
                             ? () => deleteTrash.mutate(checkedTrashIds)
-                            : () => { setDownloadedDeleteError(null); setShowDownloadedDeleteConfirm(true); }
+                            : historyTab === "prompt"
+                              ? () => deletePromptHistory.mutate(checkedPromptHistoryIds)
+                              : () => { setDownloadedDeleteError(null); setShowDownloadedDeleteConfirm(true); }
                   }
                   disabled={
                     historyTab === "output"
@@ -21870,7 +22043,9 @@ export function App() {
                           ? checkedUploadIds.length === 0 || deleteUploads.isPending
                           : historyTab === "trash"
                             ? checkedTrashIds.length === 0 || deleteTrash.isPending
-                            : checkedDownloadedIds.length === 0 || deleteDownloaded.isPending
+                            : historyTab === "prompt"
+                              ? checkedPromptHistoryIds.length === 0 || deletePromptHistory.isPending
+                              : checkedDownloadedIds.length === 0 || deleteDownloaded.isPending
                   }
                   className="flex h-full flex-1 flex-col items-center justify-center gap-0.5 rounded-full px-2 text-[10px] font-medium whitespace-nowrap disabled:opacity-50"
                   style={{ color: "var(--err)" }}
@@ -21883,11 +22058,13 @@ export function App() {
                           ? `アップロード画像の選択削除（${checkedUploadIds.length}）`
                           : historyTab === "trash"
                             ? `ゴミ箱の選択削除（${checkedTrashIds.length}）`
-                            : `ダウンロードファイルの選択削除（${checkedDownloadedIds.length}）`
+                            : historyTab === "prompt"
+                              ? `プロンプト履歴の選択削除（${checkedPromptHistoryIds.length}）`
+                              : `ダウンロードファイルの選択削除（${checkedDownloadedIds.length}）`
                   }
                 >
                   <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
-                  <span>{`選択削除（${historyTab === "output" ? checkedIds.length : historyTab === "saved" ? checkedSavedIds.length : historyTab === "uploads" ? checkedUploadIds.length : historyTab === "trash" ? checkedTrashIds.length : checkedDownloadedIds.length}）`}</span>
+                  <span>{`選択削除（${historyTab === "output" ? checkedIds.length : historyTab === "saved" ? checkedSavedIds.length : historyTab === "uploads" ? checkedUploadIds.length : historyTab === "trash" ? checkedTrashIds.length : historyTab === "prompt" ? checkedPromptHistoryIds.length : checkedDownloadedIds.length}）`}</span>
                 </button>
                 </div>
                 {listBackButton}
