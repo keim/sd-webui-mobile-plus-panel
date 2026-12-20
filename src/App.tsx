@@ -22232,7 +22232,13 @@ export function App() {
                 onClick={() => {
                   setSnippetEditError(null);
                   if (snippetTab === "lora") setSnippetTab(1);
-                  setSnippetEdit({ index: null, value: "" });
+                  // Prefill with the textarea selection when
+                  // there is one (keim 2026-12-20).
+                  const selected =
+                    selEnd > selStart
+                      ? activeText.slice(selStart, selEnd)
+                      : "";
+                  setSnippetEdit({ index: null, value: selected });
                 }}
                 className="shrink-0 px-2.5 py-1 text-base font-medium"
                 style={{ minHeight: "2rem" }}
