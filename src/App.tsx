@@ -21813,6 +21813,16 @@ export function App() {
                   </button>
                 </>
               )}
+              {historyTab === "prompt" && (
+                <input
+                  type="search"
+                  aria-label="プロンプト履歴を検索"
+                  placeholder="プロンプトで絞り込み"
+                  value={promptHistorySearch}
+                  onChange={(e) => setPromptHistorySearch(e.target.value)}
+                  className="mb-2 w-full border border-[var(--border)] bg-[var(--surface)] px-2 py-1.5 text-sm text-[var(--text)] rounded-[var(--radius)]"
+                />
+              )}
               <div role="tablist" aria-label="一覧の切り替え" className="grid grid-cols-6 gap-1" style={{ marginInline: "-0.5rem" }}>
                   <button
                     type="button"
@@ -22059,16 +22069,6 @@ export function App() {
                 </div>
                 {listBackButton}
               </div>
-              {historyTab === "prompt" && (
-                <input
-                  type="search"
-                  aria-label="プロンプト履歴を検索"
-                  placeholder="プロンプトで絞り込み"
-                  value={promptHistorySearch}
-                  onChange={(e) => setPromptHistorySearch(e.target.value)}
-                  className="mt-2 w-full border border-[var(--border)] bg-[var(--surface)] px-2 py-1.5 text-sm text-[var(--text)] rounded-[var(--radius)]"
-                />
-              )}
             </div>
           </section>
         )}
