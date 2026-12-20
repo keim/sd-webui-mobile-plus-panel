@@ -17111,18 +17111,14 @@ export function App() {
                   abolished operation panel) + {...} under the
                   (...) button + "/" beside it (keim 2026-12-06)
                   + 全選択 in the bottom-right cell. */}
-              <button
-                type="button"
-                aria-label="定型文を開く"
-                aria-haspopup="dialog"
-                aria-expanded={snippetPopupOpen}
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => setSnippetPopupOpen(true)}
-                className="bg-[var(--surface)] px-1 py-1.5 text-sm font-medium"
+              {/* 定型文選択 moved to the back row (keim
+                  2026-12-20); the cell stays empty so the
+                  other row-3 controls keep their places. */}
+              <span
+                aria-hidden="true"
+                className="bg-[var(--surface)]"
                 style={{ minHeight: "2.5rem", borderRight: "1px solid var(--border)", borderTop: "1px solid var(--border)" }}
-              >
-                ≡
-              </button>
+              />
               <button
                 type="button"
                 aria-label="元に戻す"
@@ -17202,21 +17198,80 @@ export function App() {
                 全選択
               </button>
             </div>
+            {/* Back row (keim 2026-12-20): 戻る / 定型文選択 /
+                プロンプト履歴へ移行 (main) or プロンプト
+                リセット (inpaint) / ステータス / 生成.
+                Widths 1:1:1:2:1; everything but the status
+                is a round icon button. */}
             <div
-              className="grid items-center gap-2 border-t border-[var(--border)] bg-[var(--surface)] px-3 py-2"
-              style={{
-                gridTemplateColumns:
-                  textTarget === "main" ? "auto 1fr auto" : "1fr 5fr",
-              }}
+              className="grid items-center border-t border-[var(--border)] bg-[var(--surface)] px-3 py-2"
+              style={{ gridTemplateColumns: "1fr 1fr 1fr 2fr 1fr" }}
             >
-              {listBackButton}
+              <span className="flex justify-center">{listBackButton}</span>
+              <span className="flex justify-center">
+                <button
+                  type="button"
+                  aria-label="定型文を開く"
+                  aria-haspopup="dialog"
+                  aria-expanded={snippetPopupOpen}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => setSnippetPopupOpen(true)}
+                  className="flex shrink-0 items-center justify-center rounded-full border border-[var(--border)] bg-[var(--surface)] text-[var(--text)]"
+                  style={{ width: "3.2rem", height: "3.2rem", minHeight: "3.2rem" }}
+                >
+                  <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+                    <path d="M4 6h16" />
+                    <path d="M4 12h16" />
+                    <path d="M4 18h10" />
+                  </svg>
+                </button>
+              </span>
+              <span className="flex justify-center">
+                {textTarget === "main" ? (
+                  <button
+                    type="button"
+                    aria-label="プロンプト履歴に移行"
+                    onClick={() => {
+                      setHistoryTab("prompt");
+                      switchTab("history");
+                    }}
+                    className="flex shrink-0 items-center justify-center rounded-full border border-[var(--border)] bg-[var(--surface)] text-[var(--text)]"
+                    style={{ width: "3.2rem", height: "3.2rem", minHeight: "3.2rem" }}
+                  >
+                    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
+                      <path d="M3 3v5h5" />
+                      <path d="M12 7v5l3 2" />
+                    </svg>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    aria-label="プロンプトリセット"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => {
+                      // Overwrite the inpaint prompt with the
+                      // generation prompt (keim 2026-12-20).
+                      setInpaintPrompt(prompt);
+                      recordHistory(prompt);
+                    }}
+                    className="flex shrink-0 items-center justify-center rounded-full border border-[var(--border)] bg-[var(--surface)] text-[var(--text)]"
+                    style={{ width: "3.2rem", height: "3.2rem", minHeight: "3.2rem" }}
+                  >
+                    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
+                      <path d="M3 3v5h5" />
+                    </svg>
+                  </button>
+                )}
+              </span>
               <div
                 aria-label="生成ステータス"
                 className="min-w-0 truncate text-center text-sm text-[var(--dim)]"
               >
                 {statusMain !== "" ? `${statusMain}${statusSub}` : "待機中"}
               </div>
-              {textTarget === "main" && (
+              <span className="flex justify-center">
                 <button
                   type="button"
                   aria-label="生成して戻る"
@@ -17225,21 +17280,20 @@ export function App() {
                     switchTab("editor");
                   }}
                   disabled={createJob.isPending || prompt.trim() === ""}
-                  className="flex items-center justify-center shadow-md disabled:opacity-50"
+                  className="flex shrink-0 items-center justify-center rounded-full shadow-md disabled:opacity-50"
                   style={{
                     backgroundColor: img2imgChecked ? "#2563eb" : "var(--accent2)",
                     color: "var(--on-accent2)",
                     width: "3.2rem",
                     height: "3.2rem",
                     minHeight: "3.2rem",
-                    borderRadius: img2imgChecked ? "1rem" : "50%",
                   }}
                 >
                   <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
                     <path d="M8 5.5v13l11-6.5z" />
                   </svg>
                 </button>
-              )}
+              </span>
             </div>
           </section>
         )}
@@ -22344,20 +22398,23 @@ export function App() {
       {/* --- text snippet popup (selection / toggle / edit / add) --- */}
       {snippetPopupOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-end justify-center sm:items-center"
-          style={{ backgroundColor: "rgba(38,24,58,0.55)" }}
+          className="fixed inset-0 z-50 flex items-end justify-center"
+          // Modal but fully transparent backdrop (keim
+          // 2026-12-20): no dimming; the sheet sits above
+          // the text pane's back row and may overlap the
+          // operation panel.
+          style={{
+            backgroundColor: "transparent",
+            paddingBottom:
+              "calc(3.2rem + 1rem + env(safe-area-inset-bottom))",
+          }}
           role="dialog"
           aria-modal="true"
           aria-label="定型文スニペット"
           onClick={closeSnippetPopup}
         >
           <div
-            className="flex max-h-[85vh] w-full max-w-md flex-col border border-[var(--border)] bg-[var(--surface)] rounded-[var(--radius)]"
-            // The sheet is flush with the viewport's bottom edge, so
-            // its bottom content would sit under the Android 3-button
-            // navigation bar. Add the safe-area inset to the panel's
-            // bottom padding, like the footer generate row.
-            style={{ paddingBottom: "env(safe-area-inset-bottom)" }}
+            className="flex max-h-[70vh] w-full max-w-md flex-col border border-[var(--border)] bg-[var(--surface)] rounded-[var(--radius)] shadow-lg"
             onClick={(e) => e.stopPropagation()}
           >
             {/* Header row: no title — the new-snippet 「＋」 sits
