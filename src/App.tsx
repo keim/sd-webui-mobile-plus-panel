@@ -21246,16 +21246,6 @@ export function App() {
                             : "ダウンロード履歴（自動削除）"}
                 </h2>
               </div>
-              {historyTab === "prompt" && (
-                <input
-                  type="search"
-                  aria-label="プロンプト履歴を検索"
-                  placeholder="プロンプトで絞り込み"
-                  value={promptHistorySearch}
-                  onChange={(e) => setPromptHistorySearch(e.target.value)}
-                  className="mt-1.5 w-full border border-[var(--border)] bg-[var(--surface)] px-2 py-1.5 text-sm text-[var(--text)] rounded-[var(--radius)]"
-                />
-              )}
               {historyTab === "output" && activeGroup && (
                 <nav aria-label="パンくずリスト" className="mt-1.5 flex items-center gap-1 text-sm">
                   <button
@@ -21829,11 +21819,11 @@ export function App() {
                     role="tab"
                     aria-selected={historyTab === "output"}
                     onClick={() => setHistoryTab("output")}
-                    className="flex items-center justify-center border border-t-0 border-[var(--border)] px-1.5 text-[11px] font-semibold whitespace-nowrap"
+                    className="flex items-center justify-center border border-t-0 border-[var(--border)] px-1.5 text-[10px] font-semibold whitespace-nowrap"
                     style={
                       historyTab === "output"
-                        ? { backgroundColor: "var(--accent)", color: "var(--accent-text)", height: "1.75rem", minHeight: "1.75rem", borderRadius: "0 0 var(--radius) var(--radius)", transform: "translateY(2px)", boxShadow: "0 2px 4px rgba(0,0,0,0.25)", position: "relative", zIndex: 1 }
-                        : { backgroundColor: "var(--surface)", color: "var(--text)", height: "1.75rem", minHeight: "1.75rem", borderRadius: "0 0 var(--radius) var(--radius)" }
+                        ? { backgroundColor: "var(--accent)", color: "var(--accent-text)", height: "2.625rem", minHeight: "2.625rem", borderRadius: "0 0 var(--radius) var(--radius)", transform: "translateY(2px)", boxShadow: "0 2px 4px rgba(0,0,0,0.25)", position: "relative", zIndex: 1 }
+                        : { backgroundColor: "var(--surface)", color: "var(--text)", height: "2.625rem", minHeight: "2.625rem", borderRadius: "0 0 var(--radius) var(--radius)" }
                     }
                   >
                     <span>生成</span>
@@ -21843,11 +21833,11 @@ export function App() {
                     role="tab"
                     aria-selected={historyTab === "uploads"}
                     onClick={() => setHistoryTab("uploads")}
-                    className="flex items-center justify-center border border-t-0 border-[var(--border)] px-1.5 text-[11px] font-semibold whitespace-nowrap"
+                    className="flex items-center justify-center border border-t-0 border-[var(--border)] px-1.5 text-[10px] font-semibold whitespace-nowrap"
                     style={
                       historyTab === "uploads"
-                        ? { backgroundColor: "var(--accent)", color: "var(--accent-text)", height: "1.75rem", minHeight: "1.75rem", borderRadius: "0 0 var(--radius) var(--radius)", transform: "translateY(2px)", boxShadow: "0 2px 4px rgba(0,0,0,0.25)", position: "relative", zIndex: 1 }
-                        : { backgroundColor: "var(--surface)", color: "var(--text)", height: "1.75rem", minHeight: "1.75rem", borderRadius: "0 0 var(--radius) var(--radius)" }
+                        ? { backgroundColor: "var(--accent)", color: "var(--accent-text)", height: "2.625rem", minHeight: "2.625rem", borderRadius: "0 0 var(--radius) var(--radius)", transform: "translateY(2px)", boxShadow: "0 2px 4px rgba(0,0,0,0.25)", position: "relative", zIndex: 1 }
+                        : { backgroundColor: "var(--surface)", color: "var(--text)", height: "2.625rem", minHeight: "2.625rem", borderRadius: "0 0 var(--radius) var(--radius)" }
                     }
                   >
                     <span>アップロード</span>
@@ -21857,11 +21847,11 @@ export function App() {
                     role="tab"
                     aria-selected={historyTab === "saved"}
                     onClick={() => setHistoryTab("saved")}
-                    className="flex items-center justify-center border border-t-0 border-[var(--border)] px-1.5 text-[11px] font-semibold whitespace-nowrap"
+                    className="flex items-center justify-center border border-t-0 border-[var(--border)] px-1.5 text-[10px] font-semibold whitespace-nowrap"
                     style={
                       historyTab === "saved"
-                        ? { backgroundColor: "var(--accent)", color: "var(--accent-text)", height: "1.75rem", minHeight: "1.75rem", borderRadius: "0 0 var(--radius) var(--radius)", transform: "translateY(2px)", boxShadow: "0 2px 4px rgba(0,0,0,0.25)", position: "relative", zIndex: 1 }
-                        : { backgroundColor: "var(--surface)", color: "var(--text)", height: "1.75rem", minHeight: "1.75rem", borderRadius: "0 0 var(--radius) var(--radius)" }
+                        ? { backgroundColor: "var(--accent)", color: "var(--accent-text)", height: "2.625rem", minHeight: "2.625rem", borderRadius: "0 0 var(--radius) var(--radius)", transform: "translateY(2px)", boxShadow: "0 2px 4px rgba(0,0,0,0.25)", position: "relative", zIndex: 1 }
+                        : { backgroundColor: "var(--surface)", color: "var(--text)", height: "2.625rem", minHeight: "2.625rem", borderRadius: "0 0 var(--radius) var(--radius)" }
                     }
                   >
                     <span>アーカイブ</span>
@@ -21871,11 +21861,11 @@ export function App() {
                     role="tab"
                     aria-selected={historyTab === "downloaded"}
                     onClick={() => setHistoryTab("downloaded")}
-                    className="flex items-center justify-center border border-t-0 border-[var(--border)] px-1.5 text-[11px] font-semibold whitespace-nowrap"
+                    className="flex items-center justify-center border border-t-0 border-[var(--border)] px-1.5 text-[10px] font-semibold whitespace-nowrap"
                     style={
                       historyTab === "downloaded"
-                        ? { backgroundColor: "var(--accent)", color: "var(--accent-text)", height: "1.75rem", minHeight: "1.75rem", borderRadius: "0 0 var(--radius) var(--radius)", transform: "translateY(2px)", boxShadow: "0 2px 4px rgba(0,0,0,0.25)", position: "relative", zIndex: 1 }
-                        : { backgroundColor: "var(--surface)", color: "var(--text)", height: "1.75rem", minHeight: "1.75rem", borderRadius: "0 0 var(--radius) var(--radius)" }
+                        ? { backgroundColor: "var(--accent)", color: "var(--accent-text)", height: "2.625rem", minHeight: "2.625rem", borderRadius: "0 0 var(--radius) var(--radius)", transform: "translateY(2px)", boxShadow: "0 2px 4px rgba(0,0,0,0.25)", position: "relative", zIndex: 1 }
+                        : { backgroundColor: "var(--surface)", color: "var(--text)", height: "2.625rem", minHeight: "2.625rem", borderRadius: "0 0 var(--radius) var(--radius)" }
                     }
                   >
                     <span>ダウンロード</span>
@@ -21885,11 +21875,11 @@ export function App() {
                     role="tab"
                     aria-selected={historyTab === "prompt"}
                     onClick={() => setHistoryTab("prompt")}
-                    className="flex items-center justify-center border border-t-0 border-[var(--border)] px-1.5 text-[11px] font-semibold whitespace-nowrap"
+                    className="flex items-center justify-center border border-t-0 border-[var(--border)] px-1.5 text-[10px] font-semibold whitespace-nowrap"
                     style={
                       historyTab === "prompt"
-                        ? { backgroundColor: "var(--accent)", color: "var(--accent-text)", height: "1.75rem", minHeight: "1.75rem", borderRadius: "0 0 var(--radius) var(--radius)", transform: "translateY(2px)", boxShadow: "0 2px 4px rgba(0,0,0,0.25)", position: "relative", zIndex: 1 }
-                        : { backgroundColor: "var(--surface)", color: "var(--text)", height: "1.75rem", minHeight: "1.75rem", borderRadius: "0 0 var(--radius) var(--radius)" }
+                        ? { backgroundColor: "var(--accent)", color: "var(--accent-text)", height: "2.625rem", minHeight: "2.625rem", borderRadius: "0 0 var(--radius) var(--radius)", transform: "translateY(2px)", boxShadow: "0 2px 4px rgba(0,0,0,0.25)", position: "relative", zIndex: 1 }
+                        : { backgroundColor: "var(--surface)", color: "var(--text)", height: "2.625rem", minHeight: "2.625rem", borderRadius: "0 0 var(--radius) var(--radius)" }
                     }
                   >
                     <span>プロンプト</span>
@@ -21899,11 +21889,11 @@ export function App() {
                     role="tab"
                     aria-selected={historyTab === "trash"}
                     onClick={() => setHistoryTab("trash")}
-                    className="flex items-center justify-center border border-t-0 border-[var(--border)] px-1.5 text-[11px] font-semibold whitespace-nowrap"
+                    className="flex items-center justify-center border border-t-0 border-[var(--border)] px-1.5 text-[10px] font-semibold whitespace-nowrap"
                     style={
                       historyTab === "trash"
-                        ? { backgroundColor: "var(--accent)", color: "var(--accent-text)", height: "1.75rem", minHeight: "1.75rem", borderRadius: "0 0 var(--radius) var(--radius)", transform: "translateY(2px)", boxShadow: "0 2px 4px rgba(0,0,0,0.25)", position: "relative", zIndex: 1 }
-                        : { backgroundColor: "var(--surface)", color: "var(--text)", height: "1.75rem", minHeight: "1.75rem", borderRadius: "0 0 var(--radius) var(--radius)" }
+                        ? { backgroundColor: "var(--accent)", color: "var(--accent-text)", height: "2.625rem", minHeight: "2.625rem", borderRadius: "0 0 var(--radius) var(--radius)", transform: "translateY(2px)", boxShadow: "0 2px 4px rgba(0,0,0,0.25)", position: "relative", zIndex: 1 }
+                        : { backgroundColor: "var(--surface)", color: "var(--text)", height: "2.625rem", minHeight: "2.625rem", borderRadius: "0 0 var(--radius) var(--radius)" }
                     }
                   >
                     <span>ゴミ箱</span>
@@ -22069,6 +22059,16 @@ export function App() {
                 </div>
                 {listBackButton}
               </div>
+              {historyTab === "prompt" && (
+                <input
+                  type="search"
+                  aria-label="プロンプト履歴を検索"
+                  placeholder="プロンプトで絞り込み"
+                  value={promptHistorySearch}
+                  onChange={(e) => setPromptHistorySearch(e.target.value)}
+                  className="mt-2 w-full border border-[var(--border)] bg-[var(--surface)] px-2 py-1.5 text-sm text-[var(--text)] rounded-[var(--radius)]"
+                />
+              )}
             </div>
           </section>
         )}
