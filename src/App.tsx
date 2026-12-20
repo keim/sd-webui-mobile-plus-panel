@@ -21609,9 +21609,15 @@ export function App() {
                       type="button"
                       aria-label={`プロンプト履歴「${item.prompt}」を採用`}
                       onClick={() => {
+                        // Restore into the generation prompt
+                        // and return to the text pane (keim
+                        // 2026-12-21), not the Editor.
                         setPrompt(item.prompt);
-                        if (textTarget === "main") recordHistory(item.prompt);
-                        switchTab("editor");
+                        if (textTarget === "main") {
+                          recordHistory(item.prompt);
+                        }
+                        setTextTarget("main");
+                        switchTab("text");
                       }}
                       className="min-w-0 flex-1 py-1 text-left"
                     >
@@ -21883,7 +21889,7 @@ export function App() {
                     role="tab"
                     aria-selected={historyTab === "output"}
                     onClick={() => setHistoryTab("output")}
-                    className="flex items-center justify-center border border-t-0 border-[var(--border)] px-1.5 text-[10px] font-semibold whitespace-nowrap"
+                    className="flex items-center justify-center border border-t-0 border-[var(--border)] px-1.5 text-[9px] font-semibold whitespace-nowrap"
                     style={
                       historyTab === "output"
                         ? { backgroundColor: "var(--accent)", color: "var(--accent-text)", height: "2.625rem", minHeight: "2.625rem", borderRadius: "0 0 var(--radius) var(--radius)", transform: "translateY(2px)", boxShadow: "0 2px 4px rgba(0,0,0,0.25)", position: "relative", zIndex: 1 }
@@ -21897,7 +21903,7 @@ export function App() {
                     role="tab"
                     aria-selected={historyTab === "uploads"}
                     onClick={() => setHistoryTab("uploads")}
-                    className="flex items-center justify-center border border-t-0 border-[var(--border)] px-1.5 text-[10px] font-semibold whitespace-nowrap"
+                    className="flex items-center justify-center border border-t-0 border-[var(--border)] px-1.5 text-[9px] font-semibold whitespace-nowrap"
                     style={
                       historyTab === "uploads"
                         ? { backgroundColor: "var(--accent)", color: "var(--accent-text)", height: "2.625rem", minHeight: "2.625rem", borderRadius: "0 0 var(--radius) var(--radius)", transform: "translateY(2px)", boxShadow: "0 2px 4px rgba(0,0,0,0.25)", position: "relative", zIndex: 1 }
@@ -21911,7 +21917,7 @@ export function App() {
                     role="tab"
                     aria-selected={historyTab === "saved"}
                     onClick={() => setHistoryTab("saved")}
-                    className="flex items-center justify-center border border-t-0 border-[var(--border)] px-1.5 text-[10px] font-semibold whitespace-nowrap"
+                    className="flex items-center justify-center border border-t-0 border-[var(--border)] px-1.5 text-[9px] font-semibold whitespace-nowrap"
                     style={
                       historyTab === "saved"
                         ? { backgroundColor: "var(--accent)", color: "var(--accent-text)", height: "2.625rem", minHeight: "2.625rem", borderRadius: "0 0 var(--radius) var(--radius)", transform: "translateY(2px)", boxShadow: "0 2px 4px rgba(0,0,0,0.25)", position: "relative", zIndex: 1 }
@@ -21925,7 +21931,7 @@ export function App() {
                     role="tab"
                     aria-selected={historyTab === "downloaded"}
                     onClick={() => setHistoryTab("downloaded")}
-                    className="flex items-center justify-center border border-t-0 border-[var(--border)] px-1.5 text-[10px] font-semibold whitespace-nowrap"
+                    className="flex items-center justify-center border border-t-0 border-[var(--border)] px-1.5 text-[9px] font-semibold whitespace-nowrap"
                     style={
                       historyTab === "downloaded"
                         ? { backgroundColor: "var(--accent)", color: "var(--accent-text)", height: "2.625rem", minHeight: "2.625rem", borderRadius: "0 0 var(--radius) var(--radius)", transform: "translateY(2px)", boxShadow: "0 2px 4px rgba(0,0,0,0.25)", position: "relative", zIndex: 1 }
@@ -21939,7 +21945,7 @@ export function App() {
                     role="tab"
                     aria-selected={historyTab === "prompt"}
                     onClick={() => setHistoryTab("prompt")}
-                    className="flex items-center justify-center border border-t-0 border-[var(--border)] px-1.5 text-[10px] font-semibold whitespace-nowrap"
+                    className="flex items-center justify-center border border-t-0 border-[var(--border)] px-1.5 text-[9px] font-semibold whitespace-nowrap"
                     style={
                       historyTab === "prompt"
                         ? { backgroundColor: "var(--accent)", color: "var(--accent-text)", height: "2.625rem", minHeight: "2.625rem", borderRadius: "0 0 var(--radius) var(--radius)", transform: "translateY(2px)", boxShadow: "0 2px 4px rgba(0,0,0,0.25)", position: "relative", zIndex: 1 }
@@ -21953,7 +21959,7 @@ export function App() {
                     role="tab"
                     aria-selected={historyTab === "trash"}
                     onClick={() => setHistoryTab("trash")}
-                    className="flex items-center justify-center border border-t-0 border-[var(--border)] px-1.5 text-[10px] font-semibold whitespace-nowrap"
+                    className="flex items-center justify-center border border-t-0 border-[var(--border)] px-1.5 text-[9px] font-semibold whitespace-nowrap"
                     style={
                       historyTab === "trash"
                         ? { backgroundColor: "var(--accent)", color: "var(--accent-text)", height: "2.625rem", minHeight: "2.625rem", borderRadius: "0 0 var(--radius) var(--radius)", transform: "translateY(2px)", boxShadow: "0 2px 4px rgba(0,0,0,0.25)", position: "relative", zIndex: 1 }
