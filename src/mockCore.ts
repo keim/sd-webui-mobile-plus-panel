@@ -563,7 +563,12 @@ const ACTIONS: Record<string, (args: Rec) => Promise<unknown>> = {
     saveIndex: storedSaveIndex(),
     downloadedRetentionDays: state.downloadedRetentionDays ?? 30,
     trashRetentionDays: state.trashRetentionDays ?? 30,
+    autoDeleted: state.autoDeleted ?? { downloaded: 0, trash: 0 },
   }),
+  ackAutoDeleted: async () => {
+    state.autoDeleted = { downloaded: 0, trash: 0 };
+    return { ok: true };
+  },
   setRetention: async (args) => {
     if (args.downloadedDays != null) state.downloadedRetentionDays = args.downloadedDays;
     if (args.trashDays != null) state.trashRetentionDays = args.trashDays;

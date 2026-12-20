@@ -4547,6 +4547,16 @@ export function App() {
   // (2026-11-28). Declining keeps the session save-free, and the
   // next visit asks again.
   const [initConfirmOpen, setInitConfirmOpen] = useState(false);
+  // Startup auto-delete notice (keim 2026-12-20): when the
+  // backend retention sweep removed downloaded-history or
+  // trash items at startup, show the counts once in a
+  // confirmation popup; confirming acks the server so a
+  // reload does not show it again.
+  const [autoDeletedNotice, setAutoDeletedNotice] = useState<{
+    downloaded: number;
+    trash: number;
+  } | null>(null);
+  const autoDeletedShownRef = useRef(false);
   const initPendingRef = useRef(false);
   // Saved settings could not be loaded (request failed, or the
   // stored value cannot be parsed): saving stays disabled so a
@@ -4820,6 +4830,16 @@ export function App() {
     }
     const data = workspaceQuery.data;
     if (!data) return;
+    if (!autoDeletedShownRef.current) {
+      autoDeletedShownRef.current = true;
+      const ad = data.autoDeleted;
+      if (ad && (ad.downloaded > 0 || ad.trash > 0)) {
+        setAutoDeletedNotice({
+          downloaded: ad.downloaded,
+          trash: ad.trash,
+        });
+      }
+    }
     const earlyParsed = parseTemplatesBundle(parseJsonRecord(data.settings));
     if (!earlyParsed) {
       const rawSettings =
@@ -22352,6 +22372,47 @@ export function App() {
           >
             再読み込み
           </button>
+        </div>
+      )}
+
+      {/* --- startup auto-delete notice (keim 2026-12-20) --- */}
+      {autoDeletedNotice && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4"
+          style={{ backgroundColor: "rgba(38,24,58,0.55)" }}
+          role="dialog"
+          aria-modal="true"
+          aria-label="自動削除の確認"
+          onClick={() => {
+            setAutoDeletedNotice(null);
+            void api.ackAutoDeleted({}).catch(() => {});
+          }}
+        >
+          <div
+            className="w-full max-w-sm border border-[var(--border)] bg-[var(--surface)] p-5 rounded-[var(--radius)]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <p className="text-sm leading-relaxed text-[var(--text)]">
+              ダウンロード履歴{autoDeletedNotice.downloaded}件、
+              <br />
+              ゴミ箱{autoDeletedNotice.trash}件、
+              <br />
+              自動削除しました。
+            </p>
+            <div className="mt-4 flex gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setAutoDeletedNotice(null);
+                  void api.ackAutoDeleted({}).catch(() => {});
+                }}
+                className="flex-1 px-4 py-2.5 text-sm font-semibold rounded-[var(--radius)]"
+                style={{ backgroundColor: "var(--accent)", color: "var(--accent-text)" }}
+              >
+                確認
+              </button>
+            </div>
+          </div>
         </div>
       )}
 

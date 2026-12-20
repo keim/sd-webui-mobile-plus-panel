@@ -300,7 +300,15 @@ export interface Actions {
       saveIndex: number;
       downloadedRetentionDays?: number;
       trashRetentionDays?: number;
+      // Startup retention-sweep counts (keim 2026-12-20):
+      // reported once, cleared via ackAutoDeleted after the
+      // confirmation popup.
+      autoDeleted?: { downloaded: number; trash: number };
     };
+  };
+  ackAutoDeleted: {
+    request: Record<string, never>;
+    response: OkResponse;
   };
   setSaveIndex: {
     request: { index: number };

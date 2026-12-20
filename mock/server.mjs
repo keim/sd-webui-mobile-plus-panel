@@ -569,7 +569,12 @@ const ACTIONS = {
     saveIndex: await storedSaveIndex(),
     downloadedRetentionDays: state.downloadedRetentionDays ?? 30,
     trashRetentionDays: state.trashRetentionDays ?? 30,
+    autoDeleted: state.autoDeleted ?? { downloaded: 0, trash: 0 },
     };
+  },
+  ackAutoDeleted: async () => {
+    state.autoDeleted = { downloaded: 0, trash: 0 };
+    return { ok: true };
   },
   setRetention: async (args) => {
     if (args.downloadedDays != null) state.downloadedRetentionDays = args.downloadedDays;
@@ -1180,6 +1185,14 @@ const server = Bun.serve({
         return new Response("not found", { status: 404 });
       }
       return new Response(Bun.file(filePath));
+    }
+    if (path === "/__mock/seedAutoDeleted" && req.method === "POST") {
+      const body = await req.json().catch(() => ({}));
+      state.autoDeleted = {
+        downloaded: Number(body.downloaded ?? 0),
+        trash: Number(body.trash ?? 0),
+      };
+      return Response.json({ ok: true, autoDeleted: state.autoDeleted });
     }
     if (path === "/__mock/state" && req.method === "GET") {
       return Response.json({
