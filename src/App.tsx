@@ -1672,7 +1672,15 @@ function modelLabel(key: string | null): string {
 // dictionary[word][contextWord] = score (symmetric co-occurrence), plus
 // the special "__first__" key holding scores for prompt-leading words.
 type WordDictionary = Record<string, Record<string, number>>;
-type Candidate = { word: string; score: number; tagDict?: boolean; via?: string };
+type Candidate = {
+  word: string;
+  score: number;
+  tagDict?: boolean;
+  via?: string;
+  // Registered snippet (keim 2026-12-20): shown ahead of the
+  // prediction candidates with a light-gray background.
+  snippet?: boolean;
+};
 
 // Port of UIController._matchWordAtPosition: finds the word token at
 // `position` in `text`; directionFlag -1 searches backwards (the token
@@ -11627,6 +11635,7 @@ export function App() {
     cursor: number;
     dictionary: unknown;
     tagDict: unknown;
+    snippets: unknown;
   } | null>(null);
   useEffect(() => {
     const last = lastCandidateInputRef.current;
@@ -11635,7 +11644,8 @@ export function App() {
       last.text === activeText &&
       last.cursor === cursorPos &&
       last.dictionary === dictionary &&
-      last.tagDict === tagDict
+      last.tagDict === tagDict &&
+      last.snippets === snippets
     ) {
       return;
     }
@@ -11644,6 +11654,7 @@ export function App() {
       cursor: cursorPos,
       dictionary,
       tagDict,
+      snippets,
     };
     const cursor = matchWordAtPosition(activeText, cursorPos, -1);
     if (!cursor) {
@@ -11652,7 +11663,26 @@ export function App() {
     }
     let targetText = activeText.substring(cursor.start, cursor.end).trim().toLowerCase();
     if (targetText === "") targetText = "__first__";
-    const base = getCandidates(targetText).slice(0, 6);
+    // Registered snippets matching the partial word come
+    // first (keim 2026-12-20), ahead of history / tag-dict
+    // candidates; the remaining slots fill as before.
+    const snippetHits: Candidate[] =
+      targetText === "__first__"
+        ? []
+        : snippets
+            .filter((entry) =>
+              entry.text.toLowerCase().startsWith(targetText),
+            )
+            .map((entry) => ({ word: entry.text, score: 0, snippet: true }));
+    const base = [
+      ...snippetHits,
+      ...getCandidates(targetText).filter(
+        (c) =>
+          !snippetHits.some(
+            (h) => h.word.toLowerCase() === c.word.toLowerCase(),
+          ),
+      ),
+    ].slice(0, 6);
     if (base.length < 6 && tagDict) {
       // History candidates keep priority; the remaining
       // slots are filled with tag-dictionary prefix matches
@@ -11672,7 +11702,7 @@ export function App() {
     setCandidates(base);
     // getCandidates reads refs + dictionary; prompt/cursorPos drive it.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeText, cursorPos, dictionary, tagDict]);
+  }, [activeText, cursorPos, dictionary, tagDict, snippets]);
 
   // --- word operations (port of SD WebUI Mobile Plus WordOperations,
   // wired like responsive_design.js's sspp-prevword / sspp-currword /
@@ -11891,7 +11921,11 @@ export function App() {
   }
 
   // Port of CandidateOperations.onClickCandidate.
-  function onClickCandidate(word: string, replaceToken = false) {
+  function onClickCandidate(
+    word: string,
+    replaceToken = false,
+    keepUnderscore = false,
+  ) {
     const textArea = promptRef.current;
     if (!textArea) return;
     const selEnd = textArea.selectionEnd ?? cursorPos;
@@ -11908,7 +11942,7 @@ export function App() {
           : 0),
     );
     const after = activeText.substring(cursor.end);
-    let insertWord = word.replace(/_/g, " ");
+    let insertWord = keepUnderscore ? word : word.replace(/_/g, " ");
     if (before && !/\s$/.test(before)) insertWord = ` ${insertWord}`;
     if (after && !/^\s/.test(after)) insertWord = `${insertWord} `;
     const pos = before.length + insertWord.length;
@@ -16900,10 +16934,28 @@ export function App() {
                     key={`cand-${i}`}
                     type="button"
                     onMouseDown={(e) => e.preventDefault()}
-                    onClick={() => onClickCandidate(c.word, c.tagDict === true)}
+                    onClick={() =>
+                      onClickCandidate(
+                        c.word,
+                        c.tagDict === true || c.snippet === true,
+                        c.snippet === true,
+                      )
+                    }
                     title={c.word}
+                    aria-label={
+                      c.snippet ? `定型文候補「${c.word}」` : undefined
+                    }
                     className="min-w-0 overflow-hidden whitespace-nowrap bg-[var(--surface)] px-0 py-1"
-                    style={{ ...cellStyle, fontSize: "0.6rem" }}
+                    style={{
+                      ...cellStyle,
+                      fontSize: "0.6rem",
+                      // Snippets sit on light gray so they read
+                      // apart from prediction candidates
+                      // (keim 2026-12-20).
+                      ...(c.snippet
+                        ? { backgroundColor: "rgba(128,128,128,0.22)" }
+                        : {}),
+                    }}
                   >
                     {aliasHit ? (
                       <span className="flex min-w-0 flex-col" style={{ lineHeight: 1.25 }}>
