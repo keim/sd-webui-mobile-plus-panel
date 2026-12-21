@@ -71,6 +71,9 @@ import {
   computeStampPlacements,
 } from "../stamp";
 import { useProcessStore, type InpaintFunc } from "./store";
+import { renderTextBitmap, textBitmapBBox } from "../manga/textRender";
+import { buildTextHtml, DEFAULT_TEXT_PARAMS } from "../manga/model";
+import type { DrawTextSpec } from "../geometry";
 import {
   cropClosedRef,
   cropDragRef,
@@ -479,6 +482,10 @@ function rasterizeActiveCutout() {
     const data = drawLayerDataRef.current.get(drawActiveLayerRef.current);
     if (!data?.cutout) return;
     data.cutout = null;
+    // A pixel edit on a text layer rasterizes it into an
+    // ordinary image layer (the spec no longer describes
+    // the pixels).
+    data.text = null;
     data.bbox = drawBBoxRef.current;
     data.painted = drawHasPaint();
   }
@@ -615,6 +622,104 @@ function addDrawLayer() {
     syncDrawLayerUI();
     rebuildDrawComposites();
   }
+
+// Text layer (manga phase 3): balloon+text rendered to a
+// transparent bitmap held as a cutout layer; the spec rides
+// on the layer record and regenerates the bitmap on change.
+// Placement (move/scale/rotate) is the cutout affine, same
+// as image layers.
+function installTextBitmap(id: number, spec: DrawTextSpec, keepDelta = true) {
+  const data = drawLayerDataRef.current.get(id);
+  if (!data) return;
+  const { canvas, bbox } = renderTextBitmap(spec);
+  const old = data.cutout;
+  const oldBBox = data.text ? textBitmapBBox(data.text) : null;
+  const dx = keepDelta && old && oldBBox ? old.affine.e - oldBBox.minX : 0;
+  const dy = keepDelta && old && oldBBox ? old.affine.f - oldBBox.minY : 0;
+  const scaleX = old ? old.affine.a : 1;
+  const scaleY = old ? old.affine.d : 1;
+  data.text = spec;
+  data.stored = null;
+  data.cutout = {
+    image: canvas,
+    x: 0,
+    y: 0,
+    affine: {
+      a: scaleX,
+      b: old ? old.affine.b : 0,
+      c: old ? old.affine.c : 0,
+      d: scaleY,
+      e: bbox.minX + dx,
+      f: bbox.minY + dy,
+    },
+  };
+  data.bbox = {
+    minX: bbox.minX + dx,
+    minY: bbox.minY + dy,
+    maxX: bbox.minX + dx + (bbox.maxX - bbox.minX) * scaleX,
+    maxY: bbox.minY + dy + (bbox.maxY - bbox.minY) * scaleY,
+  };
+  data.painted = true;
+  data.contentVersion++;
+  invalidateOutline(id);
+}
+
+function addTextDrawLayer() {
+  const order = drawLayerOrderRef.current;
+  if (order.length >= DRAW_LAYER_MAX) return;
+  if (drawDrawingRef.current) cancelDrawStrokeForPinch();
+  stashActiveDrawLayer();
+  const id = drawLayerSeqRef.current++;
+  const ai = order.indexOf(drawActiveLayerRef.current);
+  order.splice(ai + 1, 0, id);
+  const bb = drawNatural
+    ? panelMaskBBox(panelMask, drawNatural, panelOriginRef.current)
+    : null;
+  const cx = bb ? (bb.minX + bb.maxX) / 2 : 400;
+  const cy = bb ? (bb.minY + bb.maxY) / 2 : 400;
+  const spec: DrawTextSpec = {
+    params: { ...DEFAULT_TEXT_PARAMS, text: "セリフ" },
+    html: "",
+    rect: { minX: cx - 90, minY: cy - 150, maxX: cx + 90, maxY: cy + 150 },
+    balloon: { shape: "normal", tail: null, fill: "#ffffff", padding: 28 },
+  };
+  spec.html = buildTextHtml(spec.params);
+  drawLayerDataRef.current.set(id, {
+    stored: null,
+    cutout: null,
+    bbox: null,
+    painted: false,
+    visible: true,
+    blend: "source-over",
+    alpha: 100,
+    outline: null,
+    contentVersion: 0,
+    text: null,
+  });
+  installTextBitmap(id, spec, false);
+  drawThumbsRef.current.set(id, null);
+  drawActiveLayerRef.current = id;
+  markProcessModified();
+  loadDrawLayerToCanvas(id);
+  drawThumbsRef.current.set(id, makeDrawThumb());
+  setDrawPainted(anyDrawLayerPainted());
+  syncDrawLayerUI();
+  rebuildDrawComposites();
+}
+
+function updateActiveTextLayer(patch: Partial<DrawTextSpec>) {
+  const id = drawActiveLayerRef.current;
+  const data = drawLayerDataRef.current.get(id);
+  if (!data?.text) return;
+  const spec: DrawTextSpec = { ...data.text, ...patch };
+  spec.html = buildTextHtml(spec.params);
+  installTextBitmap(id, spec);
+  markProcessModified();
+  loadDrawLayerToCanvas(id);
+  drawThumbsRef.current.set(id, makeDrawThumb());
+  syncDrawLayerUI();
+  rebuildDrawComposites();
+}
 
 function reorderDrawLayerTo(id: number, toIdx: number) {
     const order = drawLayerOrderRef.current;
@@ -819,6 +924,7 @@ function duplicateDrawLayer() {
       alpha: src.alpha,
       outline: src.outline ? { ...src.outline } : null,
       contentVersion: src.contentVersion,
+      text: src.text ? (JSON.parse(JSON.stringify(src.text)) as DrawTextSpec) : null,
     });
     const srcOutlineEntry = drawOutlineCacheRef.current.get(srcId);
     if (srcOutlineEntry) {
@@ -905,6 +1011,7 @@ function mergeDrawLayerDown() {
     }
     below.stored = cropLayerImage(tmp, bbox);
     below.cutout = null;
+    below.text = null;
     below.bbox = bbox;
     below.painted = below.painted || activePainted;
     below.outline = null;
@@ -4113,6 +4220,8 @@ const renderInpaintToolPanel = () => {
   return {
     AUTO_SELECT_MODELS,
     addDrawLayer,
+    addTextDrawLayer,
+    updateActiveTextLayer,
     closeFilterSession,
     confirmDof,
     confirmFilter,

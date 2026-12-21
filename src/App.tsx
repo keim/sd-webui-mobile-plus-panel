@@ -63,7 +63,9 @@ import {
   type Layer as MangaLayer,
   type MangaDocument,
   type PanelGroup,
+  type TextLayer,
 } from "./manga/model";
+import { renderTextBitmap, textBitmapBBox } from "./manga/textRender";
 import {
   getAssetLocal,
   putAssetLocal,
@@ -1666,8 +1668,7 @@ export function App() {
       // Panel closing / layer reset on the way out is
       // onExitProcessPane's job (the popstate restore
       // dispatches it through switchTab).
-      exitBypassRef.current = true;
-      window.history.back();
+      switchTab("editor");
     },
     onError: () => setEditError("加工結果を保存できませんでした。通信状態を確認してください。"),
   });
@@ -1728,14 +1729,19 @@ export function App() {
   // The process pane's top-right back button: with a
   // modifying operation on record it asks whether to save
   // first; otherwise it leaves directly.
+  // Back always lands on the Editor (main pane) — keim
+  // 2026-12-21. Manga panel editing still writes back /
+  // confirms exactly as before; only the destination is
+  // the Editor instead of the manga pane.
   function onProcessBackButton() {
     if (mangaEditRef.current) {
+      mangaExitDestRef.current = "editor";
       if (processModifiedRef.current) setExitConfirmOpen(true);
-      else void finishMangaPanelEdit(true);
+      else void finishMangaPanelEdit(true, "editor");
     } else if (processModifiedRef.current) {
       setExitConfirmOpen(true);
     } else {
-      window.history.back();
+      switchTab("editor");
     }
   }
 
@@ -1749,7 +1755,10 @@ export function App() {
     if (mangaEditRef.current) {
       // Already editing a panel group: the capsule button is
       // the way back to the manga pane (write-back / confirm).
-      onProcessBackButton();
+      // (The back button itself goes to the Editor.)
+      mangaExitDestRef.current = "manga";
+      if (processModifiedRef.current) setExitConfirmOpen(true);
+      else void finishMangaPanelEdit(true, "manga");
     } else if (processModifiedRef.current) {
       setExitConfirmOpen(true);
     } else {
@@ -1782,6 +1791,7 @@ export function App() {
     origCanvasByProcessId: Map<number, HTMLCanvasElement>;
   };
   const mangaEditRef = useRef<MangaEditSession | null>(null);
+  const mangaExitDestRef = useRef<"editor" | "manga">("editor");
   const [mangaEditActive, setMangaEditActive] = useState(false);
   const [mangaReturn, setMangaReturn] = useState<{
     docId: string;
@@ -1824,19 +1834,54 @@ export function App() {
       pg.panels.some((pn) => pn.id === panel.id),
     );
     if (!page) return;
-    const imageLayers = panel.layers.filter(
-      (l): l is ImageLayer => l.kind === "image",
+    // Image + text layers expand into process layers in
+    // stack order (phase 3); effect-lines ride along and
+    // are re-inserted on write-back.
+    const expandLayers = panel.layers.filter(
+      (l): l is ImageLayer | TextLayer => l.kind === "image" || l.kind === "text",
     );
-    const canvases = await Promise.all(imageLayers.map(loadMangaLayerCanvas));
+    const canvases = await Promise.all(
+      expandLayers.map((l) =>
+        l.kind === "image" ? loadMangaLayerCanvas(l) : Promise.resolve(null),
+      ),
+    );
     const order: number[] = [];
     const data = new Map<number, DrawLayerData>();
     const layerIdByProcessId = new Map<number, string | null>();
     const origCanvasByProcessId = new Map<number, HTMLCanvasElement>();
-    imageLayers.forEach((layer, i) => {
+    expandLayers.forEach((layer, i) => {
       const id = drawLayerSeqRef.current++;
-      const canvas = canvases[i] ?? null;
       order.push(id);
       layerIdByProcessId.set(id, layer.id);
+      if (layer.kind === "text") {
+        const spec = JSON.parse(JSON.stringify({
+          params: layer.params,
+          html: layer.html,
+          rect: layer.rect,
+          balloon: layer.balloon,
+        }));
+        const { canvas, bbox } = renderTextBitmap(spec);
+        origCanvasByProcessId.set(id, canvas);
+        data.set(id, {
+          stored: null,
+          cutout: {
+            image: canvas,
+            x: 0,
+            y: 0,
+            affine: { a: 1, b: 0, c: 0, d: 1, e: bbox.minX, f: bbox.minY },
+          },
+          bbox,
+          painted: true,
+          visible: layer.visible,
+          blend: layer.blend,
+          alpha: layer.alpha,
+          outline: layer.outline ? { ...layer.outline } : null,
+          contentVersion: layer.contentVersion,
+          text: spec,
+        });
+        return;
+      }
+      const canvas = canvases[i] ?? null;
       if (canvas) origCanvasByProcessId.set(id, canvas);
       const quad = [
         affineApply(layer.affine, 0, 0),
@@ -1915,7 +1960,7 @@ export function App() {
   // Write the process layers back into the document (local
   // only) and return to the manga pane. Discard skips the
   // write-back; the document in IndexedDB is untouched.
-  async function finishMangaPanelEdit(save: boolean) {
+  async function finishMangaPanelEdit(save: boolean, dest: "editor" | "manga" = "editor") {
     const session = mangaEditRef.current;
     if (!session) return;
     mangaEditRef.current = null;
@@ -1930,8 +1975,44 @@ export function App() {
         const d = drawLayerDataRef.current.get(pid);
         if (!d) continue;
         const origId = session.layerIdByProcessId.get(pid) ?? null;
+        const origAny = origId != null ? origById.get(origId) : undefined;
         const orig =
-          origId != null ? (origById.get(origId) as ImageLayer | undefined) : undefined;
+          origAny?.kind === "image" ? origAny : undefined;
+        if (d.text) {
+          // Text layer: spec is the truth; placement delta
+          // comes from the cutout affine vs the bitmap bbox.
+          const bb = textBitmapBBox(d.text);
+          const dx = (d.cutout ? d.cutout.affine.e : bb.minX) - bb.minX - origin.x;
+          const dy = (d.cutout ? d.cutout.affine.f : bb.minY) - bb.minY - origin.y;
+          const spec = d.text;
+          edited.push({
+            id: origAny?.id ?? `layer-${Date.now().toString(36)}-${pid}`,
+            name: origAny?.name ?? "テキスト",
+            visible: d.visible,
+            blend: d.blend,
+            alpha: d.alpha,
+            outline: d.outline ? { ...d.outline } : null,
+            contentVersion: Math.max(d.contentVersion, origAny?.contentVersion ?? 1),
+            kind: "text",
+            params: spec.params,
+            html: spec.html,
+            rect: {
+              minX: spec.rect.minX + dx,
+              minY: spec.rect.minY + dy,
+              maxX: spec.rect.maxX + dx,
+              maxY: spec.rect.maxY + dy,
+            },
+            balloon: spec.balloon
+              ? {
+                  ...spec.balloon,
+                  tail: spec.balloon.tail
+                    ? { x: spec.balloon.tail.x + dx, y: spec.balloon.tail.y + dy }
+                    : null,
+                }
+              : null,
+          } satisfies TextLayer);
+          continue;
+        }
         const base = {
           id: orig?.id ?? `layer-${Date.now().toString(36)}-${pid}`,
           name: orig?.name ?? "画像",
@@ -2012,11 +2093,11 @@ export function App() {
           orig ? { ...markLayerPixelEdited(orig, assetId), ...layer, source: { type: "local", assetId, sourceRef: orig.source.type === "server" ? orig.source.ref : orig.source.sourceRef } } : layer,
         );
       }
-      // Re-insert text / effect-lines layers at their
-      // original stack positions (clamped): they were never
-      // process layers, and must not vanish on write-back.
+      // Re-insert effect-lines layers at their original
+      // stack positions (clamped): they are not process
+      // layers yet (phase 5), and must not vanish.
       session.panel.layers.forEach((layer, index) => {
-        if (layer.kind !== "image") {
+        if (layer.kind === "effect_lines") {
           edited.splice(Math.min(index, edited.length), 0, layer);
         }
       });
@@ -2045,8 +2126,7 @@ export function App() {
       }
     }
     processModifiedRef.current = false;
-    exitBypassRef.current = true;
-    switchTab("manga");
+    switchTab(dest);
   }
   // The process pane's current image as a server reference
   // for "現在の画像から1コマ" document creation.
@@ -4561,6 +4641,7 @@ export function App() {
           const o = drawLayerDataRef.current.get(id)?.outline;
           return o ? { ...o } : null;
         })(),
+        text: drawLayerDataRef.current.get(id)?.text ?? null,
         outlineGeom: (() => {
           const e = drawOutlineCacheRef.current.get(id);
           return e
@@ -12299,7 +12380,7 @@ export function App() {
           </section>
         )}
 
-        {tab === "process" && <ProcessPane ctx={{ logic: processLogic, createEditedJob, editorCanSaveEdited: editorCanSaveEdited && !mangaEditActive, mangaEdit: mangaEditActive ? { save: () => void finishMangaPanelEdit(true), discard: () => void finishMangaPanelEdit(false) } : null, editorSource, ensurePanelCapacity, estimateDepth, imageNamePlate, inpaintPrompt, lamaInpaint, onProcessBackButton, openMangaPane, processZoom, removeBg, saveEditedFromProcessPane, sdInpaint, switchTab, prompt, setTextTarget, exitBypassRef }} />}
+        {tab === "process" && <ProcessPane ctx={{ logic: processLogic, createEditedJob, editorCanSaveEdited: editorCanSaveEdited && !mangaEditActive, mangaEdit: mangaEditActive ? { save: () => void finishMangaPanelEdit(true, mangaExitDestRef.current), discard: () => void finishMangaPanelEdit(false, mangaExitDestRef.current) } : null, editorSource, ensurePanelCapacity, estimateDepth, imageNamePlate, inpaintPrompt, lamaInpaint, onProcessBackButton, openMangaPane, processZoom, removeBg, saveEditedFromProcessPane, sdInpaint, switchTab, prompt, setTextTarget }} />}
         {tab === "manga" && (
           <MangaPane
             onBack={() => switchTab("process")}

@@ -86,7 +86,6 @@ export type ProcessPaneCtx = {
   switchTab: any;
   prompt: string;
   setTextTarget: (target: "main" | "inpaint") => void;
-  exitBypassRef: { current: boolean };
 };
 
 export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
@@ -109,11 +108,12 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
     switchTab,
     prompt,
     setTextTarget,
-    exitBypassRef,
   } = ctx;
   const {
     AUTO_SELECT_MODELS,
     addDrawLayer,
+    addTextDrawLayer,
+    updateActiveTextLayer,
     closeFilterSession,
     confirmDof,
     confirmFilter,
@@ -394,6 +394,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
   const activeBlend = activeLayerEntry?.blend ?? "source-over";
   const activeAlpha = activeLayerEntry?.alpha ?? 100;
   const activeVisible = activeLayerEntry?.visible ?? true;
+  const activeText = activeLayerEntry?.text ?? null;
   const activePainted = activeLayerEntry?.painted ?? false;
   const activeOutline: LayerOutlineEffect = activeLayerEntry?.outline ?? {
     ...DEFAULT_OUTLINE_EFFECT,
@@ -1417,7 +1418,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                     <div className="mt-4 flex flex-col gap-2">
                       <button
                         type="button"
-                        aria-label={mangaEdit ? "保存して漫画に戻る" : "保存して戻る"}
+                        aria-label="保存して戻る"
                         disabled={
                           !mangaEdit &&
                           (createEditedJob.isPending || !editorCanSaveEdited)
@@ -1443,14 +1444,13 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                         </button>
                         <button
                           type="button"
-                          aria-label={mangaEdit ? "保存しないで漫画に戻る" : "保存しないで戻る"}
+                          aria-label="保存しないで戻る"
                           onClick={() => {
                             setExitConfirmOpen(false);
                             if (mangaEdit) {
                               mangaEdit.discard();
                             } else {
-                              exitBypassRef.current = true;
-                              window.history.back();
+                              switchTab("editor");
                             }
                           }}
                           className="flex-1 border border-[var(--border)] bg-[var(--surface-alt)] px-4 py-2.5 text-sm font-medium rounded-[var(--radius)]"
@@ -2512,8 +2512,9 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                     Five equal buttons (keim 2026-12-19):
                     visibility / blend / outline / alpha /
                     type. Alpha is a numeric button opening
-                    a slider popup; type is normal-only for
-                    now. All act on the active layer. */}
+                    a slider popup; type is normal / text
+                    (manga phase 3). All act on the active
+                    layer. */}
                 {blendPopupOpen && (
                   <div
                     className="absolute z-30 border border-[var(--border)] bg-[var(--surface)]"
@@ -2776,21 +2777,140 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                     aria-label="種類の選択"
                     style={{ bottom: "11.25rem", left: 0, width: "calc(100% * 5 / 6)" }}
                   >
-                    <div className="grid grid-cols-1">
+                    <div className="grid grid-cols-2">
                       <button
                         type="button"
                         aria-label="ノーマル"
-                        aria-pressed={true}
+                        aria-pressed={!activeText}
                         onClick={() => setLayerTypePopupOpen(false)}
                         className="flex items-center justify-center px-1 py-0 text-xs font-semibold"
                         style={{
                           minHeight: "2.5rem",
-                          backgroundColor: "var(--surface-alt)",
+                          backgroundColor: !activeText ? "var(--surface-alt)" : undefined,
                         }}
                       >
                         ノーマル
                       </button>
+                      <button
+                        type="button"
+                        aria-label="テキストレイヤーを追加"
+                        aria-pressed={!!activeText}
+                        disabled={drawLayers.length >= DRAW_LAYER_MAX}
+                        onClick={() => addTextDrawLayer()}
+                        className="flex items-center justify-center px-1 py-0 text-xs font-semibold disabled:opacity-50"
+                        style={{
+                          minHeight: "2.5rem",
+                          backgroundColor: activeText ? "var(--surface-alt)" : undefined,
+                        }}
+                      >
+                        テキスト
+                      </button>
                     </div>
+                    {activeText && (
+                      <div className="grid gap-1 px-2 py-2">
+                        <textarea
+                          aria-label="テキストレイヤーの文字列"
+                          value={activeText.params.text}
+                          rows={2}
+                          onChange={(e) =>
+                            updateActiveTextLayer({
+                              params: { ...activeText.params, text: e.target.value },
+                            })
+                          }
+                          className="w-full border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-sm text-[var(--text)]"
+                        />
+                        <div className="grid items-center gap-1" style={{ gridTemplateColumns: "5.5rem 1fr" }}>
+                          <span className="text-xs font-semibold">文字 {activeText.params.fontSize}px</span>
+                          <input
+                            type="range" min={12} max={96} step={1}
+                            aria-label="テキストの文字サイズ"
+                            value={activeText.params.fontSize}
+                            onChange={(e) =>
+                              updateActiveTextLayer({
+                                params: { ...activeText.params, fontSize: Number(e.target.value) },
+                              })
+                            }
+                            className="w-full"
+                            style={{ height: "1.25rem", minHeight: "1.25rem", padding: 0, margin: 0 }}
+                          />
+                        </div>
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            aria-label="縦書き"
+                            aria-pressed={activeText.params.writingMode === "vertical-rl"}
+                            onClick={() =>
+                              updateActiveTextLayer({
+                                params: { ...activeText.params, writingMode: "vertical-rl" },
+                              })
+                            }
+                            className="flex-1 border border-[var(--border)] px-1 text-xs font-semibold"
+                            style={{ minHeight: "2.25rem", backgroundColor: activeText.params.writingMode === "vertical-rl" ? "var(--surface-alt)" : undefined }}
+                          >
+                            縦書き
+                          </button>
+                          <button
+                            type="button"
+                            aria-label="横書き"
+                            aria-pressed={activeText.params.writingMode === "horizontal-tb"}
+                            onClick={() =>
+                              updateActiveTextLayer({
+                                params: { ...activeText.params, writingMode: "horizontal-tb" },
+                              })
+                            }
+                            className="flex-1 border border-[var(--border)] px-1 text-xs font-semibold"
+                            style={{ minHeight: "2.25rem", backgroundColor: activeText.params.writingMode === "horizontal-tb" ? "var(--surface-alt)" : undefined }}
+                          >
+                            横書き
+                          </button>
+                          <select
+                            aria-label="バルーン形状"
+                            value={activeText.balloon?.shape ?? "none"}
+                            onChange={(e) => {
+                              const v = e.target.value;
+                              updateActiveTextLayer({
+                                balloon:
+                                  v === "none"
+                                    ? null
+                                    : {
+                                        shape: v as "normal" | "cloud" | "jagged" | "rect",
+                                        tail: activeText.balloon?.tail ?? null,
+                                        fill: activeText.balloon?.fill ?? "#ffffff",
+                                        padding: activeText.balloon?.padding ?? 28,
+                                      },
+                              });
+                            }}
+                            className="flex-1 border border-[var(--border)] bg-[var(--surface)] px-1 text-xs text-[var(--text)]"
+                            style={{ height: "2.25rem" }}
+                          >
+                            <option value="normal">バルーン通常</option>
+                            <option value="cloud">バルーン雲</option>
+                            <option value="jagged">バルーンギザ</option>
+                            <option value="rect">バルーン四角</option>
+                            <option value="none">バルーンなし</option>
+                          </select>
+                        </div>
+                        {activeText.balloon && (
+                          <div className="grid items-center gap-1" style={{ gridTemplateColumns: "5.5rem 1fr" }}>
+                            <span className="text-xs font-semibold">余白 {activeText.balloon.padding}px</span>
+                            <input
+                              type="range" min={0} max={80} step={1}
+                              aria-label="バルーンの余白"
+                              value={activeText.balloon.padding}
+                              onChange={(e) =>
+                                updateActiveTextLayer({
+                                  balloon: activeText.balloon
+                                    ? { ...activeText.balloon, padding: Number(e.target.value) }
+                                    : null,
+                                })
+                              }
+                              className="w-full"
+                              style={{ height: "1.25rem", minHeight: "1.25rem", padding: 0, margin: 0 }}
+                            />
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </div>
                 )}
                 <div
@@ -2920,7 +3040,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                       className="whitespace-nowrap font-semibold leading-tight"
                       style={{ fontSize: "0.65rem" }}
                     >
-                      ノーマル
+                      {activeText ? "テキスト" : "ノーマル"}
                     </span>
                   </button>
                 </div>

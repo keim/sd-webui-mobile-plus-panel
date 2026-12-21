@@ -9,7 +9,7 @@
 // the active PanelGroup through it.
 import { create } from "zustand";
 import type { SetStateAction } from "react";
-import { PANEL_CAPACITY_UNIT } from "../geometry";
+import { PANEL_CAPACITY_UNIT, type DrawTextSpec } from "../geometry";
 import type { LayerOutlineEffect } from "../outline";
 
 export type ToneValues = {
@@ -29,6 +29,8 @@ export type DrawLayerRow = {
   painted: boolean;
   outline: LayerOutlineEffect | null;
   outlineGeom: { x: number; y: number; w: number; h: number } | null;
+  // Text layer spec (manga phase 3); null = image layer.
+  text: DrawTextSpec | null;
 };
 
 type Setter<T> = (value: SetStateAction<T>) => void;
@@ -272,7 +274,7 @@ export const useProcessStore = create<ProcessState>()((set, get) => ({
   setMaskBlurPopupOpen: makeSetter<boolean>(set, get, "maskBlurPopupOpen"),
   drawPainted: false,
   setDrawPainted: makeSetter<boolean>(set, get, "drawPainted"),
-  drawLayers: [{ id: 1, thumb: null, visible: true, blend: "source-over", alpha: 100, painted: false, outline: null, outlineGeom: null }],
+  drawLayers: [{ id: 1, thumb: null, visible: true, blend: "source-over", alpha: 100, painted: false, outline: null, outlineGeom: null, text: null }],
   setDrawLayers: makeSetter<DrawLayerRow[]>(set, get, "drawLayers"),
   activeDrawLayerId: 1,
   setActiveDrawLayerId: makeSetter<number>(set, get, "activeDrawLayerId"),

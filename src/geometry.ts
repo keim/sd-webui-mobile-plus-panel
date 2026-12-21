@@ -36,6 +36,36 @@ export type DrawCutout = {
   affine: AffineMatrix;
 };
 
+// Text layer spec (manga phase 3, keim 2026-12-21): text +
+// balloon are ONE layer, the balloon is the text background.
+// Defined here so DrawLayerData can carry it without a
+// circular import; manga/model.ts re-exports these types.
+// Structured params are the editing truth; html is generated
+// one-way from them (buildTextHtml in manga/model.ts).
+export type TextLayerParams = {
+  text: string;
+  fontSize: number;
+  writingMode: "vertical-rl" | "horizontal-tb";
+  color: string;
+  fontFamily: string;
+  lineHeight: number;
+  fontWeight: number;
+};
+export type BalloonSpec = {
+  shape: "normal" | "cloud" | "jagged" | "rect";
+  tail: { x: number; y: number } | null;
+  fill: string;
+  // Inflation from the text rect, in image pixels.
+  padding: number;
+};
+export type DrawTextSpec = {
+  params: TextLayerParams;
+  html: string;
+  // Text rect in page coordinates; the balloon inflates it.
+  rect: DrawBBox;
+  balloon: BalloonSpec | null;
+};
+
 export type DrawLayerData = {
   stored: DrawStoredImage | null;
   cutout: DrawCutout | null;
@@ -56,6 +86,12 @@ export type DrawLayerData = {
   // (stroke / drag / crop erase); outline cache entries
   // record the version they were generated from.
   contentVersion: number;
+  // Non-null = text layer: the bitmap (cutout) is the
+  // rendered balloon+text transparent cache, regenerated
+  // from this spec on every param change. A pixel edit
+  // rasterizes the layer and clears this (it becomes an
+  // ordinary image layer).
+  text?: DrawTextSpec | null;
 };
 // Layer blend modes (value = canvas globalCompositeOperation;
 // the CSS mix-blend-mode name is the same except source-over,

@@ -42,6 +42,7 @@ import {
   saveDocumentLocal,
   type StoredDocument,
 } from "./localStore";
+import { outlineBitmap, renderTextBitmap } from "./textRender";
 
 export type MangaCurrentImage = {
   ref: ServerImageRef;
@@ -92,8 +93,7 @@ async function layerBitmap(layer: Layer): Promise<HTMLImageElement | null> {
 
 // Local composite generation: layers painted in order, cut
 // out by the frame polygon last (overall mask, keim
-// 2026-12-18). Text layers get a simple balloon+text paint
-// here; the real text rendering is phase 3.
+// 2026-12-18). Text layers render formally (phase 3).
 async function renderPanelComposite(panel: PanelGroup): Promise<Blob | null> {
   const bbox = frameBBox(panel.frame);
   const w = Math.max(1, Math.round(bbox.maxX - bbox.minX));
@@ -127,30 +127,21 @@ async function renderPanelComposite(panel: PanelGroup): Promise<Blob | null> {
         ctx.drawImage(img, 0, 0);
       }
     } else if (layer.kind === "text") {
-      const r = layer.rect;
-      if (layer.balloon) {
-        const pad = layer.balloon.padding;
-        ctx.fillStyle = layer.balloon.fill;
-        ctx.strokeStyle = "#000000";
-        ctx.lineWidth = 3;
-        ctx.beginPath();
-        ctx.ellipse(
-          (r.minX + r.maxX) / 2,
-          (r.minY + r.maxY) / 2,
-          (r.maxX - r.minX) / 2 + pad,
-          (r.maxY - r.minY) / 2 + pad,
-          0,
-          0,
-          Math.PI * 2,
-        );
-        ctx.fill();
-        ctx.stroke();
+      // Formal rendering (phase 3): balloon shapes + tail +
+      // vertical/horizontal text; outline fringes the
+      // composite alpha.
+      const { canvas: bmp, bbox: tb } = renderTextBitmap({
+        params: layer.params,
+        html: layer.html,
+        rect: layer.rect,
+        balloon: layer.balloon,
+      });
+      if (layer.outline?.enabled) {
+        const { canvas: outlined, dx, dy } = outlineBitmap(bmp, layer.outline);
+        ctx.drawImage(outlined, tb.minX + dx, tb.minY + dy);
+      } else {
+        ctx.drawImage(bmp, tb.minX, tb.minY);
       }
-      ctx.fillStyle = layer.params.color;
-      ctx.font = `${layer.params.fontWeight} ${layer.params.fontSize}px ${layer.params.fontFamily}`;
-      ctx.textAlign = "center";
-      ctx.textBaseline = "middle";
-      ctx.fillText(layer.params.text, (r.minX + r.maxX) / 2, (r.minY + r.maxY) / 2);
     }
     ctx.restore();
   }

@@ -28,7 +28,9 @@ import {
   pointInQuad,
   quadBBox,
   type AffineMatrix,
+  type BalloonSpec,
   type DrawBBox,
+  type TextLayerParams,
   type LayerQuad,
   type QuadPoint,
 } from "../geometry";
@@ -132,23 +134,8 @@ export type ImageLayer = LayerBase & {
   painted: boolean;
 };
 
-export type TextLayerParams = {
-  text: string;
-  fontSize: number;
-  writingMode: "vertical-rl" | "horizontal-tb";
-  color: string;
-  fontFamily: string;
-  lineHeight: number;
-  fontWeight: number;
-};
+export type { BalloonSpec, TextLayerParams };
 
-export type BalloonSpec = {
-  shape: "normal" | "cloud" | "jagged" | "rect";
-  tail: QuadPoint | null;
-  fill: string;
-  // Inflation from the text rect, in image pixels.
-  padding: number;
-};
 
 // Text + balloon are ONE layer (keim 2026-12-21): the balloon
 // is the text layer's background. balloon=null is lettering /
