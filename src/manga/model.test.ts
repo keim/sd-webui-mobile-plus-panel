@@ -95,7 +95,7 @@ describe("panel translation (page coordinates shared)", () => {
     const text = createTextLayer(
       { ...DEFAULT_TEXT_PARAMS, text: "hi" },
       { minX: 150, minY: 150, maxX: 250, maxY: 300 },
-      { shape: "normal", tail: { x: 200, y: 350 }, fill: "#fff", padding: 20 },
+      { shape: "normal", tail: { x: 200, y: 350 }, fill: "#fff" },
       ids,
     );
     const filled = { ...panel, layers: [layer, text] };

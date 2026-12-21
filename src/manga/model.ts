@@ -352,6 +352,43 @@ export function withTextParams(layer: TextLayer, params: TextLayerParams): TextL
   };
 }
 
+// Legacy migration (keim 2026-12-21): balloon padding was
+// removed — the layer rect IS the balloon rect and the font
+// size is absolute. Documents stored with balloon.padding
+// (rect = text rect, balloon inflated by padding) load with
+// the rect expanded by that padding, preserving appearance.
+export function migrateDocument(doc: MangaDocument): MangaDocument {
+  const fixLayer = (layer: Layer): Layer => {
+    if (layer.kind !== "text" || !layer.balloon) return layer;
+    const legacy = (layer.balloon as { padding?: unknown }).padding;
+    if (typeof legacy !== "number") return layer;
+    const { padding: _dropped, ...balloon } = layer.balloon as BalloonSpec & {
+      padding: number;
+    };
+    return {
+      ...layer,
+      rect: {
+        minX: layer.rect.minX - legacy,
+        minY: layer.rect.minY - legacy,
+        maxX: layer.rect.maxX + legacy,
+        maxY: layer.rect.maxY + legacy,
+      },
+      balloon,
+    };
+  };
+  return {
+    ...doc,
+    pages: doc.pages.map((page) => ({
+      ...page,
+      panels: page.panels.map((panel) => ({
+        ...panel,
+        layers: panel.layers.map(fixLayer),
+      })),
+      pageLayers: page.pageLayers.map(fixLayer),
+    })),
+  };
+}
+
 // --- pixel-edit transition -----------------------------------------
 // The rule (keim 2026-12-21): a pixel edit (draw / cutout /
 // filter) on a server-reference layer turns it into a local

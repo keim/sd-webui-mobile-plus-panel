@@ -55,13 +55,15 @@ export type BalloonSpec = {
   shape: "normal" | "cloud" | "jagged" | "rect";
   tail: { x: number; y: number } | null;
   fill: string;
-  // Inflation from the text rect, in image pixels.
-  padding: number;
+  // No padding concept (keim 2026-12-21): the layer rect IS
+  // the balloon rect. Font size is absolute; scaling the
+  // layer stretches only the balloon, which is how the
+  // margin around the text is adjusted.
 };
 export type DrawTextSpec = {
   params: TextLayerParams;
   html: string;
-  // Text rect in page coordinates; the balloon inflates it.
+  // Layer (= balloon) rect in page coordinates.
   rect: DrawBBox;
   balloon: BalloonSpec | null;
 };
@@ -144,6 +146,13 @@ export type CropDragState = {
   // commit writes the live affine back to the layer record.
   affine0: AffineMatrix | null;
   affine: AffineMatrix | null;
+  // Text-layer scale drags only (keim 2026-12-21): the spec
+  // and bitmap at drag start. Scaling a text layer stretches
+  // the balloon rect and re-renders with the font size held
+  // absolute, mutating the layer record during the drag, so
+  // cancel restores from these.
+  textSpec0?: DrawTextSpec | null;
+  textImage0?: HTMLCanvasElement | null;
 };
 
 // --- Layer quad transforms (move-mode internal math) ---------

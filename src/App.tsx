@@ -1979,12 +1979,26 @@ export function App() {
         const orig =
           origAny?.kind === "image" ? origAny : undefined;
         if (d.text) {
-          // Text layer: spec is the truth; placement delta
-          // comes from the cutout affine vs the bitmap bbox.
+          // Text layer: spec is the truth (rect = balloon
+          // rect, font absolute). Placement comes from where
+          // the affine puts the rect center / tail tip.
           const bb = textBitmapBBox(d.text);
-          const dx = (d.cutout ? d.cutout.affine.e : bb.minX) - bb.minX - origin.x;
-          const dy = (d.cutout ? d.cutout.affine.f : bb.minY) - bb.minY - origin.y;
           const spec = d.text;
+          const rectCx = (spec.rect.minX + spec.rect.maxX) / 2;
+          const rectCy = (spec.rect.minY + spec.rect.maxY) / 2;
+          const placed = d.cutout
+            ? affineApply(d.cutout.affine, rectCx - bb.minX, rectCy - bb.minY)
+            : { x: rectCx, y: rectCy };
+          const dx = placed.x - rectCx - origin.x;
+          const dy = placed.y - rectCy - origin.y;
+          const placedTail =
+            d.cutout && spec.balloon?.tail
+              ? affineApply(
+                  d.cutout.affine,
+                  spec.balloon.tail.x - bb.minX,
+                  spec.balloon.tail.y - bb.minY,
+                )
+              : null;
           edited.push({
             id: origAny?.id ?? `layer-${Date.now().toString(36)}-${pid}`,
             name: origAny?.name ?? "テキスト",
@@ -2005,9 +2019,11 @@ export function App() {
             balloon: spec.balloon
               ? {
                   ...spec.balloon,
-                  tail: spec.balloon.tail
-                    ? { x: spec.balloon.tail.x + dx, y: spec.balloon.tail.y + dy }
-                    : null,
+                  tail: placedTail
+                    ? { x: placedTail.x - origin.x, y: placedTail.y - origin.y }
+                    : spec.balloon.tail
+                      ? { x: spec.balloon.tail.x + dx, y: spec.balloon.tail.y + dy }
+                      : null,
                 }
               : null,
           } satisfies TextLayer);
@@ -5558,6 +5574,15 @@ export function App() {
       ctx.clearRect(0, 0, canvas.width, canvas.height);
       if (drag.affine0) {
         const data = drawLayerDataRef.current.get(drawActiveLayerRef.current);
+        // Text scale drags mutate spec/bitmap live (font held
+        // absolute); restore the drag-start pair on cancel.
+        if (data && drag.textSpec0) {
+          data.text = drag.textSpec0;
+          if (data.cutout && drag.textImage0) {
+            data.cutout = { ...data.cutout, image: drag.textImage0, affine: drag.affine0 };
+          }
+          data.bbox = drag.bbox0;
+        }
         if (data?.cutout) {
           drawBitmapAffine(
             ctx,

@@ -13,15 +13,40 @@ import {
   type LayerOutlineEffect,
 } from "../outline";
 
-// Bitmap extent in page coordinates: text rect inflated by
-// balloon padding, extended to cover the tail tip.
+// Bitmap extent in page coordinates: the layer rect itself
+// (the balloon fills it; there is no padding), extended for
+// the cloud/jagged overshoot, the tail tip, and a text block
+// larger than the rect (font size is absolute, so shrinking
+// the balloon can make the text overflow it).
 export function textBitmapBBox(spec: DrawTextSpec): DrawBBox {
-  const pad = spec.balloon ? spec.balloon.padding : 8;
-  let { minX, minY, maxX, maxY } = spec.rect;
-  minX -= pad;
-  minY -= pad;
-  maxX += pad;
-  maxY += pad;
+  const r = spec.rect;
+  const rx = (r.maxX - r.minX) / 2;
+  const ry = (r.maxY - r.minY) / 2;
+  const over =
+    spec.balloon && (spec.balloon.shape === "cloud" || spec.balloon.shape === "jagged")
+      ? 0.14
+      : 0;
+  let minX = r.minX - rx * over - 2;
+  let minY = r.minY - ry * over - 2;
+  let maxX = r.maxX + rx * over + 2;
+  let maxY = r.maxY + ry * over + 2;
+  const { params } = spec;
+  const lines = params.text.split("\n");
+  const advance = params.fontSize * params.lineHeight;
+  const blockW =
+    params.writingMode === "vertical-rl"
+      ? lines.length * advance
+      : Math.max(0, ...lines.map((l) => [...l].length)) * params.fontSize;
+  const blockH =
+    params.writingMode === "vertical-rl"
+      ? Math.max(0, ...lines.map((l) => [...l].length)) * params.fontSize
+      : lines.length * advance;
+  const cx = (r.minX + r.maxX) / 2;
+  const cy = (r.minY + r.maxY) / 2;
+  minX = Math.min(minX, cx - blockW / 2 - 2);
+  maxX = Math.max(maxX, cx + blockW / 2 + 2);
+  minY = Math.min(minY, cy - blockH / 2 - 2);
+  maxY = Math.max(maxY, cy + blockH / 2 + 2);
   const tail = spec.balloon?.tail;
   if (tail) {
     minX = Math.min(minX, tail.x);
@@ -43,12 +68,11 @@ function balloonPath(
 ): void {
   const balloon = spec.balloon;
   if (!balloon) return;
-  const pad = balloon.padding;
   const r = spec.rect;
-  const x0 = r.minX - pad;
-  const y0 = r.minY - pad;
-  const x1 = r.maxX + pad;
-  const y1 = r.maxY + pad;
+  const x0 = r.minX;
+  const y0 = r.minY;
+  const x1 = r.maxX;
+  const y1 = r.maxY;
   const cx = (x0 + x1) / 2;
   const cy = (y0 + y1) / 2;
   const rx = Math.max(1, (x1 - x0) / 2);

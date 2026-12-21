@@ -2807,7 +2807,20 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                       </button>
                     </div>
                     {activeText && (
-                      <div className="grid gap-1 px-2 py-2">
+                      <div
+                        className="grid gap-1 px-2 py-2"
+                        onPointerDownCapture={(e) => {
+                          // Touching a slider/button must blur the
+                          // text input for good (keim 2026-12-21):
+                          // Android range drags do not blur it, so
+                          // the software keyboard kept returning
+                          // after the slider drop. Refocus is by
+                          // explicit tap on the textarea only.
+                          if ((e.target as HTMLElement).closest("textarea")) return;
+                          const a = document.activeElement;
+                          if (a instanceof HTMLTextAreaElement) a.blur();
+                        }}
+                      >
                         <textarea
                           aria-label="テキストレイヤーの文字列"
                           value={activeText.params.text}
@@ -2876,7 +2889,6 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                                         shape: v as "normal" | "cloud" | "jagged" | "rect",
                                         tail: activeText.balloon?.tail ?? null,
                                         fill: activeText.balloon?.fill ?? "#ffffff",
-                                        padding: activeText.balloon?.padding ?? 28,
                                       },
                               });
                             }}
@@ -2890,25 +2902,6 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                             <option value="none">バルーンなし</option>
                           </select>
                         </div>
-                        {activeText.balloon && (
-                          <div className="grid items-center gap-1" style={{ gridTemplateColumns: "5.5rem 1fr" }}>
-                            <span className="text-xs font-semibold">余白 {activeText.balloon.padding}px</span>
-                            <input
-                              type="range" min={0} max={80} step={1}
-                              aria-label="バルーンの余白"
-                              value={activeText.balloon.padding}
-                              onChange={(e) =>
-                                updateActiveTextLayer({
-                                  balloon: activeText.balloon
-                                    ? { ...activeText.balloon, padding: Number(e.target.value) }
-                                    : null,
-                                })
-                              }
-                              className="w-full"
-                              style={{ height: "1.25rem", minHeight: "1.25rem", padding: 0, margin: 0 }}
-                            />
-                          </div>
-                        )}
                       </div>
                     )}
                   </div>

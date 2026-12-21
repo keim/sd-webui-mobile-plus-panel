@@ -636,8 +636,12 @@ function installTextBitmap(id: number, spec: DrawTextSpec, keepDelta = true) {
   const oldBBox = data.text ? textBitmapBBox(data.text) : null;
   const dx = keepDelta && old && oldBBox ? old.affine.e - oldBBox.minX : 0;
   const dy = keepDelta && old && oldBBox ? old.affine.f - oldBBox.minY : 0;
-  const scaleX = old ? old.affine.a : 1;
-  const scaleY = old ? old.affine.d : 1;
+  // Text affine is rotation + translation only: font size is
+  // absolute (keim 2026-12-21), so no scale ever rides on the
+  // affine — balloon size lives in spec.rect.
+  const theta = old ? Math.atan2(old.affine.b, old.affine.a) : 0;
+  const cos = Math.cos(theta);
+  const sin = Math.sin(theta);
   data.text = spec;
   data.stored = null;
   data.cutout = {
@@ -645,10 +649,10 @@ function installTextBitmap(id: number, spec: DrawTextSpec, keepDelta = true) {
     x: 0,
     y: 0,
     affine: {
-      a: scaleX,
-      b: old ? old.affine.b : 0,
-      c: old ? old.affine.c : 0,
-      d: scaleY,
+      a: cos,
+      b: sin,
+      c: -sin,
+      d: cos,
       e: bbox.minX + dx,
       f: bbox.minY + dy,
     },
@@ -656,8 +660,8 @@ function installTextBitmap(id: number, spec: DrawTextSpec, keepDelta = true) {
   data.bbox = {
     minX: bbox.minX + dx,
     minY: bbox.minY + dy,
-    maxX: bbox.minX + dx + (bbox.maxX - bbox.minX) * scaleX,
-    maxY: bbox.minY + dy + (bbox.maxY - bbox.minY) * scaleY,
+    maxX: bbox.maxX + dx,
+    maxY: bbox.maxY + dy,
   };
   data.painted = true;
   data.contentVersion++;
@@ -680,8 +684,8 @@ function addTextDrawLayer() {
   const spec: DrawTextSpec = {
     params: { ...DEFAULT_TEXT_PARAMS, text: "セリフ" },
     html: "",
-    rect: { minX: cx - 90, minY: cy - 150, maxX: cx + 90, maxY: cy + 150 },
-    balloon: { shape: "normal", tail: null, fill: "#ffffff", padding: 28 },
+    rect: { minX: cx - 118, minY: cy - 178, maxX: cx + 118, maxY: cy + 178 },
+    balloon: { shape: "normal", tail: null, fill: "#ffffff" },
   };
   spec.html = buildTextHtml(spec.params);
   drawLayerDataRef.current.set(id, {
@@ -1477,8 +1481,81 @@ function applyCropDrag(
       const data = drawLayerDataRef.current.get(drawActiveLayerRef.current);
       if (!data?.cutout) return;
       const live = affineCompose(m, drag.affine0);
-      drag.affine = live;
-      drawBitmapAffine(ctx, data.cutout.image, data.cutout.x, data.cutout.y, live);
+      if (data.text && drag.textSpec0 && drag.kind !== "move" && drag.kind !== "rotate") {
+        // Text scale drag (keim 2026-12-21): font size is
+        // absolute and never scales with the layer. The drag
+        // stretches the balloon rect (spec) and re-renders;
+        // the affine stays rotation + translation. Margin
+        // around the text is adjusted by balloon size alone.
+        const spec0 = drag.textSpec0;
+        const bb0 = textBitmapBBox(spec0);
+        const delta0 = {
+          x: drag.affine0.e - bb0.minX,
+          y: drag.affine0.f - bb0.minY,
+        };
+        const edge = (q: LayerQuad, i: number, j: number) => {
+          const a = q[i] as { x: number; y: number };
+          const b = q[j] as { x: number; y: number };
+          return Math.hypot(b.x - a.x, b.y - a.y) || 1;
+        };
+        const sx = edge(quad, 0, 1) / edge(drag.quad0, 0, 1);
+        const sy = edge(quad, 0, 3) / edge(drag.quad0, 0, 3);
+        const w = Math.max(40, (spec0.rect.maxX - spec0.rect.minX) * sx);
+        const h = Math.max(40, (spec0.rect.maxY - spec0.rect.minY) * sy);
+        const center0 = {
+          x: (spec0.rect.minX + spec0.rect.maxX) / 2 + delta0.x,
+          y: (spec0.rect.minY + spec0.rect.maxY) / 2 + delta0.y,
+        };
+        const center1 = affineApply(m, center0.x, center0.y);
+        const spec: DrawTextSpec = {
+          ...spec0,
+          rect: {
+            minX: center1.x - w / 2,
+            minY: center1.y - h / 2,
+            maxX: center1.x + w / 2,
+            maxY: center1.y + h / 2,
+          },
+          balloon: spec0.balloon
+            ? {
+                ...spec0.balloon,
+                tail: spec0.balloon.tail
+                  ? affineApply(
+                      m,
+                      spec0.balloon.tail.x + delta0.x,
+                      spec0.balloon.tail.y + delta0.y,
+                    )
+                  : null,
+              }
+            : null,
+        };
+        const { canvas: bmp, bbox: bb1 } = renderTextBitmap(spec);
+        const theta = Math.atan2(live.b, live.a);
+        const cos = Math.cos(theta);
+        const sin = Math.sin(theta);
+        const bmpCenter0 = {
+          x: (bb0.minX + bb0.maxX) / 2 + delta0.x,
+          y: (bb0.minY + bb0.maxY) / 2 + delta0.y,
+        };
+        const target = affineApply(m, bmpCenter0.x, bmpCenter0.y);
+        const hw = (bb1.maxX - bb1.minX) / 2;
+        const hh = (bb1.maxY - bb1.minY) / 2;
+        const affine = {
+          a: cos,
+          b: sin,
+          c: -sin,
+          d: cos,
+          e: target.x - (cos * hw - sin * hh),
+          f: target.y - (sin * hw + cos * hh),
+        };
+        drag.affine = affine;
+        data.text = spec;
+        data.cutout = { image: bmp, x: 0, y: 0, affine };
+        data.bbox = quadBBox(quad);
+        drawBitmapAffine(ctx, bmp, 0, 0, affine);
+      } else {
+        drag.affine = live;
+        drawBitmapAffine(ctx, data.cutout.image, data.cutout.x, data.cutout.y, live);
+      }
     } else {
       const region = drag.region;
       if (!region) return;
@@ -1639,6 +1716,10 @@ function onCropPointerDown(e: ReactPointerEvent<HTMLElement>) {
           quad: quad0,
           affine0,
           affine: affine0,
+          textSpec0: activeData?.text
+            ? (JSON.parse(JSON.stringify(activeData.text)) as DrawTextSpec)
+            : null,
+          textImage0: activeData?.cutout?.image ?? null,
         };
         if (armCropDrag(drag)) {
           cropDragRef.current = drag;
@@ -1688,6 +1769,10 @@ function onCropPointerDown(e: ReactPointerEvent<HTMLElement>) {
             quad: quad0,
             affine0,
             affine: affine0,
+            textSpec0: activeData?.text
+              ? (JSON.parse(JSON.stringify(activeData.text)) as DrawTextSpec)
+              : null,
+            textImage0: activeData?.cutout?.image ?? null,
           };
         }
       }

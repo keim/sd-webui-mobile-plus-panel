@@ -6,7 +6,7 @@
 // folder is a snapshot written only on explicit save at pane
 // exit (phase 4); `dirty` here means "local is newer than the
 // last explicit server save" and drives the unsaved indicator.
-import type { MangaDocument } from "./model";
+import { migrateDocument, type MangaDocument } from "./model";
 
 const DB_NAME = "mobile-plus-manga";
 const DB_VERSION = 1;
@@ -110,14 +110,16 @@ export async function loadDocumentLocal(
   const record = await tx<StoredDocument | undefined>(DOC_STORE, "readonly", (s) =>
     s.get(id),
   );
-  return record ?? null;
+  return record ? { ...record, doc: migrateDocument(record.doc) } : null;
 }
 
 export async function listDocumentsLocal(): Promise<StoredDocument[]> {
   const all = await tx<StoredDocument[]>(DOC_STORE, "readonly", (s) =>
     s.getAll(),
   );
-  return all.sort((a, b) => b.doc.updatedAt - a.doc.updatedAt);
+  return all
+    .map((r) => ({ ...r, doc: migrateDocument(r.doc) }))
+    .sort((a, b) => b.doc.updatedAt - a.doc.updatedAt);
 }
 
 export async function deleteDocumentLocal(id: string): Promise<void> {
