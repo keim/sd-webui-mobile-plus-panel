@@ -1797,6 +1797,7 @@ export function App() {
   // 2026-12-21). Panel-group editing replaces the live refs,
   // so the snapshot keeps its own map/array references.
   type ParkedProcessVisit = {
+    source: EditorSource | null;
     order: number[];
     data: Map<number, DrawLayerData>;
     activeId: number;
@@ -1830,6 +1831,7 @@ export function App() {
     stashActiveDrawLayer();
     const st = useProcessStore.getState();
     parkedProcessRef.current = {
+      source: processSource,
       order: drawLayerOrderRef.current,
       data: drawLayerDataRef.current,
       activeId: drawActiveLayerRef.current,
@@ -1893,10 +1895,38 @@ export function App() {
 
   // Manga pane back: resume the parked normal visit when
   // there is one; otherwise a fresh process visit (the
-  // document itself is already written back locally).
+  // document itself is already written back locally). This
+  // is the Android-back route; the on-screen back button
+  // goes to the Editor (closeMangaPaneToEditor below).
   function closeMangaPaneToProcess() {
     if (!restoreParkedProcessVisit()) forcePaneHooksRef.current = true;
     switchTab("process");
+  }
+  // Manga pane on-screen back (keim 2026-12-21): lands on
+  // the Editor (main pane), same as the process pane's back
+  // button. A parked normal process visit is kept, not
+  // dropped: re-entering the process pane for the same
+  // source image restores it (onEnterProcessPane); entering
+  // for a different image discards it and starts fresh.
+  function closeMangaPaneToEditor() {
+    switchTab("editor");
+  }
+  // Process-pane entry target, recorded synchronously by the
+  // entry actions (setProcessSource is async state, so the
+  // enter hook cannot read the target from processSource).
+  const processEntrySourceRef = useRef<EditorSource | null>(null);
+  function enterProcessPane(source: EditorSource) {
+    processEntrySourceRef.current = source;
+    setProcessSource(source);
+    switchTab("process");
+  }
+  function mangaParkSourceIdentity(source: EditorSource | null): string {
+    if (source == null) return "none";
+    if (source.kind === "job") return `job:${source.jobId}`;
+    if (source.kind === "upload")
+      return `upload:${source.uploadId ?? source.fileName ?? ""}:${source.byteSize ?? ""}`;
+    if (source.kind === "saved") return `saved:${source.savedId}`;
+    return "none";
   }
   const [mangaEditActive, setMangaEditActive] = useState(false);
   const [mangaReturn, setMangaReturn] = useState<{
@@ -2320,9 +2350,10 @@ export function App() {
       }
     }
     processModifiedRef.current = false;
-    // Leaving to the Editor ends the manga flow; a parked
-    // normal visit does not survive it.
-    if (dest === "editor") parkedProcessRef.current = null;
+    // A parked normal visit survives the Editor landing too
+    // (keim 2026-12-21): it is restored when the process
+    // pane is re-entered for the same source image, and
+    // discarded when entered for a different one.
     switchTab(dest);
   }
   // The process pane's current image as a server reference
@@ -2630,8 +2661,7 @@ export function App() {
   const processDrawEntryRef = useRef(false);
   const openProcessForDraw = () => {
     processDrawEntryRef.current = true;
-    setProcessSource(editorSource);
-    switchTab("process");
+    enterProcessPane(editorSource);
   };
   // Output-tab grouping (2026-12-05): consecutive jobs in
   // the list sharing a rootRef fold into one folder row;
@@ -7127,7 +7157,27 @@ export function App() {
   }
 
   function onEnterProcessPane() {
-    if (!mangaEditRef.current) parkedProcessRef.current = null;
+    // A parked normal visit (manga detour, keim 2026-12-21)
+    // is restored verbatim when this entry targets the same
+    // source image — including after the manga pane's back
+    // button landed on the Editor. Entering for a different
+    // image discards the park and starts a fresh visit.
+    const entrySource = processEntrySourceRef.current;
+    processEntrySourceRef.current = null;
+    if (!mangaEditRef.current && parkedProcessRef.current) {
+      const parked = parkedProcessRef.current;
+      if (
+        mangaParkSourceIdentity(entrySource ?? editorSource) ===
+        mangaParkSourceIdentity(parked.source)
+      ) {
+        processDrawEntryRef.current = false;
+        if (parked.source) setProcessSource(parked.source);
+        restoreParkedProcessVisit();
+        setEditError(null);
+        return;
+      }
+      parkedProcessRef.current = null;
+    }
     processModifiedRef.current = false;
     setExitConfirmOpen(false);
     // A fresh visit: tone / popup / tool state resets and the
@@ -10176,8 +10226,7 @@ export function App() {
       return;
     }
     if (editorHasImage) {
-      setProcessSource(editorSource);
-      switchTab("process");
+      enterProcessPane(editorSource);
     }
   };
   // ポジティブプロンプトの読み込み (2026-12-01; the image
@@ -11820,7 +11869,7 @@ export function App() {
                   setTextTarget("main");
                   switchTab("text");
                 }}
-                className="h-full w-full min-w-0 overflow-hidden whitespace-pre-wrap border border-[var(--border)] bg-[var(--surface)] px-1.5 py-1 text-left align-top text-xs leading-snug text-[var(--text)]"
+                className="h-full w-full min-w-0 overflow-hidden whitespace-pre-wrap border border-[var(--border)] bg-[var(--surface)] py-1 pl-1.5 pr-14 text-left align-top text-xs leading-snug text-[var(--text)]"
                 style={{ borderRadius: "var(--radius)" }}
               >
                 {prompt.trim() !== "" ? (
@@ -11830,6 +11879,32 @@ export function App() {
                     例: Mizuki Seira, adult woman, street dance, stage, smile
                   </span>
                 )}
+              </button>
+              {/* Manga pane entry (keim 2026-12-21): round
+                  button overlaid on the prompt area's top
+                  right. The prompt button reserves right
+                  padding so its text never runs under it. */}
+              <button
+                type="button"
+                aria-label="漫画ペインを開く"
+                onClick={() => {
+                  setProcessSource(editorSource);
+                  switchTab("manga");
+                }}
+                className="absolute z-10 flex items-center justify-center rounded-full border border-[var(--border)] bg-[var(--surface)] text-[var(--text)]"
+                style={{
+                  right: "1.25rem",
+                  top: "0.875rem",
+                  width: "3rem",
+                  height: "3rem",
+                  minHeight: "3rem",
+                }}
+              >
+                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <rect x="3" y="3" width="18" height="18" rx="1" />
+                  <path d="M3 12h18" />
+                  <path d="M12 12v9" />
+                </svg>
               </button>
             </div>
 
@@ -12622,7 +12697,7 @@ export function App() {
         {tab === "process" && <ProcessPane ctx={{ logic: processLogic, createEditedJob, editorCanSaveEdited: editorCanSaveEdited && !mangaEditActive, mangaEdit: mangaEditActive ? { save: () => void finishMangaPanelEdit(true, "editor"), discard: () => void finishMangaPanelEdit(false, "editor") } : null, editorSource, ensurePanelCapacity, estimateDepth, imageNamePlate, inpaintPrompt, lamaInpaint, onProcessBackButton, openMangaPane, processZoom, removeBg, saveEditedFromProcessPane, sdInpaint, switchTab, prompt, setTextTarget }} />}
         {tab === "manga" && (
           <MangaPane
-            onBack={closeMangaPaneToProcess}
+            onBack={closeMangaPaneToEditor}
             currentImage={mangaCurrentImage}
             onEditPanel={(doc, panel) => void openMangaPanelEdit(doc, panel)}
             initialDocId={mangaReturn?.docId ?? null}
@@ -12736,8 +12811,7 @@ export function App() {
                     type="button"
                     aria-label="画像加工へ移動"
                     onClick={() => {
-                      setProcessSource(editorSource);
-                      switchTab("process");
+                      enterProcessPane(editorSource);
                     }}
                     className="absolute bottom-2 left-2 z-10 flex items-center justify-center rounded-full border border-[var(--border)] bg-[var(--surface)] text-[var(--text)]"
                     style={{ width: "3.375rem", height: "3.375rem", minHeight: "3.375rem" }}
@@ -13910,10 +13984,9 @@ export function App() {
                         aria-label={`保存画像 ${s.name} を加工`}
                         onClick={() => {
                           setEditorFromSavedId(s.id);
-                          setProcessSource(
+                          enterProcessPane(
                             resolveImageRef({ kind: "saved", id: s.id }),
                           );
-                          switchTab("process");
                         }}
                         className="flex shrink-0 items-center justify-center border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] rounded-[var(--radius)]"
                         style={{ width: "2.25rem", height: "2.25rem", minHeight: "2.25rem" }}

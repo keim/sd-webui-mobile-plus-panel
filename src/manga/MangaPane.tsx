@@ -809,16 +809,32 @@ export function MangaPane(props: {
         gridTemplateColumns: "minmax(0, 1fr)",
       }}
     >
-      <div className="flex items-center gap-2 px-2 py-2">
-        <button
-          type="button"
-          aria-label="漫画ペインを閉じる"
-          onClick={props.onBack}
-          className={toolbarButton}
-          style={{ height: "2.75rem", minHeight: "2.75rem" }}
+      {/* Back button: same position and dress as the process
+          pane's (keim 2026-12-21) — top-right round chevron,
+          lands on the Editor. The toolbar reserves right
+          padding so nothing runs under it. */}
+      <button
+        type="button"
+        aria-label="Editorに戻る"
+        onClick={props.onBack}
+        className="absolute right-2 top-2 z-[19] flex items-center justify-center rounded-full border border-[var(--border)] bg-[var(--surface)] text-[var(--text)]"
+        style={{ width: "3.375rem", height: "3.375rem", minHeight: "3.375rem" }}
+      >
+        <svg
+          width="24"
+          height="24"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2.5"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
         >
-          戻る
-        </button>
+          <path d="m14 6-6 6 6 6" />
+        </svg>
+      </button>
+      <div className="flex items-center gap-2 py-2 pl-2 pr-[4.25rem]">
         <select
           aria-label="ドキュメント選択"
           className="min-w-0 flex-1 border border-[var(--border)] bg-[var(--surface)] px-2 text-sm text-[var(--text)]"
