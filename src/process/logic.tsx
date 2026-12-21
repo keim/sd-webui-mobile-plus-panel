@@ -124,7 +124,7 @@ import {
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export type ProcessTool =
-  | "draw" | "tone" | "filter" | "inpaint" | "layer" | "crop" | "download" | "manga";
+  | "draw" | "tone" | "filter" | "inpaint" | "layer" | "crop" | "download";
 
 export function useProcessLogic(deps: Record<string, any>) {
   const {
@@ -288,8 +288,6 @@ export function useProcessLogic(deps: Record<string, any>) {
   const setToneOpen = useProcessStore((s) => s.setToneOpen);
   const toneOpen = useProcessStore((s) => s.toneOpen);
 
-const mangaOpen = false;
-
 function onEnterDrawTool() {
     // The draw tool always starts with the pen (the eraser
     // never carries over into a fresh activation).
@@ -337,7 +335,6 @@ function onEnterProcessTool(tool: ProcessTool | null) {
   }
 
 function selectProcessTool(tool: ProcessTool) {
-    if (tool === "manga") return; // sealed (keim 2026-12-19)
     const open = {
       draw: drawOpen,
       tone: toneOpen,
@@ -346,7 +343,6 @@ function selectProcessTool(tool: ProcessTool) {
       layer: layerOpen,
       crop: cropOpen,
       download: downloadOpen,
-      manga: mangaOpen,
     }[tool];
     const next: ProcessTool | null = !open
       ? tool
@@ -367,9 +363,7 @@ function selectProcessTool(tool: ProcessTool) {
               ? "crop"
               : downloadOpen
                 ? "download"
-                : mangaOpen
-                  ? "manga"
-                  : null;
+                : null;
     if (current !== next) {
       onExitProcessTool(current);
       onEnterProcessTool(next);
@@ -4205,7 +4199,6 @@ const renderInpaintToolPanel = () => {
     selectInpaintFunc,
     inpaintGenSize,
     ensureFilterSelection,
-    mangaOpen,
     onExitProcessTool,
     onEnterProcessTool,
     publishBlurPreview,

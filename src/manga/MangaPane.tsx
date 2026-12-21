@@ -1,0 +1,725 @@
+// Manga pane skeleton (phase 1, keim 2026-12-21): page
+// display + panel selection / add / duplicate / delete / move
+// + frame 8-point editing. Group (in-panel layer) editing is
+// phase 2; this pane stops at panel selection.
+//
+// The document lives in IndexedDB (localStore) — editing
+// makes no server requests. Panel composites are generated
+// locally (canvas -> Blob, kept in IndexedDB as a regenerable
+// cache) and painted clipped to the frame polygon; the frame
+// line is drawn over them, then pageLayers on top (design
+// paint order).
+import { useEffect, useRef, useState } from "react";
+import {
+  DRAG_ARM_PX,
+  DRAG_HIT_HALF_PX,
+  SNAP_PX,
+  type LayerQuad,
+} from "../geometry";
+import {
+  addPanel,
+  createDocument,
+  createDocumentFromServerImage,
+  createPanel,
+  duplicatePanel,
+  frameBBox,
+  removePanel,
+  replacePage,
+  replacePanel,
+  translatePanel,
+  withFramePoints,
+  type Layer,
+  type MangaDocument,
+  type MangaPage,
+  type PanelGroup,
+  type ServerImageRef,
+} from "./model";
+import {
+  getAssetLocal,
+  listDocumentsLocal,
+  putAssetLocal,
+  requestPersistentStorage,
+  saveDocumentLocal,
+  type StoredDocument,
+} from "./localStore";
+
+export type MangaCurrentImage = {
+  ref: ServerImageRef;
+  imageUrl: string | null;
+  name: string;
+} | null;
+
+type Composite = { url: string; version: number };
+
+type DragState = {
+  pointerId: number;
+  kind: "move" | "vertex" | "edge";
+  panelId: string;
+  index: number;
+  startClientX: number;
+  startClientY: number;
+  origPanel: PanelGroup;
+  armed: boolean;
+};
+
+const imageCache = new Map<string, Promise<HTMLImageElement | null>>();
+
+function loadImage(url: string): Promise<HTMLImageElement | null> {
+  let pending = imageCache.get(url);
+  if (!pending) {
+    pending = new Promise((resolve) => {
+      const img = new Image();
+      img.onload = () => resolve(img);
+      img.onerror = () => resolve(null);
+      img.src = url;
+    });
+    imageCache.set(url, pending);
+  }
+  return pending;
+}
+
+async function layerBitmap(layer: Layer): Promise<HTMLImageElement | null> {
+  if (layer.kind !== "image") return null;
+  if (layer.source.type === "server") {
+    return layer.source.imageUrl ? loadImage(layer.source.imageUrl) : null;
+  }
+  const blob = await getAssetLocal(layer.source.assetId);
+  if (!blob) return null;
+  const url = URL.createObjectURL(blob);
+  const img = await loadImage(url);
+  return img;
+}
+
+// Local composite generation: layers painted in order, cut
+// out by the frame polygon last (overall mask, keim
+// 2026-12-18). Text layers get a simple balloon+text paint
+// here; the real text rendering is phase 3.
+async function renderPanelComposite(panel: PanelGroup): Promise<Blob | null> {
+  const bbox = frameBBox(panel.frame);
+  const w = Math.max(1, Math.round(bbox.maxX - bbox.minX));
+  const h = Math.max(1, Math.round(bbox.maxY - bbox.minY));
+  const canvas = document.createElement("canvas");
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return null;
+  ctx.translate(-bbox.minX, -bbox.minY);
+  ctx.beginPath();
+  panel.frame.points.forEach((p, i) => {
+    if (i === 0) ctx.moveTo(p.x, p.y);
+    else ctx.lineTo(p.x, p.y);
+  });
+  ctx.closePath();
+  ctx.save();
+  ctx.clip();
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(bbox.minX, bbox.minY, w, h);
+  for (const layer of panel.layers) {
+    if (!layer.visible) continue;
+    ctx.save();
+    ctx.globalAlpha = layer.alpha / 100;
+    ctx.globalCompositeOperation = layer.blend as GlobalCompositeOperation;
+    if (layer.kind === "image") {
+      const img = await layerBitmap(layer);
+      if (img) {
+        const m = layer.affine;
+        ctx.transform(m.a, m.b, m.c, m.d, m.e, m.f);
+        ctx.drawImage(img, 0, 0);
+      }
+    } else if (layer.kind === "text") {
+      const r = layer.rect;
+      if (layer.balloon) {
+        const pad = layer.balloon.padding;
+        ctx.fillStyle = layer.balloon.fill;
+        ctx.strokeStyle = "#000000";
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.ellipse(
+          (r.minX + r.maxX) / 2,
+          (r.minY + r.maxY) / 2,
+          (r.maxX - r.minX) / 2 + pad,
+          (r.maxY - r.minY) / 2 + pad,
+          0,
+          0,
+          Math.PI * 2,
+        );
+        ctx.fill();
+        ctx.stroke();
+      }
+      ctx.fillStyle = layer.params.color;
+      ctx.font = `${layer.params.fontWeight} ${layer.params.fontSize}px ${layer.params.fontFamily}`;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(layer.params.text, (r.minX + r.maxX) / 2, (r.minY + r.maxY) / 2);
+    }
+    ctx.restore();
+  }
+  ctx.restore();
+  return new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
+}
+
+export function MangaPane(props: {
+  onBack: () => void;
+  currentImage: MangaCurrentImage;
+}) {
+  const [docs, setDocs] = useState<StoredDocument[]>([]);
+  const [doc, setDoc] = useState<MangaDocument | null>(null);
+  const [selectedPanelId, setSelectedPanelId] = useState<string | null>(null);
+  const [composites, setComposites] = useState<Record<string, Composite>>({});
+  const [loaded, setLoaded] = useState(false);
+  const dragRef = useRef<DragState | null>(null);
+  const svgRef = useRef<SVGSVGElement | null>(null);
+  const docRef = useRef<MangaDocument | null>(null);
+  docRef.current = doc;
+
+  const page: MangaPage | null = doc?.pages[0] ?? null;
+  const selectedPanel =
+    page?.panels.find((p) => p.id === selectedPanelId) ?? null;
+
+  // Initial load: open the most recently edited local
+  // document, if any. No server traffic.
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      await requestPersistentStorage();
+      const stored = await listDocumentsLocal().catch(() => []);
+      if (cancelled) return;
+      setDocs(stored);
+      if (stored[0]) setDoc(stored[0].doc);
+      setLoaded(true);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Local persistence: every document change is written to
+  // IndexedDB (debounced) and marked dirty (newer than the
+  // server snapshot; explicit save is phase 4). Switching
+  // documents or leaving the pane flushes the pending write
+  // immediately, so a change inside the debounce window is
+  // never lost.
+  const pendingSaveRef = useRef<MangaDocument | null>(null);
+  const flushPendingSave = () => {
+    const pending = pendingSaveRef.current;
+    if (!pending) return;
+    pendingSaveRef.current = null;
+    void saveDocumentLocal(pending, true).catch(() => {});
+    setDocs((prev) => {
+      const rest = prev.filter((d) => d.doc.id !== pending.id);
+      return [{ doc: pending, dirty: true, savedAt: Date.now() }, ...rest];
+    });
+  };
+  useEffect(() => {
+    if (!doc || !loaded) return;
+    if (pendingSaveRef.current && pendingSaveRef.current.id !== doc.id) {
+      flushPendingSave();
+    }
+    pendingSaveRef.current = doc;
+    const timer = window.setTimeout(flushPendingSave, 300);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [doc, loaded]);
+  useEffect(() => flushPendingSave, []);
+  useEffect(() => {
+    const onHide = () => {
+      if (document.visibilityState === "hidden") flushPendingSave();
+    };
+    document.addEventListener("visibilitychange", onHide);
+    window.addEventListener("pagehide", flushPendingSave);
+    return () => {
+      document.removeEventListener("visibilitychange", onHide);
+      window.removeEventListener("pagehide", flushPendingSave);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Composite (re)generation for panels whose content moved.
+  useEffect(() => {
+    if (!doc || !page) return;
+    let cancelled = false;
+    void (async () => {
+      for (const panel of page.panels) {
+        const existing = composites[panel.id];
+        if (existing && existing.version === panel.contentVersion) continue;
+        const blob = await renderPanelComposite(panel);
+        if (cancelled || !blob) continue;
+        // Regenerable cache, kept locally (design: composite
+        // cache is never part of the document).
+        void putAssetLocal(`composite:${doc.id}:${panel.id}`, blob).catch(
+          () => {},
+        );
+        const url = URL.createObjectURL(blob);
+        setComposites((prev) => {
+          const old = prev[panel.id];
+          if (old) URL.revokeObjectURL(old.url);
+          return {
+            ...prev,
+            [panel.id]: { url, version: panel.contentVersion },
+          };
+        });
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+    // composites intentionally excluded: version check inside.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [doc, page]);
+
+  const updatePage = (next: MangaPage) => {
+    setDoc((prev) => (prev ? replacePage(prev, next) : prev));
+  };
+
+  const newEmptyDocument = () => {
+    const next = createDocument("無題の漫画");
+    setDoc(next);
+    setSelectedPanelId(null);
+  };
+
+  const newDocumentFromCurrentImage = async () => {
+    const current = props.currentImage;
+    if (!current) return;
+    let naturalWidth = 768;
+    let naturalHeight = 768;
+    if (current.imageUrl) {
+      const img = await loadImage(current.imageUrl);
+      if (img && img.naturalWidth > 0) {
+        naturalWidth = img.naturalWidth;
+        naturalHeight = img.naturalHeight;
+      }
+    }
+    const next = createDocumentFromServerImage(
+      current.name || "無題の漫画",
+      current.ref,
+      current.imageUrl,
+      naturalWidth,
+      naturalHeight,
+    );
+    setDoc(next);
+    setSelectedPanelId(next.pages[0]?.panels[0]?.id ?? null);
+  };
+
+  const addNewPanel = () => {
+    if (!page) return;
+    const n = page.panels.length;
+    const offset = (n % 4) * 40;
+    const panel = createPanel({
+      minX: 144 + offset,
+      minY: 144 + offset,
+      maxX: page.width - 144 + offset,
+      maxY: 640 + offset,
+    });
+    updatePage(addPanel(page, panel));
+    setSelectedPanelId(panel.id);
+  };
+
+  const duplicateSelectedPanel = () => {
+    if (!page || !selectedPanel) return;
+    const copy = duplicatePanel(selectedPanel, 40, 40);
+    updatePage(addPanel(page, copy));
+    setSelectedPanelId(copy.id);
+  };
+
+  const deleteSelectedPanel = () => {
+    if (!page || !selectedPanel) return;
+    updatePage(removePanel(page, selectedPanel.id));
+    setSelectedPanelId(null);
+  };
+
+  // Display scale (display px per page px) for the common
+  // drag constants, which are display-pixel based (keim rule
+  // 2026-12-19).
+  const displayScale = () => {
+    const svg = svgRef.current;
+    if (!svg || !page) return 1;
+    const rect = svg.getBoundingClientRect();
+    return rect.width / page.width;
+  };
+
+  const onPointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (!page) return;
+    const target = e.target as Element;
+    const vertexAttr = target.getAttribute("data-manga-vertex");
+    const edgeAttr = target.getAttribute("data-manga-edge");
+    const panelAttr = target.getAttribute("data-manga-panel");
+    if (vertexAttr != null || edgeAttr != null) {
+      if (!selectedPanel) return;
+      dragRef.current = {
+        pointerId: e.pointerId,
+        kind: vertexAttr != null ? "vertex" : "edge",
+        panelId: selectedPanel.id,
+        index: Number(vertexAttr ?? edgeAttr ?? 0),
+        startClientX: e.clientX,
+        startClientY: e.clientY,
+        origPanel: selectedPanel,
+        armed: true,
+      };
+    } else if (panelAttr) {
+      const panel = page.panels.find((p) => p.id === panelAttr);
+      if (!panel) return;
+      setSelectedPanelId(panel.id);
+      dragRef.current = {
+        pointerId: e.pointerId,
+        kind: "move",
+        panelId: panel.id,
+        index: 0,
+        startClientX: e.clientX,
+        startClientY: e.clientY,
+        origPanel: panel,
+        armed: false,
+      };
+    } else {
+      setSelectedPanelId(null);
+      return;
+    }
+    try {
+      e.currentTarget.setPointerCapture?.(e.pointerId);
+    } catch {
+      // Synthetic / already-released pointer.
+    }
+  };
+
+  const onPointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
+    const drag = dragRef.current;
+    const currentDoc = docRef.current;
+    if (!drag || drag.pointerId !== e.pointerId || !currentDoc) return;
+    const currentPage = currentDoc.pages[0];
+    if (!currentPage) return;
+    const scale = displayScale();
+    const dxDisplay = e.clientX - drag.startClientX;
+    const dyDisplay = e.clientY - drag.startClientY;
+    if (!drag.armed) {
+      if (Math.hypot(dxDisplay, dyDisplay) < DRAG_ARM_PX) return;
+      drag.armed = true;
+    }
+    const dx = dxDisplay / scale;
+    const dy = dyDisplay / scale;
+    const orig = drag.origPanel;
+    if (drag.kind === "move") {
+      updatePage(
+        replacePanel(
+          currentPage,
+          translatePanel(orig, Math.round(dx), Math.round(dy)),
+        ),
+      );
+      return;
+    }
+    // Frame 8-point editing, same rules as the process pane's
+    // panel mask: a vertex never crosses the other vertices'
+    // range; edge midpoints move both vertices on one axis;
+    // vertex detent snaps to neighbour edge positions within
+    // SNAP_PX display px.
+    const points = orig.frame.points;
+    const clampVertex = (
+      i: number,
+      nx: number,
+      ny: number,
+      pts: LayerQuad,
+    ) => {
+      const left = i === 0 || i === 3;
+      const top = i === 0 || i === 1;
+      const xs = pts
+        .filter((_, k) => (left ? k === 1 || k === 2 : k === 0 || k === 3))
+        .map((pt) => pt.x);
+      const ys = pts
+        .filter((_, k) => (top ? k === 2 || k === 3 : k === 0 || k === 1))
+        .map((pt) => pt.y);
+      return {
+        x: left ? Math.min(nx, Math.min(...xs)) : Math.max(nx, Math.max(...xs)),
+        y: top ? Math.min(ny, Math.min(...ys)) : Math.max(ny, Math.max(...ys)),
+      };
+    };
+    let nextPoints: LayerQuad;
+    if (drag.kind === "edge") {
+      const i = drag.index;
+      const j = (i + 1) % 4;
+      const vertical = i === 1 || i === 3;
+      let d = vertical ? dx : dy;
+      for (const k of [i, j]) {
+        const moved = clampVertex(
+          k,
+          points[k]!.x + (vertical ? d : 0),
+          points[k]!.y + (vertical ? 0 : d),
+          points,
+        );
+        const allowed = vertical
+          ? moved.x - points[k]!.x
+          : moved.y - points[k]!.y;
+        if (Math.abs(allowed) < Math.abs(d)) d = allowed;
+      }
+      nextPoints = points.map((pt, k) =>
+        k === i || k === j
+          ? {
+              x: Math.round(pt.x + (vertical ? d : 0)),
+              y: Math.round(pt.y + (vertical ? 0 : d)),
+            }
+          : pt,
+      ) as LayerQuad;
+    } else {
+      const i = drag.index;
+      let nx = points[i]!.x + dx;
+      let ny = points[i]!.y + dy;
+      const snap = SNAP_PX / scale;
+      for (const j of [(i + 1) % 4, (i + 3) % 4]) {
+        if (Math.abs(nx - points[j]!.x) <= snap) nx = points[j]!.x;
+        if (Math.abs(ny - points[j]!.y) <= snap) ny = points[j]!.y;
+      }
+      const clamped = clampVertex(i, nx, ny, points);
+      nextPoints = points.map((pt, k) =>
+        k === i
+          ? { x: Math.round(clamped.x), y: Math.round(clamped.y) }
+          : pt,
+      ) as LayerQuad;
+    }
+    updatePage(replacePanel(currentPage, withFramePoints(orig, nextPoints)));
+  };
+
+  const onPointerEnd = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (dragRef.current?.pointerId === e.pointerId) {
+      dragRef.current = null;
+    }
+  };
+
+  const toolbarButton =
+    "flex items-center justify-center rounded-full border border-[var(--border)] bg-[var(--surface)] px-3 text-sm text-[var(--text)] disabled:opacity-40";
+  const scale = page ? displayScale() : 1;
+  const handleVisible = 24 / Math.max(scale, 0.01);
+  const handleHit = (DRAG_HIT_HALF_PX * 2) / Math.max(scale, 0.01);
+
+  return (
+    <section
+      aria-label="漫画"
+      className="relative grid h-full min-h-0 min-w-0"
+      style={{
+        gridTemplateRows: "auto 1fr auto",
+        gridTemplateColumns: "minmax(0, 1fr)",
+      }}
+    >
+      <div className="flex items-center gap-2 px-2 py-2">
+        <button
+          type="button"
+          aria-label="漫画ペインを閉じる"
+          onClick={props.onBack}
+          className={toolbarButton}
+          style={{ height: "2.75rem", minHeight: "2.75rem" }}
+        >
+          戻る
+        </button>
+        <select
+          aria-label="ドキュメント選択"
+          className="min-w-0 flex-1 border border-[var(--border)] bg-[var(--surface)] px-2 text-sm text-[var(--text)]"
+          style={{ height: "2.75rem" }}
+          value={doc?.id ?? ""}
+          onChange={(e) => {
+            const found = docs.find((d) => d.doc.id === e.target.value);
+            if (found) {
+              setDoc(found.doc);
+              setSelectedPanelId(null);
+            }
+          }}
+        >
+          {doc == null && <option value="">ドキュメントなし</option>}
+          {docs.map((d) => (
+            <option key={d.doc.id} value={d.doc.id}>
+              {d.doc.title}
+            </option>
+          ))}
+          {doc != null && !docs.some((d) => d.doc.id === doc.id) && (
+            <option value={doc.id}>{doc.title}</option>
+          )}
+        </select>
+        <span
+          data-manga-dirty="true"
+          className="shrink-0 text-xs text-[var(--dim)]"
+        >
+          ローカル保持
+        </span>
+      </div>
+
+      <div className="relative flex min-h-0 items-center justify-center bg-[var(--surface-alt)]">
+        {page ? (
+          <svg
+            ref={svgRef}
+            data-manga-page="true"
+            aria-label="漫画ページ"
+            viewBox={`0 0 ${page.width} ${page.height}`}
+            preserveAspectRatio="xMidYMid meet"
+            className="max-h-full max-w-full"
+            style={{
+              height: "100%",
+              touchAction: "none",
+              background: "#ffffff",
+              boxShadow: "0 1px 6px rgba(0,0,0,0.25)",
+            }}
+            onPointerDown={onPointerDown}
+            onPointerMove={onPointerMove}
+            onPointerUp={onPointerEnd}
+            onPointerCancel={onPointerEnd}
+          >
+            <rect
+              x={0}
+              y={0}
+              width={page.width}
+              height={page.height}
+              fill="#ffffff"
+            />
+            {page.panels.map((panel) => {
+              const bbox = frameBBox(panel.frame);
+              const composite = composites[panel.id];
+              const pts = panel.frame.points
+                .map((p) => `${p.x},${p.y}`)
+                .join(" ");
+              const selected = panel.id === selectedPanelId;
+              return (
+                <g key={panel.id}>
+                  {composite && (
+                    <image
+                      href={composite.url}
+                      x={bbox.minX}
+                      y={bbox.minY}
+                      width={bbox.maxX - bbox.minX}
+                      height={bbox.maxY - bbox.minY}
+                      preserveAspectRatio="none"
+                      pointerEvents="none"
+                    />
+                  )}
+                  <polygon
+                    data-manga-panel={panel.id}
+                    data-manga-selected={selected ? "true" : "false"}
+                    points={pts}
+                    fill={composite ? "transparent" : "rgba(128,128,128,0.08)"}
+                    stroke={
+                      panel.frame.style === "none"
+                        ? "transparent"
+                        : selected
+                          ? "var(--accent)"
+                          : "#000000"
+                    }
+                    strokeWidth={selected ? 5 : 3}
+                  />
+                </g>
+              );
+            })}
+            {page.pageLayers.map((layer) =>
+              layer.kind === "text" && layer.visible ? (
+                <text
+                  key={layer.id}
+                  x={(layer.rect.minX + layer.rect.maxX) / 2}
+                  y={(layer.rect.minY + layer.rect.maxY) / 2}
+                  fontSize={layer.params.fontSize}
+                  fill={layer.params.color}
+                  textAnchor="middle"
+                  pointerEvents="none"
+                >
+                  {layer.params.text}
+                </text>
+              ) : null,
+            )}
+            {selectedPanel &&
+              selectedPanel.frame.points.map((p, i) => {
+                const next =
+                  selectedPanel.frame.points[(i + 1) % 4] as { x: number; y: number };
+                const mid = { x: (p.x + next.x) / 2, y: (p.y + next.y) / 2 };
+                return (
+                  <g key={i}>
+                    <circle
+                      data-manga-edge={i}
+                      cx={mid.x}
+                      cy={mid.y}
+                      r={handleHit / 2}
+                      fill="transparent"
+                    />
+                    <circle
+                      cx={mid.x}
+                      cy={mid.y}
+                      r={handleVisible / 2}
+                      fill="#ffffff"
+                      stroke="#000000"
+                      strokeWidth={2 / Math.max(scale, 0.01)}
+                      pointerEvents="none"
+                    />
+                    <circle
+                      data-manga-vertex={i}
+                      cx={p.x}
+                      cy={p.y}
+                      r={handleHit / 2}
+                      fill="transparent"
+                    />
+                    <circle
+                      cx={p.x}
+                      cy={p.y}
+                      r={handleVisible / 2}
+                      fill="var(--accent)"
+                      stroke="#ffffff"
+                      strokeWidth={2 / Math.max(scale, 0.01)}
+                      pointerEvents="none"
+                    />
+                  </g>
+                );
+              })}
+          </svg>
+        ) : (
+          <span className="px-4 text-center text-sm text-[var(--dim)]">
+            ドキュメントがありません。下のボタンから新規作成してください。
+          </span>
+        )}
+      </div>
+
+      <div className="flex items-center gap-2 px-2 py-2">
+        <button
+          type="button"
+          aria-label="新規ドキュメント（空）"
+          onClick={newEmptyDocument}
+          className={toolbarButton}
+          style={{ height: "2.75rem", minHeight: "2.75rem" }}
+        >
+          新規（空）
+        </button>
+        <button
+          type="button"
+          aria-label="現在の画像から新規"
+          disabled={!props.currentImage}
+          onClick={() => void newDocumentFromCurrentImage()}
+          className={toolbarButton}
+          style={{ height: "2.75rem", minHeight: "2.75rem" }}
+        >
+          現在の画像から
+        </button>
+        <button
+          type="button"
+          aria-label="コマを追加"
+          disabled={!page}
+          onClick={addNewPanel}
+          className={toolbarButton}
+          style={{ height: "2.75rem", minHeight: "2.75rem" }}
+        >
+          コマ追加
+        </button>
+        <button
+          type="button"
+          aria-label="コマを複写"
+          disabled={!selectedPanel}
+          onClick={duplicateSelectedPanel}
+          className={toolbarButton}
+          style={{ height: "2.75rem", minHeight: "2.75rem" }}
+        >
+          複写
+        </button>
+        <button
+          type="button"
+          aria-label="コマを削除"
+          disabled={!selectedPanel}
+          onClick={deleteSelectedPanel}
+          className={toolbarButton}
+          style={{ height: "2.75rem", minHeight: "2.75rem" }}
+        >
+          削除
+        </button>
+        <span data-manga-panel-count="true" className="ml-auto text-xs text-[var(--dim)]">
+          {page ? `${page.panels.length}コマ` : ""}
+        </span>
+      </div>
+    </section>
+  );
+}

@@ -1,0 +1,569 @@
+// Manga document model (phase 0, keim 2026-12-21).
+//
+// Design: ~/workspace/goals/sd-webui-mobile-plus-development/
+// files/manga-data-model-design.md — all six open points settled
+// 2026-12-21:
+//  1. Page coordinates are shared by every panel group; there
+//     is no per-group local origin. Moving a panel translates
+//     its frame and every layer together.
+//  2. Text layers keep an HTML string plus structured params;
+//     HTML is generated one-way from the params.
+//  3. The browser-local copy (IndexedDB) is the working truth;
+//     the server is written only on explicit save at pane exit
+//     (phase 4). Image layers that merely place an AI-generated
+//     image by affine transform hold a server reference and are
+//     materialized by a server-side copy at save time; only
+//     layers whose pixels were created/changed locally upload.
+//  4. Text layers belong to their panel; page titles etc. live
+//     in pageLayers.
+//  5. Layer cap: 10 per panel group (same as the process pane).
+//  6. Undo is page-wide document snapshots (later phase).
+//
+// Everything here is pure and JSON-serializable: the document
+// is what IndexedDB stores locally and what struct.json will
+// hold on the server. Composite bitmaps are a regenerable
+// cache and never part of the document.
+import {
+  DRAW_LAYER_MAX,
+  pointInQuad,
+  quadBBox,
+  type AffineMatrix,
+  type DrawBBox,
+  type LayerQuad,
+  type QuadPoint,
+} from "../geometry";
+import type { LayerOutlineEffect } from "../outline";
+
+export const MANGA_PAGE_DEFAULT_W = 1088;
+export const MANGA_PAGE_DEFAULT_H = 1472;
+export const MANGA_LAYER_MAX = DRAW_LAYER_MAX;
+
+export type MangaDocument = {
+  version: 1;
+  id: string;
+  title: string;
+  pages: MangaPage[];
+  // Generation-JSON v1 correspondence (optional): characters /
+  // scenes / style stay owned by the generation side.
+  sourceJsonRef?: string;
+  updatedAt: number;
+};
+
+export type MangaPage = {
+  id: string;
+  width: number;
+  height: number;
+  direction: "rtl" | "ltr";
+  // Array order is paint order (later = on top).
+  panels: PanelGroup[];
+  // Page-level layers (titles, page numbers).
+  pageLayers: Layer[];
+};
+
+export type PanelFrameStyle = "normal" | "none" | "cloud";
+
+export type PanelFrame = {
+  // Four vertices TL, TR, BR, BL in page coordinates (the
+  // current panel-mask shape; generalizable to a polygon).
+  points: LayerQuad;
+  // "none" = breakout / frameless panel. Bleed is not stored:
+  // an edge touching the page border draws no frame line.
+  style: PanelFrameStyle;
+};
+
+export type PanelGroup = {
+  id: string;
+  frame: PanelFrame;
+  // Array order is paint order (later = on top).
+  layers: Layer[];
+  // Bumped on frame/layer changes; the composite cache is
+  // invalidated by comparing against this.
+  contentVersion: number;
+};
+
+export type LayerBase = {
+  id: string;
+  name: string;
+  visible: boolean;
+  // Canvas globalCompositeOperation value.
+  blend: string;
+  // Opacity percent.
+  alpha: number;
+  outline: LayerOutlineEffect | null;
+  contentVersion: number;
+};
+
+// A server-side original (AI-generated / uploaded / saved
+// image). Affine-only placement keeps this reference; the
+// explicit save materializes it with a server-side copy.
+export type ServerImageRef = {
+  kind: "job" | "upload" | "saved";
+  id: number;
+};
+
+export type ImageLayerSource =
+  | {
+      type: "server";
+      ref: ServerImageRef;
+      // Local display URL for the original (relative files/
+      // path). Display only; identity is `ref`.
+      imageUrl: string | null;
+    }
+  | {
+      type: "local";
+      // IndexedDB asset id holding the pixel bitmap (PNG blob).
+      assetId: string;
+      // Provenance kept after a pixel edit turned a server
+      // reference into a local asset (prompt recall etc.).
+      sourceRef: ServerImageRef | null;
+    };
+
+export type ImageLayer = LayerBase & {
+  kind: "image";
+  source: ImageLayerSource;
+  // Natural size of the source bitmap.
+  naturalWidth: number;
+  naturalHeight: number;
+  // Affine mapping natural image coordinates to page
+  // coordinates. Affine / alpha / blend / outline changes are
+  // parameters and keep a server reference; only pixel edits
+  // transition the layer to a local asset.
+  affine: AffineMatrix;
+  painted: boolean;
+};
+
+export type TextLayerParams = {
+  text: string;
+  fontSize: number;
+  writingMode: "vertical-rl" | "horizontal-tb";
+  color: string;
+  fontFamily: string;
+  lineHeight: number;
+  fontWeight: number;
+};
+
+export type BalloonSpec = {
+  shape: "normal" | "cloud" | "jagged" | "rect";
+  tail: QuadPoint | null;
+  fill: string;
+  // Inflation from the text rect, in image pixels.
+  padding: number;
+};
+
+// Text + balloon are ONE layer (keim 2026-12-21): the balloon
+// is the text layer's background. balloon=null is lettering /
+// sfx / narration. Current layer: string editing with the
+// balloon always drawn behind; otherwise a transparent-BMP
+// cache of balloon+text (phase 3).
+export type TextLayer = LayerBase & {
+  kind: "text";
+  params: TextLayerParams;
+  // Generated one-way from params (buildTextHtml).
+  html: string;
+  rect: DrawBBox;
+  balloon: BalloonSpec | null;
+};
+
+export type EffectLinesLayer = LayerBase & {
+  kind: "effect_lines";
+  effect: "concentration" | "speed";
+  center?: QuadPoint;
+  direction?: "left" | "right" | "up" | "down";
+};
+
+export type Layer = ImageLayer | TextLayer | EffectLinesLayer;
+
+// --- id generation -------------------------------------------------
+// Injectable so unit tests (and later the generation-JSON
+// import, which reuses panel ids) can supply deterministic ids.
+export type IdGen = (prefix: string) => string;
+
+let idSeq = 0;
+export const defaultIdGen: IdGen = (prefix) => {
+  idSeq += 1;
+  return `${prefix}-${Date.now().toString(36)}-${idSeq.toString(36)}`;
+};
+
+// --- construction --------------------------------------------------
+
+export function createDocument(
+  title: string,
+  idGen: IdGen = defaultIdGen,
+  now: number = Date.now(),
+): MangaDocument {
+  return {
+    version: 1,
+    id: idGen("doc"),
+    title,
+    pages: [createPage(idGen)],
+    updatedAt: now,
+  };
+}
+
+export function createPage(idGen: IdGen = defaultIdGen): MangaPage {
+  return {
+    id: idGen("page"),
+    width: MANGA_PAGE_DEFAULT_W,
+    height: MANGA_PAGE_DEFAULT_H,
+    direction: "rtl",
+    panels: [],
+    pageLayers: [],
+  };
+}
+
+export function frameFromRect(rect: DrawBBox): PanelFrame {
+  return {
+    points: [
+      { x: rect.minX, y: rect.minY },
+      { x: rect.maxX, y: rect.minY },
+      { x: rect.maxX, y: rect.maxY },
+      { x: rect.minX, y: rect.maxY },
+    ],
+    style: "normal",
+  };
+}
+
+export function createPanel(
+  rect: DrawBBox,
+  idGen: IdGen = defaultIdGen,
+): PanelGroup {
+  return {
+    id: idGen("panel"),
+    frame: frameFromRect(rect),
+    layers: [],
+    contentVersion: 1,
+  };
+}
+
+function layerBase(id: string, name: string): LayerBase {
+  return {
+    id,
+    name,
+    visible: true,
+    blend: "source-over",
+    alpha: 100,
+    outline: null,
+    contentVersion: 1,
+  };
+}
+
+// Cover-fit affine: scale the natural image so it covers the
+// target rect, centered (the usual panel fill).
+export function coverAffine(
+  naturalWidth: number,
+  naturalHeight: number,
+  rect: DrawBBox,
+): AffineMatrix {
+  const w = Math.max(1, rect.maxX - rect.minX);
+  const h = Math.max(1, rect.maxY - rect.minY);
+  const s = Math.max(w / Math.max(1, naturalWidth), h / Math.max(1, naturalHeight));
+  return {
+    a: s,
+    b: 0,
+    c: 0,
+    d: s,
+    e: rect.minX + (w - naturalWidth * s) / 2,
+    f: rect.minY + (h - naturalHeight * s) / 2,
+  };
+}
+
+export function createServerImageLayer(
+  ref: ServerImageRef,
+  imageUrl: string | null,
+  naturalWidth: number,
+  naturalHeight: number,
+  affine: AffineMatrix,
+  idGen: IdGen = defaultIdGen,
+  name = "画像",
+): ImageLayer {
+  return {
+    ...layerBase(idGen("layer"), name),
+    kind: "image",
+    source: { type: "server", ref, imageUrl },
+    naturalWidth,
+    naturalHeight,
+    affine,
+    painted: true,
+  };
+}
+
+export function createLocalImageLayer(
+  assetId: string,
+  naturalWidth: number,
+  naturalHeight: number,
+  affine: AffineMatrix,
+  idGen: IdGen = defaultIdGen,
+  name = "画像",
+): ImageLayer {
+  return {
+    ...layerBase(idGen("layer"), name),
+    kind: "image",
+    source: { type: "local", assetId, sourceRef: null },
+    naturalWidth,
+    naturalHeight,
+    affine,
+    painted: true,
+  };
+}
+
+export const DEFAULT_TEXT_PARAMS: TextLayerParams = {
+  text: "",
+  fontSize: 36,
+  writingMode: "vertical-rl",
+  color: "#000000",
+  fontFamily: "sans-serif",
+  lineHeight: 1.4,
+  fontWeight: 400,
+};
+
+function escapeHtml(s: string): string {
+  return s
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+// One-way params -> HTML (settled point 2): the editing UI
+// manipulates params, rendering consumes the HTML string.
+export function buildTextHtml(params: TextLayerParams): string {
+  const body = escapeHtml(params.text).replace(/\n/g, "<br>");
+  const style = [
+    `writing-mode:${params.writingMode}`,
+    `font-size:${params.fontSize}px`,
+    `color:${params.color}`,
+    `font-family:${params.fontFamily}`,
+    `line-height:${params.lineHeight}`,
+    `font-weight:${params.fontWeight}`,
+  ].join(";");
+  return `<div style="${style}">${body}</div>`;
+}
+
+export function createTextLayer(
+  params: TextLayerParams,
+  rect: DrawBBox,
+  balloon: BalloonSpec | null,
+  idGen: IdGen = defaultIdGen,
+  name = "テキスト",
+): TextLayer {
+  return {
+    ...layerBase(idGen("layer"), name),
+    kind: "text",
+    params,
+    html: buildTextHtml(params),
+    rect,
+    balloon,
+  };
+}
+
+export function withTextParams(layer: TextLayer, params: TextLayerParams): TextLayer {
+  return {
+    ...layer,
+    params,
+    html: buildTextHtml(params),
+    contentVersion: layer.contentVersion + 1,
+  };
+}
+
+// --- pixel-edit transition -----------------------------------------
+// The rule (keim 2026-12-21): a pixel edit (draw / cutout /
+// filter) on a server-reference layer turns it into a local
+// asset layer — that asset is what uploads at explicit save.
+// Parameter changes never call this.
+export function markLayerPixelEdited(
+  layer: ImageLayer,
+  assetId: string,
+): ImageLayer {
+  const sourceRef =
+    layer.source.type === "server" ? layer.source.ref : layer.source.sourceRef;
+  return {
+    ...layer,
+    source: { type: "local", assetId, sourceRef },
+    painted: true,
+    contentVersion: layer.contentVersion + 1,
+  };
+}
+
+export function isServerReferenceLayer(layer: Layer): boolean {
+  return layer.kind === "image" && layer.source.type === "server";
+}
+
+// --- geometry / translation ----------------------------------------
+
+export function frameBBox(frame: PanelFrame): DrawBBox {
+  return quadBBox(frame.points);
+}
+
+export function translateAffine(m: AffineMatrix, dx: number, dy: number): AffineMatrix {
+  return { ...m, e: m.e + dx, f: m.f + dy };
+}
+
+export function translateLayer(layer: Layer, dx: number, dy: number): Layer {
+  if (dx === 0 && dy === 0) return layer;
+  switch (layer.kind) {
+    case "image":
+      return { ...layer, affine: translateAffine(layer.affine, dx, dy) };
+    case "text":
+      return {
+        ...layer,
+        rect: {
+          minX: layer.rect.minX + dx,
+          minY: layer.rect.minY + dy,
+          maxX: layer.rect.maxX + dx,
+          maxY: layer.rect.maxY + dy,
+        },
+        balloon: layer.balloon
+          ? {
+              ...layer.balloon,
+              tail: layer.balloon.tail
+                ? { x: layer.balloon.tail.x + dx, y: layer.balloon.tail.y + dy }
+                : null,
+            }
+          : null,
+      };
+    case "effect_lines":
+      return {
+        ...layer,
+        center: layer.center
+          ? { x: layer.center.x + dx, y: layer.center.y + dy }
+          : undefined,
+      };
+  }
+}
+
+// Panel move = frame + every layer translated together (page
+// coordinates are shared; there is no local origin to adjust).
+export function translatePanel(panel: PanelGroup, dx: number, dy: number): PanelGroup {
+  if (dx === 0 && dy === 0) return panel;
+  return {
+    ...panel,
+    frame: {
+      ...panel.frame,
+      points: panel.frame.points.map((p) => ({
+        x: p.x + dx,
+        y: p.y + dy,
+      })) as LayerQuad,
+    },
+    layers: panel.layers.map((l) => translateLayer(l, dx, dy)),
+    contentVersion: panel.contentVersion + 1,
+  };
+}
+
+export function withFramePoints(panel: PanelGroup, points: LayerQuad): PanelGroup {
+  return {
+    ...panel,
+    frame: { ...panel.frame, points },
+    contentVersion: panel.contentVersion + 1,
+  };
+}
+
+// Topmost panel whose frame contains the page point, or null.
+export function panelAtPoint(page: MangaPage, x: number, y: number): PanelGroup | null {
+  for (let i = page.panels.length - 1; i >= 0; i--) {
+    const panel = page.panels[i] as PanelGroup;
+    if (pointInQuad(panel.frame.points, { x, y })) return panel;
+  }
+  return null;
+}
+
+// --- duplication -----------------------------------------------------
+
+export function duplicateLayer(layer: Layer, idGen: IdGen = defaultIdGen): Layer {
+  // Deep copy through JSON: layers are serializable by design.
+  const copy = JSON.parse(JSON.stringify(layer)) as Layer;
+  copy.id = idGen("layer");
+  return copy;
+}
+
+export function duplicatePanel(
+  panel: PanelGroup,
+  dx: number,
+  dy: number,
+  idGen: IdGen = defaultIdGen,
+): PanelGroup {
+  const copy: PanelGroup = {
+    id: idGen("panel"),
+    frame: JSON.parse(JSON.stringify(panel.frame)) as PanelFrame,
+    layers: panel.layers.map((l) => duplicateLayer(l, idGen)),
+    contentVersion: 1,
+  };
+  return translatePanel(copy, dx, dy);
+}
+
+// --- page / document edits (immutable) -------------------------------
+
+export function canAddLayer(panel: PanelGroup): boolean {
+  return panel.layers.length < MANGA_LAYER_MAX;
+}
+
+export function addPanel(page: MangaPage, panel: PanelGroup): MangaPage {
+  return { ...page, panels: [...page.panels, panel] };
+}
+
+export function removePanel(page: MangaPage, panelId: string): MangaPage {
+  return { ...page, panels: page.panels.filter((p) => p.id !== panelId) };
+}
+
+export function replacePanel(page: MangaPage, panel: PanelGroup): MangaPage {
+  return {
+    ...page,
+    panels: page.panels.map((p) => (p.id === panel.id ? panel : p)),
+  };
+}
+
+export function replacePage(doc: MangaDocument, page: MangaPage, now: number = Date.now()): MangaDocument {
+  return {
+    ...doc,
+    pages: doc.pages.map((p) => (p.id === page.id ? page : p)),
+    updatedAt: now,
+  };
+}
+
+// A document whose first panel is filled with the current
+// server image (the "現在の画像から1コマ" entry).
+export function createDocumentFromServerImage(
+  title: string,
+  ref: ServerImageRef,
+  imageUrl: string | null,
+  naturalWidth: number,
+  naturalHeight: number,
+  idGen: IdGen = defaultIdGen,
+  now: number = Date.now(),
+): MangaDocument {
+  const doc = createDocument(title, idGen, now);
+  const page = doc.pages[0] as MangaPage;
+  const margin = 48;
+  const rect: DrawBBox = {
+    minX: margin,
+    minY: margin,
+    maxX: page.width - margin,
+    maxY: page.height - margin,
+  };
+  const panel = createPanel(rect, idGen);
+  const layer = createServerImageLayer(
+    ref,
+    imageUrl,
+    naturalWidth,
+    naturalHeight,
+    coverAffine(naturalWidth, naturalHeight, rect),
+    idGen,
+  );
+  const filled: PanelGroup = { ...panel, layers: [layer] };
+  return replacePage(doc, addPanel(page, filled), now);
+}
+
+// Every local asset id a document references (orphan cleanup /
+// explicit-save upload set).
+export function referencedAssetIds(doc: MangaDocument): string[] {
+  const ids: string[] = [];
+  const visit = (layer: Layer) => {
+    if (layer.kind === "image" && layer.source.type === "local") {
+      ids.push(layer.source.assetId);
+    }
+  };
+  for (const page of doc.pages) {
+    for (const panel of page.panels) panel.layers.forEach(visit);
+    page.pageLayers.forEach(visit);
+  }
+  return ids;
+}

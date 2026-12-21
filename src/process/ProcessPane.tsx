@@ -69,6 +69,7 @@ export type ProcessPaneCtx = {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   lamaInpaint: any;
   onProcessBackButton: () => void;
+  openMangaPane: () => void;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   processZoom: any;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -94,6 +95,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
     inpaintPrompt,
     lamaInpaint,
     onProcessBackButton,
+    openMangaPane,
     processZoom,
     removeBg,
     saveEditedFromProcessPane,
@@ -3225,15 +3227,13 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                 </button>
                 <button
                   type="button"
-                  aria-label="漫画（封鎖中）"
+                  aria-label="漫画"
                   aria-pressed={false}
-                  disabled
-                  onClick={() => selectProcessTool("manga")}
+                  onClick={() => openMangaPane()}
                   className="flex items-center justify-center rounded-full"
                   style={{
                     width: "3rem",
                     height: "3rem",
-                    opacity: 0.4,
                   }}
                 >
                   <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">

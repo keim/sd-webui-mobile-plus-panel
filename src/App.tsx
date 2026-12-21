@@ -54,6 +54,7 @@ import {
 } from "./geometry";
 import { useProcessStore } from "./process/store";
 import { ProcessPane } from "./process/ProcessPane";
+import { MangaPane, type MangaCurrentImage } from "./manga/MangaPane";
 import { useProcessLogic } from "./process/logic";
 import {
   panelCompositeRef,
@@ -175,7 +176,7 @@ type UploadImage = ApiResponse<"listUploadImages">["uploads"][number];
 type EditorSource = import("./types").EditorSourceView;
 type GenerationArgs = ApiRequest<"createJob">;
 
-type PaneKey = "editor" | "text" | "preview" | "inpaint" | "parameters" | "history" | "process" | "detail";
+type PaneKey = "editor" | "text" | "preview" | "inpaint" | "parameters" | "history" | "process" | "detail" | "manga";
 
 // --- Polling self-recovery (2026-11-21) ------------------------------
 // Every polling request (the jobs list fetch and each
@@ -1721,6 +1722,42 @@ export function App() {
     }
   }
 
+  // Manga pane entry (phase 1, keim 2026-12-21): the process
+  // capsule's manga button, unsealed. Leaving for the manga
+  // pane ends the process visit like any other pane switch,
+  // so a modified visit asks through the same save-confirm
+  // dialog first (its leave actions return to the Editor;
+  // the manga pane is then one tap away again).
+  function openMangaPane() {
+    if (processModifiedRef.current) {
+      setExitConfirmOpen(true);
+    } else {
+      switchTab("manga");
+    }
+  }
+  // The process pane's current image as a server reference
+  // for "現在の画像から1コマ" document creation.
+  const mangaCurrentImage: MangaCurrentImage =
+    processSource?.kind === "job" && processSource.jobId != null
+      ? {
+          ref: { kind: "job", id: processSource.jobId },
+          imageUrl: processSource.imageUrl ?? processSource.displayUrl,
+          name: processSource.fileName ?? `job ${processSource.jobId}`,
+        }
+      : processSource?.kind === "upload" && processSource.uploadId != null
+        ? {
+            ref: { kind: "upload", id: processSource.uploadId },
+            imageUrl: processSource.imageUrl ?? processSource.displayUrl,
+            name: processSource.fileName ?? `upload ${processSource.uploadId}`,
+          }
+        : processSource?.kind === "saved" && processSource.savedId != null
+          ? {
+              ref: { kind: "saved", id: processSource.savedId },
+              imageUrl: processSource.imageUrl ?? processSource.displayUrl,
+              name: processSource.fileName ?? `saved ${processSource.savedId}`,
+            }
+          : null;
+
   // History-panel preview tap (Editor pane): the same Editor
   // selection as 「Editorへ転送」 — the tapped image becomes the
   // Editor's current image — but WITHOUT moving panes: the user
@@ -2072,7 +2109,7 @@ export function App() {
   const setDownloadOpen = useProcessStore((s) => s.setDownloadOpen);
   // Panel-frame mask (keim 2026-12-19, moved from the
   // manga tool into the layer tool; the panel-layer concept
-  // is abolished and the manga tool is sealed for now): in
+  // is abolished): in
   // the layer tool's preview, after all layers composite,
   // the image is cut out by this mask LAST and the panel
   // frame is drawn in black ink. Four vertices (TL, TR, BR,
@@ -2243,8 +2280,9 @@ export function App() {
       mask ? mask.map((pt) => ({ x: pt.x + dx, y: pt.y + dy })) : null,
     );
   }
-  // Manga tool: sealed (keim 2026-12-19). The menu slot
-  // stays but is disabled; no tool state can open it.
+  // Manga (phase 1, keim 2026-12-21): the capsule button
+  // opens the manga pane (src/manga/MangaPane.tsx); it is a
+  // pane, not a process tool, so it has no tool lifecycle.
   
   // The process pane's download file name (extension-less;
   // the PNG / JPG buttons append it). Set to the default
@@ -2270,8 +2308,7 @@ export function App() {
   // hook, and selectProcessTool — the single tool-switch path
   // — always calls them when the active tool actually
   // changes. The menu buttons just call selectProcessTool.
-  // （漫画 is sealed for now, keim 2026-12-19: a disabled
-  // menu slot with no lifecycle.)
+  // （漫画 is a pane switch, not a tool: openMangaPane.)
 
   
 
@@ -11937,7 +11974,13 @@ export function App() {
           </section>
         )}
 
-        {tab === "process" && <ProcessPane ctx={{ logic: processLogic, createEditedJob, editorCanSaveEdited, editorSource, ensurePanelCapacity, estimateDepth, imageNamePlate, inpaintPrompt, lamaInpaint, onProcessBackButton, processZoom, removeBg, saveEditedFromProcessPane, sdInpaint, switchTab, prompt, setTextTarget, exitBypassRef }} />}
+        {tab === "process" && <ProcessPane ctx={{ logic: processLogic, createEditedJob, editorCanSaveEdited, editorSource, ensurePanelCapacity, estimateDepth, imageNamePlate, inpaintPrompt, lamaInpaint, onProcessBackButton, openMangaPane, processZoom, removeBg, saveEditedFromProcessPane, sdInpaint, switchTab, prompt, setTextTarget, exitBypassRef }} />}
+        {tab === "manga" && (
+          <MangaPane
+            onBack={() => switchTab("process")}
+            currentImage={mangaCurrentImage}
+          />
+        )}
         {tab === "inpaint" && (
           <section
             aria-label="Inpaint"
