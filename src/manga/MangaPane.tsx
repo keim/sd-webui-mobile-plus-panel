@@ -849,7 +849,7 @@ export function MangaPane(props: {
       aria-label="漫画"
       className="relative grid h-full min-h-0 min-w-0"
       style={{
-        gridTemplateRows: "auto auto auto 1fr auto",
+        gridTemplateRows: "auto 1fr auto auto",
         gridTemplateColumns: "minmax(0, 1fr)",
       }}
     >
@@ -915,7 +915,136 @@ export function MangaPane(props: {
         </span>
       </div>
 
-      <div className="flex items-center gap-2 px-2 pb-2">
+      <div className="relative flex min-h-0 items-center justify-center bg-[var(--surface-alt)]">
+        {page ? (
+          <svg
+            ref={svgRef}
+            data-manga-page="true"
+            aria-label="漫画ページ"
+            viewBox={`0 0 ${page.width} ${page.height}`}
+            preserveAspectRatio="xMidYMid meet"
+            className="max-h-full max-w-full"
+            style={{
+              height: "100%",
+              touchAction: "none",
+              background: "#ffffff",
+              boxShadow: "0 1px 6px rgba(0,0,0,0.25)",
+            }}
+            onPointerDown={onPointerDown}
+            onPointerMove={onPointerMove}
+            onPointerUp={onPointerEnd}
+            onPointerCancel={onPointerEnd}
+          >
+            <rect
+              x={0}
+              y={0}
+              width={page.width}
+              height={page.height}
+              fill="#ffffff"
+            />
+            {page.panels.map((panel) => {
+              const bbox = frameBBox(panel.frame);
+              const composite = composites[panel.id];
+              const pts = panel.frame.points
+                .map((p) => `${p.x},${p.y}`)
+                .join(" ");
+              const selected = panel.id === selectedPanelId;
+              return (
+                <g key={panel.id}>
+                  {composite && (
+                    <image
+                      href={composite.url}
+                      x={bbox.minX}
+                      y={bbox.minY}
+                      width={bbox.maxX - bbox.minX}
+                      height={bbox.maxY - bbox.minY}
+                      preserveAspectRatio="none"
+                      pointerEvents="none"
+                    />
+                  )}
+                  <polygon
+                    data-manga-panel={panel.id}
+                    data-manga-selected={selected ? "true" : "false"}
+                    points={pts}
+                    fill={composite ? "transparent" : "rgba(128,128,128,0.08)"}
+                    stroke={
+                      panel.frame.style === "none"
+                        ? "transparent"
+                        : selected
+                          ? "var(--accent)"
+                          : "#000000"
+                    }
+                    strokeWidth={selected ? 5 : 3}
+                  />
+                </g>
+              );
+            })}
+            {page.pageLayers.map((layer) =>
+              layer.kind === "text" && layer.visible ? (
+                <text
+                  key={layer.id}
+                  x={(layer.rect.minX + layer.rect.maxX) / 2}
+                  y={(layer.rect.minY + layer.rect.maxY) / 2}
+                  fontSize={layer.params.fontSize}
+                  fill={layer.params.color}
+                  textAnchor="middle"
+                  pointerEvents="none"
+                >
+                  {layer.params.text}
+                </text>
+              ) : null,
+            )}
+            {selectedPanel &&
+              selectedPanel.frame.points.map((p, i) => {
+                const next =
+                  selectedPanel.frame.points[(i + 1) % 4] as { x: number; y: number };
+                const mid = { x: (p.x + next.x) / 2, y: (p.y + next.y) / 2 };
+                return (
+                  <g key={i}>
+                    <circle
+                      data-manga-edge={i}
+                      cx={mid.x}
+                      cy={mid.y}
+                      r={handleHit / 2}
+                      fill="transparent"
+                    />
+                    <circle
+                      cx={mid.x}
+                      cy={mid.y}
+                      r={handleVisible / 2}
+                      fill="#ffffff"
+                      stroke="#000000"
+                      strokeWidth={2 / Math.max(scale, 0.01)}
+                      pointerEvents="none"
+                    />
+                    <circle
+                      data-manga-vertex={i}
+                      cx={p.x}
+                      cy={p.y}
+                      r={handleHit / 2}
+                      fill="transparent"
+                    />
+                    <circle
+                      cx={p.x}
+                      cy={p.y}
+                      r={handleVisible / 2}
+                      fill="var(--accent)"
+                      stroke="#ffffff"
+                      strokeWidth={2 / Math.max(scale, 0.01)}
+                      pointerEvents="none"
+                    />
+                  </g>
+                );
+              })}
+          </svg>
+        ) : (
+          <span className="px-4 text-center text-sm text-[var(--dim)]">
+            ドキュメントがありません。下のボタンから新規作成してください。
+          </span>
+        )}
+      </div>
+
+      <div className="flex items-center gap-2 px-2 py-2">
         <button
           type="button"
           aria-label="サーバへ保存"
@@ -1108,135 +1237,6 @@ export function MangaPane(props: {
           {importMessage}
         </div>
       )}
-
-      <div className="relative flex min-h-0 items-center justify-center bg-[var(--surface-alt)]">
-        {page ? (
-          <svg
-            ref={svgRef}
-            data-manga-page="true"
-            aria-label="漫画ページ"
-            viewBox={`0 0 ${page.width} ${page.height}`}
-            preserveAspectRatio="xMidYMid meet"
-            className="max-h-full max-w-full"
-            style={{
-              height: "100%",
-              touchAction: "none",
-              background: "#ffffff",
-              boxShadow: "0 1px 6px rgba(0,0,0,0.25)",
-            }}
-            onPointerDown={onPointerDown}
-            onPointerMove={onPointerMove}
-            onPointerUp={onPointerEnd}
-            onPointerCancel={onPointerEnd}
-          >
-            <rect
-              x={0}
-              y={0}
-              width={page.width}
-              height={page.height}
-              fill="#ffffff"
-            />
-            {page.panels.map((panel) => {
-              const bbox = frameBBox(panel.frame);
-              const composite = composites[panel.id];
-              const pts = panel.frame.points
-                .map((p) => `${p.x},${p.y}`)
-                .join(" ");
-              const selected = panel.id === selectedPanelId;
-              return (
-                <g key={panel.id}>
-                  {composite && (
-                    <image
-                      href={composite.url}
-                      x={bbox.minX}
-                      y={bbox.minY}
-                      width={bbox.maxX - bbox.minX}
-                      height={bbox.maxY - bbox.minY}
-                      preserveAspectRatio="none"
-                      pointerEvents="none"
-                    />
-                  )}
-                  <polygon
-                    data-manga-panel={panel.id}
-                    data-manga-selected={selected ? "true" : "false"}
-                    points={pts}
-                    fill={composite ? "transparent" : "rgba(128,128,128,0.08)"}
-                    stroke={
-                      panel.frame.style === "none"
-                        ? "transparent"
-                        : selected
-                          ? "var(--accent)"
-                          : "#000000"
-                    }
-                    strokeWidth={selected ? 5 : 3}
-                  />
-                </g>
-              );
-            })}
-            {page.pageLayers.map((layer) =>
-              layer.kind === "text" && layer.visible ? (
-                <text
-                  key={layer.id}
-                  x={(layer.rect.minX + layer.rect.maxX) / 2}
-                  y={(layer.rect.minY + layer.rect.maxY) / 2}
-                  fontSize={layer.params.fontSize}
-                  fill={layer.params.color}
-                  textAnchor="middle"
-                  pointerEvents="none"
-                >
-                  {layer.params.text}
-                </text>
-              ) : null,
-            )}
-            {selectedPanel &&
-              selectedPanel.frame.points.map((p, i) => {
-                const next =
-                  selectedPanel.frame.points[(i + 1) % 4] as { x: number; y: number };
-                const mid = { x: (p.x + next.x) / 2, y: (p.y + next.y) / 2 };
-                return (
-                  <g key={i}>
-                    <circle
-                      data-manga-edge={i}
-                      cx={mid.x}
-                      cy={mid.y}
-                      r={handleHit / 2}
-                      fill="transparent"
-                    />
-                    <circle
-                      cx={mid.x}
-                      cy={mid.y}
-                      r={handleVisible / 2}
-                      fill="#ffffff"
-                      stroke="#000000"
-                      strokeWidth={2 / Math.max(scale, 0.01)}
-                      pointerEvents="none"
-                    />
-                    <circle
-                      data-manga-vertex={i}
-                      cx={p.x}
-                      cy={p.y}
-                      r={handleHit / 2}
-                      fill="transparent"
-                    />
-                    <circle
-                      cx={p.x}
-                      cy={p.y}
-                      r={handleVisible / 2}
-                      fill="var(--accent)"
-                      stroke="#ffffff"
-                      strokeWidth={2 / Math.max(scale, 0.01)}
-                      pointerEvents="none"
-                    />
-                  </g>
-                );
-              })}
-          </svg>
-        ) : (
-          <span className="px-4 text-center text-sm text-[var(--dim)]">
-            ドキュメントがありません。下のボタンから新規作成してください。
-          </span>
-        )}
-      </div>
 
       <div className="flex items-center gap-2 px-2 py-2">
         <button
