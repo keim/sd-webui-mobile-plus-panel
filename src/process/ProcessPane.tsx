@@ -55,6 +55,11 @@ export type ProcessPaneCtx = {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   createEditedJob: any;
   editorCanSaveEdited: boolean;
+  // Manga group edit (phase 2): non-null while a PanelGroup
+  // is expanded here; the exit dialog writes back locally
+  // instead of creating an edited job (server send is the
+  // explicit save of phase 4).
+  mangaEdit: { save: () => void; discard: () => void } | null;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   editorSource: any;
   ensurePanelCapacity: (
@@ -88,6 +93,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
   const {
     createEditedJob,
     editorCanSaveEdited,
+    mangaEdit,
     editorSource,
     ensurePanelCapacity,
     estimateDepth,
@@ -1400,20 +1406,26 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                     className="w-full max-w-sm border border-[var(--border)] bg-[var(--surface)] p-5 rounded-[var(--radius)]"
                     onClick={(e) => e.stopPropagation()}
                   >
-                    <h3 className="text-base font-semibold">加工を保存しますか？</h3>
+                    <h3 className="text-base font-semibold">
+                      {mangaEdit ? "コマ編集を保持しますか？" : "加工を保存しますか？"}
+                    </h3>
                     <p className="mt-2 text-sm text-[var(--text)]">
-                      保存しない場合、この加工内容は破棄されます。
+                      {mangaEdit
+                        ? "保存するとドキュメント（ブラウザローカル）に書き戻されます。サーバへはまだ送信されません（未送信）。保存しない場合、このコマ編集は破棄されます。"
+                        : "保存しない場合、この加工内容は破棄されます。"}
                     </p>
                     <div className="mt-4 flex flex-col gap-2">
                       <button
                         type="button"
-                        aria-label="保存して戻る"
+                        aria-label={mangaEdit ? "保存して漫画に戻る" : "保存して戻る"}
                         disabled={
-                          createEditedJob.isPending || !editorCanSaveEdited
+                          !mangaEdit &&
+                          (createEditedJob.isPending || !editorCanSaveEdited)
                         }
                         onClick={() => {
                           setExitConfirmOpen(false);
-                          saveEditedFromProcessPane();
+                          if (mangaEdit) mangaEdit.save();
+                          else saveEditedFromProcessPane();
                         }}
                         className="w-full px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-50 rounded-[var(--radius)]"
                         style={{ background: "var(--accent)" }}
@@ -1431,11 +1443,15 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                         </button>
                         <button
                           type="button"
-                          aria-label="保存しないで戻る"
+                          aria-label={mangaEdit ? "保存しないで漫画に戻る" : "保存しないで戻る"}
                           onClick={() => {
                             setExitConfirmOpen(false);
-                            exitBypassRef.current = true;
-                            window.history.back();
+                            if (mangaEdit) {
+                              mangaEdit.discard();
+                            } else {
+                              exitBypassRef.current = true;
+                              window.history.back();
+                            }
                           }}
                           className="flex-1 border border-[var(--border)] bg-[var(--surface-alt)] px-4 py-2.5 text-sm font-medium rounded-[var(--radius)]"
                         >
@@ -2977,7 +2993,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                     <button
                       type="button"
                       aria-label="レイヤ切抜"
-                      disabled={!activePainted}
+                      disabled={!activePainted || mangaEdit != null}
                       onClick={() => cropCanvasToActiveLayer()}
                       className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 text-[10px] font-semibold whitespace-nowrap disabled:opacity-50"
                       style={{ minHeight: "3.25rem" }}

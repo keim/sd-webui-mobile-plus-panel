@@ -55,6 +55,20 @@ import {
 import { useProcessStore } from "./process/store";
 import { ProcessPane } from "./process/ProcessPane";
 import { MangaPane, type MangaCurrentImage } from "./manga/MangaPane";
+import {
+  markLayerPixelEdited,
+  replacePage,
+  replacePanel,
+  type ImageLayer,
+  type Layer as MangaLayer,
+  type MangaDocument,
+  type PanelGroup,
+} from "./manga/model";
+import {
+  getAssetLocal,
+  putAssetLocal,
+  saveDocumentLocal,
+} from "./manga/localStore";
 import { useProcessLogic } from "./process/logic";
 import {
   panelCompositeRef,
@@ -1715,7 +1729,10 @@ export function App() {
   // modifying operation on record it asks whether to save
   // first; otherwise it leaves directly.
   function onProcessBackButton() {
-    if (processModifiedRef.current) {
+    if (mangaEditRef.current) {
+      if (processModifiedRef.current) setExitConfirmOpen(true);
+      else void finishMangaPanelEdit(true);
+    } else if (processModifiedRef.current) {
       setExitConfirmOpen(true);
     } else {
       window.history.back();
@@ -1729,11 +1746,307 @@ export function App() {
   // dialog first (its leave actions return to the Editor;
   // the manga pane is then one tap away again).
   function openMangaPane() {
-    if (processModifiedRef.current) {
+    if (mangaEditRef.current) {
+      // Already editing a panel group: the capsule button is
+      // the way back to the manga pane (write-back / confirm).
+      onProcessBackButton();
+    } else if (processModifiedRef.current) {
       setExitConfirmOpen(true);
     } else {
       switchTab("manga");
     }
+  }
+
+  // --- Manga group editing (phase 2, keim 2026-12-21) -------
+  // Expanding a PanelGroup into the process pane: frame ->
+  // panelMask, image layers -> drawLayers as cutout layers
+  // (bitmap + affine, page coordinates shared with the manga
+  // page: drawNatural = page size, panelOrigin starts at
+  // (0,0) and capacity shifts are subtracted back out on
+  // write-back). Text / effect-lines layers are not process
+  // layers yet (phase 3/5); they ride along in the original
+  // panel and are re-inserted on write-back, never dropped.
+  // A server-reference layer whose cutout survives the visit
+  // untouched stays a server reference (affine-only edit, no
+  // upload); a rasterized / new / merged layer becomes a
+  // local asset in IndexedDB. Write-back is local only —
+  // server send is the explicit save of phase 4.
+  type MangaEditSession = {
+    doc: MangaDocument;
+    pageId: string;
+    panel: PanelGroup;
+    // process layer id -> original manga layer id (null = new)
+    layerIdByProcessId: Map<number, string | null>;
+    // Original bitmap canvas per process layer: identity
+    // tells an untouched cutout from a pixel-edited one.
+    origCanvasByProcessId: Map<number, HTMLCanvasElement>;
+  };
+  const mangaEditRef = useRef<MangaEditSession | null>(null);
+  const [mangaEditActive, setMangaEditActive] = useState(false);
+  const [mangaReturn, setMangaReturn] = useState<{
+    docId: string;
+    panelId: string;
+  } | null>(null);
+
+  async function loadMangaLayerCanvas(
+    layer: ImageLayer,
+  ): Promise<HTMLCanvasElement | null> {
+    let url: string | null = null;
+    let objectUrl: string | null = null;
+    if (layer.source.type === "server") {
+      url = layer.source.imageUrl;
+    } else {
+      const blob = await getAssetLocal(layer.source.assetId).catch(() => null);
+      if (blob) {
+        objectUrl = URL.createObjectURL(blob);
+        url = objectUrl;
+      }
+    }
+    if (!url) return null;
+    const img = new Image();
+    img.src = url;
+    try {
+      await img.decode();
+    } catch {
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+      return null;
+    }
+    const canvas = document.createElement("canvas");
+    canvas.width = img.naturalWidth || layer.naturalWidth;
+    canvas.height = img.naturalHeight || layer.naturalHeight;
+    canvas.getContext("2d")?.drawImage(img, 0, 0);
+    if (objectUrl) URL.revokeObjectURL(objectUrl);
+    return canvas;
+  }
+
+  async function openMangaPanelEdit(doc: MangaDocument, panel: PanelGroup) {
+    const page = doc.pages.find((pg) =>
+      pg.panels.some((pn) => pn.id === panel.id),
+    );
+    if (!page) return;
+    const imageLayers = panel.layers.filter(
+      (l): l is ImageLayer => l.kind === "image",
+    );
+    const canvases = await Promise.all(imageLayers.map(loadMangaLayerCanvas));
+    const order: number[] = [];
+    const data = new Map<number, DrawLayerData>();
+    const layerIdByProcessId = new Map<number, string | null>();
+    const origCanvasByProcessId = new Map<number, HTMLCanvasElement>();
+    imageLayers.forEach((layer, i) => {
+      const id = drawLayerSeqRef.current++;
+      const canvas = canvases[i] ?? null;
+      order.push(id);
+      layerIdByProcessId.set(id, layer.id);
+      if (canvas) origCanvasByProcessId.set(id, canvas);
+      const quad = [
+        affineApply(layer.affine, 0, 0),
+        affineApply(layer.affine, layer.naturalWidth, 0),
+        affineApply(layer.affine, layer.naturalWidth, layer.naturalHeight),
+        affineApply(layer.affine, 0, layer.naturalHeight),
+      ];
+      data.set(id, {
+        stored: null,
+        cutout: canvas
+          ? { image: canvas, x: 0, y: 0, affine: { ...layer.affine } }
+          : null,
+        bbox: {
+          minX: Math.min(...quad.map((q) => q.x)),
+          minY: Math.min(...quad.map((q) => q.y)),
+          maxX: Math.max(...quad.map((q) => q.x)),
+          maxY: Math.max(...quad.map((q) => q.y)),
+        },
+        painted: layer.painted && canvas != null,
+        visible: layer.visible,
+        blend: layer.blend,
+        alpha: layer.alpha,
+        outline: layer.outline ? { ...layer.outline } : null,
+        contentVersion: layer.contentVersion,
+      });
+    });
+    if (order.length === 0) {
+      // No image layer yet: one blank layer to draw on. It
+      // only enters the document if it gets painted.
+      const id = drawLayerSeqRef.current++;
+      order.push(id);
+      layerIdByProcessId.set(id, null);
+      data.set(id, {
+        stored: null,
+        cutout: null,
+        bbox: null,
+        painted: false,
+        visible: true,
+        blend: "source-over",
+        alpha: 100,
+        outline: null,
+        contentVersion: 0,
+      });
+    }
+    mangaEditRef.current = {
+      doc,
+      pageId: page.id,
+      panel,
+      layerIdByProcessId,
+      origCanvasByProcessId,
+    };
+    setMangaEditActive(true);
+    drawLayerOrderRef.current = order;
+    drawLayerDataRef.current = data;
+    drawActiveLayerRef.current = order[order.length - 1] as number;
+    drawBBoxRef.current =
+      data.get(drawActiveLayerRef.current)?.bbox ?? null;
+    drawThumbsRef.current = new Map(order.map((id) => [id, null]));
+    drawOutlineCacheRef.current.clear();
+    drawSourceInitPendingRef.current = false;
+    panelOriginRef.current = { x: 0, y: 0 };
+    setPanelOrigin({ x: 0, y: 0 });
+    setPanelMask(panel.frame.points.map((pt) => ({ ...pt })));
+    setDrawNatural({ w: page.width, h: page.height });
+    const cap = panelCapacityNeeded({
+      w: Math.max(page.width, panelLogicalSize(panel.frame.points, { w: page.width, h: page.height }).w),
+      h: Math.max(page.height, panelLogicalSize(panel.frame.points, { w: page.width, h: page.height }).h),
+    });
+    panelCapacityRef.current = cap;
+    setPanelCapacity(cap);
+    setDrawPainted([...data.values()].some((d) => d.painted));
+    syncDrawLayerUI();
+    switchTab("process");
+  }
+
+  // Write the process layers back into the document (local
+  // only) and return to the manga pane. Discard skips the
+  // write-back; the document in IndexedDB is untouched.
+  async function finishMangaPanelEdit(save: boolean) {
+    const session = mangaEditRef.current;
+    if (!session) return;
+    mangaEditRef.current = null;
+    setMangaEditActive(false);
+    setMangaReturn({ docId: session.doc.id, panelId: session.panel.id });
+    if (save) {
+      stashActiveDrawLayer();
+      const origin = panelOriginRef.current;
+      const origById = new Map(session.panel.layers.map((l) => [l.id, l]));
+      const edited: MangaLayer[] = [];
+      for (const pid of drawLayerOrderRef.current) {
+        const d = drawLayerDataRef.current.get(pid);
+        if (!d) continue;
+        const origId = session.layerIdByProcessId.get(pid) ?? null;
+        const orig =
+          origId != null ? (origById.get(origId) as ImageLayer | undefined) : undefined;
+        const base = {
+          id: orig?.id ?? `layer-${Date.now().toString(36)}-${pid}`,
+          name: orig?.name ?? "画像",
+          visible: d.visible,
+          blend: d.blend,
+          alpha: d.alpha,
+          outline: d.outline ? { ...d.outline } : null,
+          contentVersion: Math.max(d.contentVersion, orig?.contentVersion ?? 1),
+        };
+        if (
+          d.cutout &&
+          orig &&
+          session.origCanvasByProcessId.get(pid) === d.cutout.image
+        ) {
+          // Untouched bitmap: affine-only edit. A server
+          // reference stays a server reference (no upload);
+          // a local asset keeps its asset id.
+          const m = d.cutout.affine;
+          edited.push({
+            ...orig,
+            ...base,
+            affine: {
+              a: m.a,
+              b: m.b,
+              c: m.c,
+              d: m.d,
+              e: m.e + m.a * d.cutout.x + m.c * d.cutout.y - origin.x,
+              f: m.f + m.b * d.cutout.x + m.d * d.cutout.y - origin.y,
+            },
+            painted: d.painted,
+          });
+          continue;
+        }
+        // Pixel-edited / new / merged: materialize the bitmap
+        // as a local asset. Unpainted blanks never enter.
+        let stored = d.stored;
+        if (!stored && d.cutout) {
+          const c = document.createElement("canvas");
+          c.width = panelCapacityRef.current.w;
+          c.height = panelCapacityRef.current.h;
+          const ctx = c.getContext("2d");
+          if (ctx) drawInactiveLayerData(ctx, d);
+          stored = cropLayerImage(c, d.bbox);
+        }
+        if (!stored || !d.painted) {
+          if (orig && !d.painted) {
+            // Painted away to nothing: keep the layer shell
+            // as an empty local asset only if it had pixels
+            // before; a never-painted layer is dropped.
+            if (!orig.painted) continue;
+          } else if (!orig) {
+            continue;
+          }
+          if (!stored) continue;
+        }
+        const assetId = `asset:${session.doc.id}:${base.id}:${Date.now().toString(36)}`;
+        const blob = await new Promise<Blob | null>((resolve) =>
+          stored.image.toBlob(resolve, "image/png"),
+        );
+        if (blob) await putAssetLocal(assetId, blob).catch(() => {});
+        const layer: ImageLayer = {
+          ...base,
+          kind: "image",
+          source: { type: "local", assetId, sourceRef: null },
+          naturalWidth: stored.w,
+          naturalHeight: stored.h,
+          affine: {
+            a: 1,
+            b: 0,
+            c: 0,
+            d: 1,
+            e: stored.x - origin.x,
+            f: stored.y - origin.y,
+          },
+          painted: true,
+        };
+        edited.push(
+          orig ? { ...markLayerPixelEdited(orig, assetId), ...layer, source: { type: "local", assetId, sourceRef: orig.source.type === "server" ? orig.source.ref : orig.source.sourceRef } } : layer,
+        );
+      }
+      // Re-insert text / effect-lines layers at their
+      // original stack positions (clamped): they were never
+      // process layers, and must not vanish on write-back.
+      session.panel.layers.forEach((layer, index) => {
+        if (layer.kind !== "image") {
+          edited.splice(Math.min(index, edited.length), 0, layer);
+        }
+      });
+      const mask = useProcessStore.getState().panelMask;
+      const framePoints = mask
+        ? (mask.map((pt) => ({
+            x: pt.x - origin.x,
+            y: pt.y - origin.y,
+          })) as LayerQuad)
+        : session.panel.frame.points;
+      const nextPanel: PanelGroup = {
+        ...session.panel,
+        frame: { ...session.panel.frame, points: framePoints },
+        layers: edited.slice(0, 10),
+        contentVersion: session.panel.contentVersion + 1,
+      };
+      const page = session.doc.pages.find((pg) => pg.id === session.pageId);
+      if (page) {
+        const nextDoc = replacePage(
+          session.doc,
+          replacePanel(page, nextPanel),
+        );
+        // Local write-back; dirty = newer than the server
+        // snapshot (explicit save is phase 4).
+        await saveDocumentLocal(nextDoc, true).catch(() => {});
+      }
+    }
+    processModifiedRef.current = false;
+    exitBypassRef.current = true;
+    switchTab("manga");
   }
   // The process pane's current image as a server reference
   // for "現在の画像から1コマ" document creation.
@@ -3836,6 +4149,7 @@ export function App() {
             ? `saved:${processSource.savedId}`
             : "none";
   useEffect(() => {
+    if (mangaEditRef.current) return;
     if (drawSourceRef.current === processSourceIdentity) return;
     drawSourceRef.current = processSourceIdentity;
     drawDrawingRef.current = false;
@@ -4570,6 +4884,7 @@ export function App() {
   // after a newer reset finds its layer record gone and drops
   // out.
   function initDrawSourceLayer() {
+    if (mangaEditRef.current) return;
     if (!drawSourceInitPendingRef.current) return;
     const id = drawActiveLayerRef.current;
     const data = drawLayerDataRef.current.get(id);
@@ -6539,9 +6854,11 @@ export function App() {
     setLayerOpen(false);
     setCropOpen(false);
     setDownloadOpen(false);
-    setPanelMask(null);
-    panelOriginRef.current = { x: 0, y: 0 };
-    setPanelOrigin({ x: 0, y: 0 });
+    if (!mangaEditRef.current) {
+      setPanelMask(null);
+      panelOriginRef.current = { x: 0, y: 0 };
+      setPanelOrigin({ x: 0, y: 0 });
+    }
     setColorPickerOpen(false);
     setDrawTypeOpen(false);
     setBlendPopupOpen(false);
@@ -6553,8 +6870,16 @@ export function App() {
     setCropSizeOpen(false);
     setMaskBlurPopupOpen(false);
     processLogic.switchDrawTool("pen");
-    resetDrawLayer();
-    if (processDrawEntryRef.current) {
+    if (mangaEditRef.current) {
+      // Group edit: layers / mask / natural size were
+      // installed by openMangaPanelEdit; open on the layer
+      // tool so the panel frame + layer stack are visible.
+      setLayerOpen(true);
+      syncDrawLayerUI();
+    } else {
+      resetDrawLayer();
+    }
+    if (processDrawEntryRef.current && !mangaEditRef.current) {
       // The blank layer is added above the image layer once
       // the source image has loaded into it (keim
       // 2026-12-15); adding now would make the blank layer
@@ -6566,7 +6891,7 @@ export function App() {
     // may have resized it during the previous visit, and
     // the identity check in the sizing effect would
     // otherwise keep the old size (keim 2026-12-14).
-    {
+    if (!mangaEditRef.current) {
       const sizingUrl = processSource?.imageUrl ?? processSource?.displayUrl;
       if (sizingUrl) {
         const img = new Image();
@@ -6612,7 +6937,7 @@ export function App() {
     if (cropDragRef.current?.active) cancelCropDrag();
     cropDragRef.current = null;
     processLogic.closeFilterSession();
-    resetDrawLayer();
+    if (!mangaEditRef.current) resetDrawLayer();
   }
 
   function onEnterInpaintPane() {
@@ -11974,11 +12299,14 @@ export function App() {
           </section>
         )}
 
-        {tab === "process" && <ProcessPane ctx={{ logic: processLogic, createEditedJob, editorCanSaveEdited, editorSource, ensurePanelCapacity, estimateDepth, imageNamePlate, inpaintPrompt, lamaInpaint, onProcessBackButton, openMangaPane, processZoom, removeBg, saveEditedFromProcessPane, sdInpaint, switchTab, prompt, setTextTarget, exitBypassRef }} />}
+        {tab === "process" && <ProcessPane ctx={{ logic: processLogic, createEditedJob, editorCanSaveEdited: editorCanSaveEdited && !mangaEditActive, mangaEdit: mangaEditActive ? { save: () => void finishMangaPanelEdit(true), discard: () => void finishMangaPanelEdit(false) } : null, editorSource, ensurePanelCapacity, estimateDepth, imageNamePlate, inpaintPrompt, lamaInpaint, onProcessBackButton, openMangaPane, processZoom, removeBg, saveEditedFromProcessPane, sdInpaint, switchTab, prompt, setTextTarget, exitBypassRef }} />}
         {tab === "manga" && (
           <MangaPane
             onBack={() => switchTab("process")}
             currentImage={mangaCurrentImage}
+            onEditPanel={(doc, panel) => void openMangaPanelEdit(doc, panel)}
+            initialDocId={mangaReturn?.docId ?? null}
+            initialPanelId={mangaReturn?.panelId ?? null}
           />
         )}
         {tab === "inpaint" && (

@@ -161,6 +161,11 @@ async function renderPanelComposite(panel: PanelGroup): Promise<Blob | null> {
 export function MangaPane(props: {
   onBack: () => void;
   currentImage: MangaCurrentImage;
+  // Phase 2: expand the selected PanelGroup into the
+  // process pane (App owns the mapping / write-back).
+  onEditPanel: (doc: MangaDocument, panel: PanelGroup) => void;
+  initialDocId?: string | null;
+  initialPanelId?: string | null;
 }) {
   const [docs, setDocs] = useState<StoredDocument[]>([]);
   const [doc, setDoc] = useState<MangaDocument | null>(null);
@@ -185,7 +190,12 @@ export function MangaPane(props: {
       const stored = await listDocumentsLocal().catch(() => []);
       if (cancelled) return;
       setDocs(stored);
-      if (stored[0]) setDoc(stored[0].doc);
+      const initial =
+        stored.find((d) => d.doc.id === props.initialDocId) ?? stored[0];
+      if (initial) {
+        setDoc(initial.doc);
+        if (props.initialPanelId) setSelectedPanelId(props.initialPanelId);
+      }
       setLoaded(true);
     })();
     return () => {
@@ -533,7 +543,9 @@ export function MangaPane(props: {
           data-manga-dirty="true"
           className="shrink-0 text-xs text-[var(--dim)]"
         >
-          ローカル保持
+          {docs.find((d) => d.doc.id === doc?.id)?.dirty
+            ? "未送信（ローカル保持）"
+            : "ローカル保持"}
         </span>
       </div>
 
@@ -695,6 +707,21 @@ export function MangaPane(props: {
           style={{ height: "2.75rem", minHeight: "2.75rem" }}
         >
           コマ追加
+        </button>
+        <button
+          type="button"
+          aria-label="コマ編集"
+          disabled={!selectedPanel || !doc}
+          onClick={() => {
+            if (doc && selectedPanel) {
+              flushPendingSave();
+              props.onEditPanel(doc, selectedPanel);
+            }
+          }}
+          className={toolbarButton}
+          style={{ height: "2.75rem", minHeight: "2.75rem" }}
+        >
+          コマ編集
         </button>
         <button
           type="button"
