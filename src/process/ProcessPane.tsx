@@ -1380,7 +1380,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                 type="button"
                 aria-label="Editorに戻る"
                 onClick={() => onProcessBackButton()}
-                className="absolute right-2 top-2 z-[19] flex items-center justify-center rounded-full border border-[var(--border)] bg-[var(--surface)] text-[var(--text)]"
+                className="absolute right-2 top-2 z-[19] flex items-center justify-center rounded-full border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] shadow-lg"
                 style={{ width: "3.375rem", height: "3.375rem", minHeight: "3.375rem" }}
               >
                 <svg

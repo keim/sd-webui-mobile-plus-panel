@@ -11880,10 +11880,13 @@ export function App() {
                   </span>
                 )}
               </button>
-              {/* Manga pane entry (keim 2026-12-21): round
-                  button overlaid on the prompt area's top
-                  right. The prompt button reserves right
-                  padding so its text never runs under it. */}
+              {/* Manga pane entry (keim 2026-12-21): floating
+                  round button overlaid on the prompt area's
+                  top right, black with a white glyph, same
+                  size and position as the process pane's
+                  back button. The prompt button reserves
+                  right padding so its text never runs
+                  under it. */}
               <button
                 type="button"
                 aria-label="漫画ペインを開く"
@@ -11891,13 +11894,11 @@ export function App() {
                   setProcessSource(editorSource);
                   switchTab("manga");
                 }}
-                className="absolute z-10 flex items-center justify-center rounded-full border border-[var(--border)] bg-[var(--surface)] text-[var(--text)]"
+                className="absolute right-2 top-2 z-10 flex items-center justify-center rounded-full bg-black text-white shadow-lg"
                 style={{
-                  right: "1.25rem",
-                  top: "0.875rem",
-                  width: "3rem",
-                  height: "3rem",
-                  minHeight: "3rem",
+                  width: "3.375rem",
+                  height: "3.375rem",
+                  minHeight: "3.375rem",
                 }}
               >
                 <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">

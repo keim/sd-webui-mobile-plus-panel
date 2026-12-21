@@ -810,14 +810,14 @@ export function MangaPane(props: {
       }}
     >
       {/* Back button: same position and dress as the process
-          pane's (keim 2026-12-21) — top-right round chevron,
-          lands on the Editor. The toolbar reserves right
-          padding so nothing runs under it. */}
+          pane's (keim 2026-12-21) — top-right floating round
+          chevron, lands on the Editor. The toolbar reserves
+          right padding so nothing runs under it. */}
       <button
         type="button"
         aria-label="Editorに戻る"
         onClick={props.onBack}
-        className="absolute right-2 top-2 z-[19] flex items-center justify-center rounded-full border border-[var(--border)] bg-[var(--surface)] text-[var(--text)]"
+        className="absolute right-2 top-2 z-[19] flex items-center justify-center rounded-full border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] shadow-lg"
         style={{ width: "3.375rem", height: "3.375rem", minHeight: "3.375rem" }}
       >
         <svg
