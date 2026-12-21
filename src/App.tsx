@@ -69,6 +69,41 @@ import {
   panelCapacityNeeded,
 } from "./geometry";
 import {
+  FIELD_PROPS,
+  RESIZE_MODES,
+  DENOISE_STEPS,
+  DENOISE_TICKS,
+  denoiseStepIndex,
+  SIZE_LANDSCAPE_ROW,
+  SIZE_PORTRAIT_COL,
+  MASK_BLUR_SIZES,
+  nearestStepIndex,
+  SRGB_TO_LINEAR,
+  linearToSrgbByte,
+  temperatureGains,
+  parseAspectPart,
+  calculateAspectSize,
+} from "./constants";
+import {
+  type Job,
+  MONO,
+  isActive,
+  phaseLabel,
+  phaseSince,
+  statusLabel,
+  BUTTON_PHASE_LABELS,
+  PHASE_SHORT,
+  fmtElapsed,
+  fmtTime,
+  modelLabel,
+} from "./format";
+import {
+  type WordDictionary,
+  type Candidate,
+  matchWordAtPosition,
+  findPromptTextMatch,
+} from "./textmatch";
+import {
   type TemplateRecord,
   type SettingsSnapshot,
   type PromptSnapshot,
@@ -95,78 +130,12 @@ import {
   computeStampPlacements,
 } from "./stamp";
 
-type Job = ApiResponse<"listJobs">["jobs"][number];
 type UploadImage = ApiResponse<"listUploadImages">["uploads"][number];
 // The Editor / Inpaint "current image" view: resolved locally
 // from the client's selection + imageInfo (the jobs/uploads
 // lists) — the same shape the retired server slot view had.
 type EditorSource = import("./types").EditorSourceView;
 type GenerationArgs = ApiRequest<"createJob">;
-
-// Input props (name / type / step / min / max / maxLength /
-// required) for the form fields, as plain literals (2026-11-27:
-// formerly the FIELDS snapshot generated from the zod contract;
-// the values are HTML input attributes and live here now).
-const FIELD_PROPS = {
-  saveTextSnippets: {
-    snippets: { name: "snippets", maxLength: 2000 },
-  },
-  createJob: {
-    prompt: { name: "prompt", minLength: 1, required: true, maxLength: 4000 },
-    negativePrompt: { name: "negativePrompt", maxLength: 4000 },
-    width: { name: "width", type: "number", step: 1, required: true, min: 64, max: 4096 },
-    height: { name: "height", type: "number", step: 1, required: true, min: 64, max: 4096 },
-    seed: { name: "seed", type: "number", step: 1, min: 0, max: 4294967295 },
-    steps: { name: "steps", type: "number", step: 1, required: true, min: 1, max: 150 },
-    cfg: { name: "cfg", type: "number", step: "any", required: true, min: 0, max: 30 },
-    denoisingStrength: { name: "denoisingStrength", type: "number", step: "any", min: 0, max: 1 },
-  },
-} as const;
-// Pane keys. There is no tab bar and no flick navigation: the
-// Editor pane is the hub, and panes are reached only through
-// in-pane controls (image tap → Inpaint, the parameter panel's
-// 「その他」 column → Parameter, the history panel's History
-// button → History, and the round 「<」 back buttons on the
-// other panes → Editor).
-// img2img resize modes (sdapi resize_mode values) as offered by
-// the Editor operation panel's selector: Cover = just resize
-// (stretch to cover the target size), Crop = crop and resize,
-// Contain = resize and fill (whole image fits, bands filled),
-// Latent = just resize in latent space.
-const RESIZE_MODES = [
-  { value: 0, label: "Cover" },
-  { value: 1, label: "Crop" },
-  { value: 2, label: "Contain" },
-  { value: 3, label: "Latent" },
-] as const;
-
-// Denoise slider stops (keim spec 2026-12-13): coarse outside
-// 0.25..0.75, 0.025 steps inside that range. The slider is
-// index-based over this list; a stored value that is not a stop
-// (legacy saves) parks the thumb at the nearest stop and snaps
-// on the first move.
-const DENOISE_STEPS = [
-  0, 0.1, 0.2,
-  ...Array.from({ length: 21 }, (_, i) => (250 + 25 * i) / 1000),
-  0.8, 0.9, 1,
-];
-// Light-gray scale ticks drawn on the denoise slider track
-// (keim spec 2026-12-12).
-const DENOISE_TICKS = [0.1, 0.3, 0.4, 0.5, 0.6, 0.7, 0.9];
-function denoiseStepIndex(value: string): number {
-  const v = Number(value);
-  if (!Number.isFinite(v)) return DENOISE_STEPS.indexOf(0.5);
-  let best = 0;
-  let bestDiff = Infinity;
-  DENOISE_STEPS.forEach((stop, i) => {
-    const diff = Math.abs(stop - v);
-    if (diff < bestDiff) {
-      bestDiff = diff;
-      best = i;
-    }
-  });
-  return best;
-}
 
 type PaneKey = "editor" | "text" | "preview" | "inpaint" | "parameters" | "history" | "process" | "detail";
 
@@ -391,111 +360,6 @@ function ToggleSetting(props: {
       </button>
     </div>
   );
-}
-
-// Button layout for the size selector, ported from SD WebUI Mobile
-// Plus (scripts/panel.html #sspp-size-selector, style.css
-// .sspp-size-aspect-grid): a 7-column grid whose top row holds the
-// landscape ratios and whose left column holds the portrait ratios;
-// the remaining wide area (columns 2–7, rows 2–7) is the ratio
-// preview canvas. The grid has 7 rows — there is no FREE/custom
-// button or placeholder cell: hand-editing the width/height inputs
-// simply clears both the aspect-ratio and the pixel-count
-// selections. The `sub` values are the original's second label
-// lines.
-const SIZE_LANDSCAPE_ROW: { key: string; sub?: string }[] = [
-  { key: "1:1" },
-  { key: "5:4" },
-  { key: "4:3", sub: "Standard" },
-  { key: "√2:1" },
-  { key: "3:2", sub: "Film" },
-  { key: "16:9", sub: "Full HD" },
-  { key: "21:9", sub: "Cinema" },
-];
-const SIZE_PORTRAIT_COL: { key: string; sub?: string }[] = [
-  { key: "4:5", sub: "Instagram" },
-  { key: "3:4" },
-  { key: "1:√2" },
-  { key: "2:3" },
-  { key: "9:16" },
-  { key: "9:21", sub: "SmartPhone" },
-];
-
-const MASK_BLUR_SIZES: number[] = [0, 1, 2, 3, 4, 5, 6, 8, 10, 12, 14, 16];
-
-// Index of the stepped-slider stop nearest to a saved value
-// (saved settings can hold values between stops; the slider
-// snaps to a stop on the first change).
-function nearestStepIndex(sizes: number[], value: number): number {
-  let best = 0;
-  let bestDist = Infinity;
-  sizes.forEach((s, i) => {
-    const d = Math.abs(s - value);
-    if (d < bestDist) {
-      bestDist = d;
-      best = i;
-    }
-  });
-  return best;
-}
-
-// Color-temperature channel gains for a -100..100 slider value
-// (positive = warm). The single definition shared by the CSS
-// preview (an SVG feColorMatrix), the eyedropper and — mirrored
-// in Python — the save path in workbench_backend.py.
-// sRGB <-> linear conversion for the focus-depth
-// vignetting (applied in linear space, like real light
-// falloff). The forward table is exact sRGB EOTF; the
-// inverse is the exact sRGB OETF with clamping.
-const SRGB_TO_LINEAR: readonly number[] = (() => {
-  const table: number[] = [];
-  for (let i = 0; i < 256; i++) {
-    const c = i / 255;
-    table.push(c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4));
-  }
-  return table;
-})();
-function linearToSrgbByte(v: number): number {
-  const c = v <= 0.0031308 ? 12.92 * v : 1.055 * Math.pow(v, 1 / 2.4) - 0.055;
-  return Math.max(0, Math.min(255, Math.round(c * 255)));
-}
-
-function temperatureGains(t: number): { r: number; g: number; b: number } {
-  const k = Math.max(-100, Math.min(100, t)) / 100;
-  return { r: 1 + 0.25 * k, g: 1 + 0.05 * k, b: 1 - 0.25 * k };
-}
-
-// One side of an aspect ratio key ("W:H"): the token "√2" stands
-// for the approximation 1.414 in every pixel calculation.
-function parseAspectPart(part: string): number {
-  return part === "√2" ? 1.414 : Number(part);
-}
-
-// Port of SizeSelector._calculateAspectSize (SD WebUI Mobile Plus
-// size_selector.js): given the pixel count (squareWidth), the block
-// size, and the aspect ratio key ("W:H"), compute the dimensions.
-// Returns null when the block size is empty, non-numeric, or <= 0 —
-// the original's guard in _applyAspectSelection, in which case the
-// caller must not recalculate.
-function calculateAspectSize(
-  sizeKey: string,
-  pixelSize: number,
-  blockSizeText: string,
-): { w: number; h: number } | null {
-  const blockSize = Number.parseInt(blockSizeText, 10);
-  if (!Number.isFinite(blockSize) || blockSize <= 0) return null;
-  if (!Number.isFinite(pixelSize) || pixelSize <= 0) return null;
-  const parts = sizeKey.split(":");
-  const widthRatio = parseAspectPart(parts[0] ?? "");
-  const heightRatio = parseAspectPart(parts[1] ?? "");
-  if (!Number.isFinite(widthRatio) || !Number.isFinite(heightRatio) || heightRatio === 0) {
-    return null;
-  }
-  const area = pixelSize * pixelSize;
-  const aspectRatio = widthRatio / heightRatio;
-  const w = Math.max(blockSize, Math.round(Math.sqrt(area * aspectRatio) / blockSize) * blockSize);
-  const h = Math.max(blockSize, Math.round(Math.sqrt(area / aspectRatio) / blockSize) * blockSize);
-  return { w, h };
 }
 
 // Port of SizeSelector._renderAspectPreview (SD WebUI Mobile Plus
@@ -766,81 +630,6 @@ function drawAspectPreview(
 }
 
 
-const MONO = "font-mono tabular-nums";
-
-function isActive(job: Job): boolean {
-  return job.status === "queued" || job.status === "running";
-}
-
-const PHASE_LABELS: Record<string, string> = {
-  agent_starting: "エージェント起動中",
-  connecting: "接続中",
-  preparing: "準備中",
-  generating: "画像生成中",
-  saving: "保存中",
-};
-
-function phaseLabel(job: Job): string | null {
-  if (job.phase == null) return null;
-  return PHASE_LABELS[job.phase] ?? null;
-}
-
-function phaseSince(job: Job): string {
-  return job.phaseUpdatedAt ?? job.createdAt;
-}
-
-function statusLabel(job: Job): string {
-  switch (job.status) {
-    case "queued":
-      return "キュー待ち";
-    case "running":
-      return "生成中";
-    case "completed":
-      return "完了";
-    case "failed": {
-      const p = phaseLabel(job);
-      return p ? `失敗（${p}）` : "失敗";
-    }
-  }
-}
-
-// Short phase names for the generate button's status label (the
-// history rows keep the long PHASE_LABELS wording).
-// The generate button's own phase wording (keim
-// 2026-12-09): shorter than PHASE_LABELS, which the file
-// list rows keep.
-const BUTTON_PHASE_LABELS: Record<string, string> = {
-  agent_starting: "起動中",
-  connecting: "接続中",
-  preparing: "準備中",
-  generating: "生成中",
-  saving: "保存中",
-};
-
-const PHASE_SHORT: Record<string, string> = {
-  agent_starting: "起動",
-  connecting: "接続",
-  preparing: "準備",
-  generating: "生成",
-  saving: "保存",
-};
-
-function fmtElapsed(fromIso: string, now: number): string {
-  const sec = Math.max(0, Math.floor((now - new Date(fromIso).getTime()) / 1000));
-  const m = Math.floor(sec / 60);
-  const s = sec % 60;
-  return m > 0 ? `${m}分${s}秒` : `${s}秒`;
-}
-
-function fmtTime(iso: string): string {
-  return new Date(iso).toLocaleString("ja-JP", {
-    month: "numeric",
-    day: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
-}
-
 
 // Display JPEG for an upload-library record (max 1280px on the
 // long edge, the same scale as a generation job's display JPEG),
@@ -883,93 +672,6 @@ async function fileToDisplayJpegBase64(file: File): Promise<string | null> {
   } catch {
     return null;
   }
-}
-
-// Display text for a job record's model field: records carry
-// the generation template's title, shown as-is.
-function modelLabel(key: string | null): string {
-  return key ?? "";
-}
-
-// --- Word prediction (port of SD WebUI Mobile Plus CandidateOperations) ---
-// dictionary[word][contextWord] = score (symmetric co-occurrence), plus
-// the special "__first__" key holding scores for prompt-leading words.
-type WordDictionary = Record<string, Record<string, number>>;
-type Candidate = {
-  word: string;
-  score: number;
-  tagDict?: boolean;
-  via?: string;
-  // Registered snippet (keim 2026-12-20): shown ahead of the
-  // prediction candidates with a light-gray background.
-  snippet?: boolean;
-};
-
-// Port of UIController._matchWordAtPosition: finds the word token at
-// `position` in `text`; directionFlag -1 searches backwards (the token
-// ending at or before the position).
-function matchWordAtPosition(
-  text: string,
-  position: number,
-  directionFlag = 0,
-): { start: number; end: number } | null {
-  const re = /[^\s,():{}\[\]<>\/]+|:\s*[\d.]+/g;
-  let prevStart = 0;
-  let prevEnd = 0;
-  const pos = Math.max(0, Math.min(position + directionFlag, text.length));
-  let match: RegExpExecArray | null;
-  while ((match = re.exec(text)) !== null) {
-    const start = match.index;
-    const end = start + match[0].length;
-    if (pos <= end) {
-      if (start <= pos) return { start, end };
-      if (directionFlag < 0) return { start: prevStart, end: prevEnd };
-      if (directionFlag > 0) return { start, end };
-      return null;
-    }
-    prevStart = start;
-    prevEnd = end;
-  }
-  return directionFlag < 0 ? { start: prevStart, end: prevEnd } : null;
-}
-
-// --- Text snippets (port of SD WebUI Mobile Plus TextSelector) ---
-// Flexible prompt matching: separator spelling (commas / whitespace)
-// is normalized away, and a ":n" emphasis weight inside the snippet
-// matches whether the prompt carries it or not. Ports of
-// TextSelector._escapeRegExp / _buildFlexibleSearchPattern /
-// _buildPromptTextRegex / _findPromptTextMatch.
-function escapeRegExp(text: string): string {
-  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
-function buildFlexibleSearchPattern(text: string): string {
-  return text
-    .split(/(__SSPP_OPTIONAL_EMPHASIS__|[,\s]+)/)
-    .filter((part) => part !== "")
-    .map((part) => {
-      if (part === "__SSPP_OPTIONAL_EMPHASIS__") return "(?:\\s*:\\s*[\\d.]+)?";
-      return /[ ,\s]+/.test(part) ? "[,\\s]+" : escapeRegExp(part);
-    })
-    .join("");
-}
-
-function buildPromptTextRegex(text: string): RegExp | null {
-  const trimmedText = (text || "").trim();
-  if (trimmedText === "") return null;
-  const pattern = buildFlexibleSearchPattern(
-    trimmedText.replace(/:\s*[\d.]+(?=\s*[)>])/g, "__SSPP_OPTIONAL_EMPHASIS__"),
-  );
-  return new RegExp(pattern);
-}
-
-function findPromptTextMatch(
-  promptValue: string,
-  text: string,
-): RegExpExecArray | null {
-  const searchPattern = buildPromptTextRegex(text);
-  if (!searchPattern) return null;
-  return searchPattern.exec(promptValue);
 }
 
 export function App() {
