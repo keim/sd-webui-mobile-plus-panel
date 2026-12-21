@@ -60,6 +60,24 @@ export type BalloonSpec = {
   // layer stretches only the balloon, which is how the
   // margin around the text is adjusted.
 };
+// Effect-lines layer spec (manga phase 5): concentration /
+// speed lines, parameters only — the bitmap is a transparent
+// cache regenerated from this spec, like the text layer.
+export type DrawEffectSpec = {
+  effect: "concentration" | "speed";
+  // Layer rect in page coordinates (lines fill this rect).
+  rect: DrawBBox;
+  // Concentration center (page coords); defaults to rect center.
+  center: { x: number; y: number } | null;
+  // Speed-line flow direction.
+  direction: "left" | "right" | "up" | "down";
+  // Line count across the rect (concentration: around circle).
+  density: number;
+  // Concentration: blank radius around the center (page px).
+  innerRadius: number;
+  lineWidth: number;
+  color: string;
+};
 export type DrawTextSpec = {
   params: TextLayerParams;
   html: string;
@@ -94,6 +112,9 @@ export type DrawLayerData = {
   // rasterizes the layer and clears this (it becomes an
   // ordinary image layer).
   text?: DrawTextSpec | null;
+  // Non-null = effect-lines layer (phase 5), same contract
+  // as `text`: bitmap is a regenerable transparent cache.
+  effect?: DrawEffectSpec | null;
 };
 // Layer blend modes (value = canvas globalCompositeOperation;
 // the CSS mix-blend-mode name is the same except source-over,

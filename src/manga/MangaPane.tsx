@@ -47,6 +47,10 @@ import { api } from "../api";
 import type { MangaDocumentListItem } from "../types";
 import { loadDocumentFromServer, saveDocumentToServer } from "./serverSync";
 import { outlineBitmap, renderTextBitmap } from "./textRender";
+import { renderEffectBitmap } from "./effectRender";
+import { effectSpecOf } from "./model";
+import { importGenerationJson } from "./importJson";
+import { bytesToBase64 } from "../api";
 
 export type MangaCurrentImage = {
   ref: ServerImageRef;
@@ -162,11 +166,89 @@ async function renderPanelComposite(
       } else {
         ctx.drawImage(bmp, tb.minX, tb.minY);
       }
+    } else if (layer.kind === "effect_lines") {
+      const { canvas: bmp, bbox: eb } = renderEffectBitmap(
+        effectSpecOf(layer, bbox),
+      );
+      if (layer.outline?.enabled) {
+        const { canvas: outlined, dx, dy } = outlineBitmap(bmp, layer.outline);
+        ctx.drawImage(outlined, eb.minX + dx, eb.minY + dy);
+      } else {
+        ctx.drawImage(bmp, eb.minX, eb.minY);
+      }
     }
     ctx.restore();
   }
   ctx.restore();
   return new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
+}
+
+// Whole-page export composite (phase 5): white page, panels
+// in paint order (composite + frame line; frameless panels
+// draw no line), then pageLayers on top.
+async function renderPageExport(
+  doc: MangaDocument,
+  page: MangaPage,
+): Promise<HTMLCanvasElement> {
+  const canvas = document.createElement("canvas");
+  canvas.width = page.width;
+  canvas.height = page.height;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return canvas;
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, page.width, page.height);
+  for (const panel of page.panels) {
+    const blob = await renderPanelComposite(doc.id, panel);
+    const bbox = frameBBox(panel.frame);
+    if (blob) {
+      const url = URL.createObjectURL(blob);
+      const img = await loadImage(url);
+      if (img) {
+        ctx.drawImage(img, bbox.minX, bbox.minY, bbox.maxX - bbox.minX, bbox.maxY - bbox.minY);
+      }
+      URL.revokeObjectURL(url);
+    }
+    if (panel.frame.style !== "none") {
+      ctx.beginPath();
+      panel.frame.points.forEach((pt, i) => {
+        if (i === 0) ctx.moveTo(pt.x, pt.y);
+        else ctx.lineTo(pt.x, pt.y);
+      });
+      ctx.closePath();
+      ctx.strokeStyle = "#000000";
+      ctx.lineWidth = 3;
+      ctx.stroke();
+    }
+  }
+  for (const layer of page.pageLayers) {
+    if (!layer.visible) continue;
+    ctx.save();
+    ctx.globalAlpha = layer.alpha / 100;
+    ctx.globalCompositeOperation = layer.blend as GlobalCompositeOperation;
+    if (layer.kind === "text") {
+      const { canvas: bmp, bbox: tb } = renderTextBitmap({
+        params: layer.params,
+        html: layer.html,
+        rect: layer.rect,
+        balloon: layer.balloon,
+      });
+      ctx.drawImage(bmp, tb.minX, tb.minY);
+    } else if (layer.kind === "effect_lines") {
+      const { canvas: bmp, bbox: eb } = renderEffectBitmap(
+        effectSpecOf(layer, { minX: 0, minY: 0, maxX: page.width, maxY: page.height }),
+      );
+      ctx.drawImage(bmp, eb.minX, eb.minY);
+    } else if (layer.kind === "image") {
+      const img = await layerBitmap(doc.id, "_page", layer);
+      if (img) {
+        const m = layer.affine;
+        ctx.transform(m.a, m.b, m.c, m.d, m.e, m.f);
+        ctx.drawImage(img, 0, 0);
+      }
+    }
+    ctx.restore();
+  }
+  return canvas;
 }
 
 export function MangaPane(props: {
@@ -181,6 +263,19 @@ export function MangaPane(props: {
   const [docs, setDocs] = useState<StoredDocument[]>([]);
   const [doc, setDoc] = useState<MangaDocument | null>(null);
   const [selectedPanelId, setSelectedPanelId] = useState<string | null>(null);
+  const [pageIndex, setPageIndex] = useState(0);
+  const [importOpen, setImportOpen] = useState(false);
+  const [importText, setImportText] = useState("");
+  const [importMessage, setImportMessage] = useState<string | null>(null);
+  const [exporting, setExporting] = useState(false);
+  // Page-wide undo (phase 5): document snapshots taken in
+  // this pane, coalesced so a drag is one step. Process-pane
+  // (in-panel) edits write back as a fresh document load and
+  // are outside this history.
+  const undoStackRef = useRef<string[]>([]);
+  const redoStackRef = useRef<string[]>([]);
+  const lastSnapshotAtRef = useRef(0);
+  const [, setHistoryTick] = useState(0);
   const [composites, setComposites] = useState<Record<string, Composite>>({});
   const [loaded, setLoaded] = useState(false);
   // Server save / open (phase 4): explicit actions only, no
@@ -200,7 +295,8 @@ export function MangaPane(props: {
   const docRef = useRef<MangaDocument | null>(null);
   docRef.current = doc;
 
-  const page: MangaPage | null = doc?.pages[0] ?? null;
+  const page: MangaPage | null =
+    doc?.pages[Math.min(pageIndex, Math.max(0, doc.pages.length - 1))] ?? null;
   const selectedPanel =
     page?.panels.find((p) => p.id === selectedPanelId) ?? null;
 
@@ -247,6 +343,20 @@ export function MangaPane(props: {
   useEffect(() => {
     if (!doc || !loaded) return;
     if (JSON.stringify(doc) === persistedJsonRef.current) return;
+    if (persistedJsonRef.current) {
+      const prev = JSON.parse(persistedJsonRef.current) as MangaDocument;
+      const nowMs = Date.now();
+      if (prev.id === doc.id && nowMs - lastSnapshotAtRef.current > 800) {
+        undoStackRef.current = [...undoStackRef.current.slice(-49), persistedJsonRef.current];
+        redoStackRef.current = [];
+        lastSnapshotAtRef.current = nowMs;
+        setHistoryTick((t) => t + 1);
+      } else if (prev.id !== doc.id) {
+        undoStackRef.current = [];
+        redoStackRef.current = [];
+        setHistoryTick((t) => t + 1);
+      }
+    }
     if (pendingSaveRef.current && pendingSaveRef.current.id !== doc.id) {
       flushPendingSave();
     }
@@ -420,7 +530,9 @@ export function MangaPane(props: {
     const drag = dragRef.current;
     const currentDoc = docRef.current;
     if (!drag || drag.pointerId !== e.pointerId || !currentDoc) return;
-    const currentPage = currentDoc.pages[0];
+    const currentPage =
+      currentDoc.pages.find((pg) => pg.panels.some((pn) => pn.id === drag.panelId)) ??
+      currentDoc.pages[0];
     if (!currentPage) return;
     const scale = displayScale();
     const dxDisplay = e.clientX - drag.startClientX;
@@ -608,6 +720,80 @@ export function MangaPane(props: {
     }
   };
 
+  const undo = () => {
+    const prev = undoStackRef.current.pop();
+    if (!prev || !doc) return;
+    redoStackRef.current.push(JSON.stringify(doc));
+    setDoc(JSON.parse(prev) as MangaDocument);
+    setSelectedPanelId(null);
+    setHistoryTick((t) => t + 1);
+  };
+  const redo = () => {
+    const next = redoStackRef.current.pop();
+    if (!next || !doc) return;
+    undoStackRef.current.push(JSON.stringify(doc));
+    setDoc(JSON.parse(next) as MangaDocument);
+    setSelectedPanelId(null);
+    setHistoryTick((t) => t + 1);
+  };
+
+  const doImport = () => {
+    try {
+      const { doc: imported, warnings } = importGenerationJson(importText);
+      setDoc(imported);
+      setPageIndex(0);
+      setSelectedPanelId(null);
+      setImportOpen(false);
+      setImportText("");
+      setImportMessage(
+        warnings.length > 0
+          ? `取り込みました。注意: ${warnings.join(" / ")}`
+          : "取り込みました。",
+      );
+    } catch (e) {
+      setImportMessage(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const exportPage = async (format: "png" | "jpg") => {
+    if (!doc || !page || exporting) return;
+    setExporting(true);
+    try {
+      const flat = await renderPageExport(doc, page);
+      const blob = await new Promise<Blob | null>((resolve) =>
+        flat.toBlob(
+          resolve,
+          format === "jpg" ? "image/jpeg" : "image/png",
+          format === "jpg" ? 0.95 : undefined,
+        ),
+      );
+      if (!blob) return;
+      const base =
+        (doc.title || "manga").trim().replace(/[/\\]/g, "_") +
+        `-p${pageIndex + 1}`;
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `${base}.${format}`;
+      a.rel = "noopener";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 60000);
+      // Same downloaded-history recording as the process
+      // pane download (phase 5 judgment).
+      const buf = await blob.arrayBuffer();
+      await api
+        .recordDownload({
+          dataBase64: bytesToBase64(new Uint8Array(buf)),
+          fileName: `${base}.${format}`,
+        })
+        .catch(() => undefined);
+    } finally {
+      setExporting(false);
+    }
+  };
+
   const toolbarButton =
     "flex items-center justify-center rounded-full border border-[var(--border)] bg-[var(--surface)] px-3 text-sm text-[var(--text)] disabled:opacity-40";
   const scale = page ? displayScale() : 1;
@@ -619,7 +805,7 @@ export function MangaPane(props: {
       aria-label="漫画"
       className="relative grid h-full min-h-0 min-w-0"
       style={{
-        gridTemplateRows: "auto auto 1fr auto",
+        gridTemplateRows: "auto auto auto 1fr auto",
         gridTemplateColumns: "minmax(0, 1fr)",
       }}
     >
@@ -739,6 +925,127 @@ export function MangaPane(props: {
           >
             再試行
           </button>
+        </div>
+      )}
+
+      <div className="flex flex-wrap items-center gap-2 px-2 pb-2">
+        <button
+          type="button"
+          aria-label="生成JSONを取り込む"
+          onClick={() => setImportOpen((v) => !v)}
+          className={toolbarButton}
+          style={{ height: "2.75rem", minHeight: "2.75rem" }}
+        >
+          JSON取り込み
+        </button>
+        <button
+          type="button"
+          aria-label="ページをPNGで書き出し"
+          disabled={!doc || exporting}
+          onClick={() => void exportPage("png")}
+          className={toolbarButton}
+          style={{ height: "2.75rem", minHeight: "2.75rem" }}
+        >
+          PNG書き出し
+        </button>
+        <button
+          type="button"
+          aria-label="ページをJPGで書き出し"
+          disabled={!doc || exporting}
+          onClick={() => void exportPage("jpg")}
+          className={toolbarButton}
+          style={{ height: "2.75rem", minHeight: "2.75rem" }}
+        >
+          JPG書き出し
+        </button>
+        <button
+          type="button"
+          aria-label="元に戻す"
+          disabled={undoStackRef.current.length === 0}
+          onClick={undo}
+          className={toolbarButton}
+          style={{ height: "2.75rem", minHeight: "2.75rem" }}
+        >
+          元に戻す
+        </button>
+        <button
+          type="button"
+          aria-label="やり直す"
+          disabled={redoStackRef.current.length === 0}
+          onClick={redo}
+          className={toolbarButton}
+          style={{ height: "2.75rem", minHeight: "2.75rem" }}
+        >
+          やり直す
+        </button>
+        {doc && doc.pages.length > 1 && (
+          <>
+            <button
+              type="button"
+              aria-label="前のページ"
+              disabled={pageIndex <= 0}
+              onClick={() => { setPageIndex((i) => Math.max(0, i - 1)); setSelectedPanelId(null); }}
+              className={toolbarButton}
+              style={{ height: "2.75rem", minHeight: "2.75rem" }}
+            >
+              前ページ
+            </button>
+            <span data-manga-page-indicator="true" className="text-xs text-[var(--dim)]">
+              {pageIndex + 1} / {doc.pages.length}
+            </span>
+            <button
+              type="button"
+              aria-label="次のページ"
+              disabled={pageIndex >= doc.pages.length - 1}
+              onClick={() => { setPageIndex((i) => i + 1); setSelectedPanelId(null); }}
+              className={toolbarButton}
+              style={{ height: "2.75rem", minHeight: "2.75rem" }}
+            >
+              次ページ
+            </button>
+          </>
+        )}
+      </div>
+      {importOpen && (
+        <div className="grid gap-2 px-2 pb-2">
+          <textarea
+            aria-label="生成JSON入力"
+            value={importText}
+            onChange={(e) => setImportText(e.target.value)}
+            rows={6}
+            placeholder="生成JSON v1を貼り付け"
+            className="w-full border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-xs text-[var(--text)]"
+          />
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              aria-label="生成JSONを取り込み実行"
+              disabled={!importText.trim()}
+              onClick={doImport}
+              className={toolbarButton}
+              style={{ height: "2.75rem", minHeight: "2.75rem" }}
+            >
+              取り込む
+            </button>
+            <label className={toolbarButton} style={{ height: "2.75rem", minHeight: "2.75rem" }}>
+              ファイル選択
+              <input
+                type="file"
+                accept="application/json,.json"
+                aria-label="生成JSONファイル選択"
+                className="hidden"
+                onChange={(e) => {
+                  const f = e.target.files?.[0];
+                  if (f) void f.text().then(setImportText);
+                }}
+              />
+            </label>
+          </div>
+        </div>
+      )}
+      {importMessage && (
+        <div role="status" data-manga-import-message="true" className="px-2 pb-2 text-sm text-[var(--text)]">
+          {importMessage}
         </div>
       )}
 

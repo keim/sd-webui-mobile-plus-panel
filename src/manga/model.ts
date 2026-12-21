@@ -29,6 +29,7 @@ import {
   quadBBox,
   type AffineMatrix,
   type BalloonSpec,
+  type DrawEffectSpec,
   type DrawBBox,
   type TextLayerParams,
   type LayerQuad,
@@ -146,7 +147,7 @@ export type ImageLayer = LayerBase & {
   painted: boolean;
 };
 
-export type { BalloonSpec, TextLayerParams };
+export type { BalloonSpec, DrawEffectSpec, TextLayerParams };
 
 
 // Text + balloon are ONE layer (keim 2026-12-21): the balloon
@@ -163,12 +164,61 @@ export type TextLayer = LayerBase & {
   balloon: BalloonSpec | null;
 };
 
+// Parameters only (phase 5): the bitmap is regenerated from
+// the spec at composite time and never stored / uploaded.
 export type EffectLinesLayer = LayerBase & {
   kind: "effect_lines";
   effect: "concentration" | "speed";
   center?: QuadPoint;
   direction?: "left" | "right" | "up" | "down";
+  rect?: DrawBBox;
+  density?: number;
+  innerRadius?: number;
+  lineWidth?: number;
+  color?: string;
 };
+
+export const DEFAULT_EFFECT_SPEC: Omit<DrawEffectSpec, "rect"> = {
+  effect: "concentration",
+  center: null,
+  direction: "left",
+  density: 60,
+  innerRadius: 120,
+  lineWidth: 3,
+  color: "#000000",
+};
+
+export function effectSpecOf(layer: EffectLinesLayer, fallbackRect: DrawBBox): DrawEffectSpec {
+  return {
+    effect: layer.effect,
+    rect: layer.rect ?? fallbackRect,
+    center: layer.center ?? null,
+    direction: layer.direction ?? "left",
+    density: layer.density ?? DEFAULT_EFFECT_SPEC.density,
+    innerRadius: layer.innerRadius ?? DEFAULT_EFFECT_SPEC.innerRadius,
+    lineWidth: layer.lineWidth ?? DEFAULT_EFFECT_SPEC.lineWidth,
+    color: layer.color ?? DEFAULT_EFFECT_SPEC.color,
+  };
+}
+
+export function createEffectLinesLayer(
+  spec: DrawEffectSpec,
+  idGen: IdGen = defaultIdGen,
+  name = "効果線",
+): EffectLinesLayer {
+  return {
+    ...layerBase(idGen("layer"), name),
+    kind: "effect_lines",
+    effect: spec.effect,
+    center: spec.center ?? undefined,
+    direction: spec.direction,
+    rect: spec.rect,
+    density: spec.density,
+    innerRadius: spec.innerRadius,
+    lineWidth: spec.lineWidth,
+    color: spec.color,
+  };
+}
 
 export type Layer = ImageLayer | TextLayer | EffectLinesLayer;
 
@@ -462,6 +512,14 @@ export function translateLayer(layer: Layer, dx: number, dy: number): Layer {
         ...layer,
         center: layer.center
           ? { x: layer.center.x + dx, y: layer.center.y + dy }
+          : undefined,
+        rect: layer.rect
+          ? {
+              minX: layer.rect.minX + dx,
+              minY: layer.rect.minY + dy,
+              maxX: layer.rect.maxX + dx,
+              maxY: layer.rect.maxY + dy,
+            }
           : undefined,
       };
   }

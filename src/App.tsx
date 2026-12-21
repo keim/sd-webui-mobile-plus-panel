@@ -64,8 +64,11 @@ import {
   type MangaDocument,
   type PanelGroup,
   type TextLayer,
+  type EffectLinesLayer,
+  effectSpecOf,
 } from "./manga/model";
 import { renderTextBitmap, textBitmapBBox } from "./manga/textRender";
+import { renderEffectBitmap } from "./manga/effectRender";
 import {
   getAssetLocal,
   putAssetLocal,
@@ -1946,12 +1949,9 @@ export function App() {
       pg.panels.some((pn) => pn.id === panel.id),
     );
     if (!page) return;
-    // Image + text layers expand into process layers in
-    // stack order (phase 3); effect-lines ride along and
-    // are re-inserted on write-back.
-    const expandLayers = panel.layers.filter(
-      (l): l is ImageLayer | TextLayer => l.kind === "image" || l.kind === "text",
-    );
+    // Image + text + effect-lines layers expand into
+    // process layers in stack order (phases 3/5).
+    const expandLayers = panel.layers;
     const canvases = await Promise.all(
       expandLayers.map((l) =>
         l.kind === "image" ? loadMangaLayerCanvas(doc.id, panel.id, l) : Promise.resolve(null),
@@ -1990,6 +1990,34 @@ export function App() {
           outline: layer.outline ? { ...layer.outline } : null,
           contentVersion: layer.contentVersion,
           text: spec,
+        });
+        return;
+      }
+      if (layer.kind === "effect_lines") {
+        const spec = effectSpecOf(layer, {
+          minX: Math.min(...panel.frame.points.map((pt) => pt.x)),
+          minY: Math.min(...panel.frame.points.map((pt) => pt.y)),
+          maxX: Math.max(...panel.frame.points.map((pt) => pt.x)),
+          maxY: Math.max(...panel.frame.points.map((pt) => pt.y)),
+        });
+        const { canvas, bbox } = renderEffectBitmap(spec);
+        origCanvasByProcessId.set(id, canvas);
+        data.set(id, {
+          stored: null,
+          cutout: {
+            image: canvas,
+            x: 0,
+            y: 0,
+            affine: { a: 1, b: 0, c: 0, d: 1, e: bbox.minX, f: bbox.minY },
+          },
+          bbox,
+          painted: true,
+          visible: layer.visible,
+          blend: layer.blend,
+          alpha: layer.alpha,
+          outline: layer.outline ? { ...layer.outline } : null,
+          contentVersion: layer.contentVersion,
+          effect: spec,
         });
         return;
       }
@@ -2093,6 +2121,49 @@ export function App() {
         const origAny = origId != null ? origById.get(origId) : undefined;
         const orig =
           origAny?.kind === "image" ? origAny : undefined;
+        if (d.effect) {
+          // Effect-lines layer: parameters only. Placement
+          // (move/scale/rotate) folds the cutout affine into
+          // rect/center; lines re-render from the spec.
+          const spec = d.effect;
+          const place = (x: number, y: number) =>
+            d.cutout
+              ? affineApply(d.cutout.affine, x - spec.rect.minX, y - spec.rect.minY)
+              : { x, y };
+          const corners = [
+            place(spec.rect.minX, spec.rect.minY),
+            place(spec.rect.maxX, spec.rect.minY),
+            place(spec.rect.maxX, spec.rect.maxY),
+            place(spec.rect.minX, spec.rect.maxY),
+          ];
+          const center = spec.center ? place(spec.center.x, spec.center.y) : null;
+          edited.push({
+            id: origAny?.id ?? `layer-${Date.now().toString(36)}-${pid}`,
+            name: origAny?.name ?? "効果線",
+            visible: d.visible,
+            blend: d.blend,
+            alpha: d.alpha,
+            outline: d.outline ? { ...d.outline } : null,
+            contentVersion: Math.max(d.contentVersion, origAny?.contentVersion ?? 1),
+            kind: "effect_lines",
+            effect: spec.effect,
+            center: center
+              ? { x: center.x - origin.x, y: center.y - origin.y }
+              : undefined,
+            direction: spec.direction,
+            rect: {
+              minX: Math.min(...corners.map((c) => c.x)) - origin.x,
+              minY: Math.min(...corners.map((c) => c.y)) - origin.y,
+              maxX: Math.max(...corners.map((c) => c.x)) - origin.x,
+              maxY: Math.max(...corners.map((c) => c.y)) - origin.y,
+            },
+            density: spec.density,
+            innerRadius: spec.innerRadius,
+            lineWidth: spec.lineWidth,
+            color: spec.color,
+          } satisfies EffectLinesLayer);
+          continue;
+        }
         if (d.text) {
           // Text layer: spec is the truth (rect = balloon
           // rect, font absolute). Placement comes from where
@@ -2224,14 +2295,6 @@ export function App() {
           orig ? { ...markLayerPixelEdited(orig, assetId), ...layer, source: { type: "local", assetId, sourceRef: orig.source.type === "server" ? orig.source.ref : orig.source.sourceRef } } : layer,
         );
       }
-      // Re-insert effect-lines layers at their original
-      // stack positions (clamped): they are not process
-      // layers yet (phase 5), and must not vanish.
-      session.panel.layers.forEach((layer, index) => {
-        if (layer.kind === "effect_lines") {
-          edited.splice(Math.min(index, edited.length), 0, layer);
-        }
-      });
       const mask = useProcessStore.getState().panelMask;
       const framePoints = mask
         ? (mask.map((pt) => ({
@@ -4776,6 +4839,7 @@ export function App() {
           return o ? { ...o } : null;
         })(),
         text: drawLayerDataRef.current.get(id)?.text ?? null,
+        effect: drawLayerDataRef.current.get(id)?.effect ?? null,
         outlineGeom: (() => {
           const e = drawOutlineCacheRef.current.get(id);
           return e

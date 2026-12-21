@@ -72,8 +72,10 @@ import {
 } from "../stamp";
 import { useProcessStore, type InpaintFunc } from "./store";
 import { renderTextBitmap, textBitmapBBox } from "../manga/textRender";
+import { renderEffectBitmap } from "../manga/effectRender";
+import { DEFAULT_EFFECT_SPEC } from "../manga/model";
 import { buildTextHtml, DEFAULT_TEXT_PARAMS } from "../manga/model";
-import type { DrawTextSpec } from "../geometry";
+import type { DrawEffectSpec, DrawTextSpec } from "../geometry";
 import {
   cropClosedRef,
   cropDragRef,
@@ -486,6 +488,7 @@ function rasterizeActiveCutout() {
     // ordinary image layer (the spec no longer describes
     // the pixels).
     data.text = null;
+    data.effect = null;
     data.bbox = drawBBoxRef.current;
     data.painted = drawHasPaint();
   }
@@ -725,6 +728,87 @@ function updateActiveTextLayer(patch: Partial<DrawTextSpec>) {
   rebuildDrawComposites();
 }
 
+// Effect-lines layer (manga phase 5): same contract as the
+// text layer — parameters on the record, transparent bitmap
+// cache as a cutout, regenerated on param change. A pixel
+// edit rasterizes it (rasterizeActiveCutout clears effect).
+function installEffectBitmap(id: number, spec: DrawEffectSpec, keepDelta = true) {
+  const data = drawLayerDataRef.current.get(id);
+  if (!data) return;
+  const { canvas, bbox } = renderEffectBitmap(spec);
+  const old = data.cutout;
+  const oldBBox = data.effect ? data.effect.rect : null;
+  const dx = keepDelta && old && oldBBox ? old.affine.e - oldBBox.minX : 0;
+  const dy = keepDelta && old && oldBBox ? old.affine.f - oldBBox.minY : 0;
+  data.effect = spec;
+  data.text = null;
+  data.stored = null;
+  data.cutout = {
+    image: canvas,
+    x: 0,
+    y: 0,
+    affine: { a: 1, b: 0, c: 0, d: 1, e: bbox.minX + dx, f: bbox.minY + dy },
+  };
+  data.bbox = {
+    minX: bbox.minX + dx,
+    minY: bbox.minY + dy,
+    maxX: bbox.maxX + dx,
+    maxY: bbox.maxY + dy,
+  };
+  data.painted = true;
+  data.contentVersion++;
+  invalidateOutline(id);
+}
+
+function addEffectDrawLayer() {
+  const order = drawLayerOrderRef.current;
+  if (order.length >= DRAW_LAYER_MAX) return;
+  if (drawDrawingRef.current) cancelDrawStrokeForPinch();
+  stashActiveDrawLayer();
+  const id = drawLayerSeqRef.current++;
+  const ai = order.indexOf(drawActiveLayerRef.current);
+  order.splice(ai + 1, 0, id);
+  const bb = drawNatural
+    ? panelMaskBBox(panelMask, drawNatural, panelOriginRef.current)
+    : null;
+  const rect = bb ?? { minX: 0, minY: 0, maxX: 800, maxY: 800 };
+  const spec: DrawEffectSpec = { ...DEFAULT_EFFECT_SPEC, rect };
+  drawLayerDataRef.current.set(id, {
+    stored: null,
+    cutout: null,
+    bbox: null,
+    painted: false,
+    visible: true,
+    blend: "source-over",
+    alpha: 100,
+    outline: null,
+    contentVersion: 0,
+    text: null,
+    effect: null,
+  });
+  installEffectBitmap(id, spec, false);
+  drawThumbsRef.current.set(id, null);
+  drawActiveLayerRef.current = id;
+  markProcessModified();
+  loadDrawLayerToCanvas(id);
+  drawThumbsRef.current.set(id, makeDrawThumb());
+  setDrawPainted(anyDrawLayerPainted());
+  syncDrawLayerUI();
+  rebuildDrawComposites();
+}
+
+function updateActiveEffectLayer(patch: Partial<DrawEffectSpec>) {
+  const id = drawActiveLayerRef.current;
+  const data = drawLayerDataRef.current.get(id);
+  if (!data?.effect) return;
+  installEffectBitmap(id, { ...data.effect, ...patch });
+  markProcessModified();
+  loadDrawLayerToCanvas(id);
+  drawThumbsRef.current.set(id, makeDrawThumb());
+  syncDrawLayerUI();
+  rebuildDrawComposites();
+}
+
 function reorderDrawLayerTo(id: number, toIdx: number) {
     const order = drawLayerOrderRef.current;
     const from = order.indexOf(id);
@@ -929,6 +1013,7 @@ function duplicateDrawLayer() {
       outline: src.outline ? { ...src.outline } : null,
       contentVersion: src.contentVersion,
       text: src.text ? (JSON.parse(JSON.stringify(src.text)) as DrawTextSpec) : null,
+      effect: src.effect ? (JSON.parse(JSON.stringify(src.effect)) as DrawEffectSpec) : null,
     });
     const srcOutlineEntry = drawOutlineCacheRef.current.get(srcId);
     if (srcOutlineEntry) {
@@ -1016,6 +1101,7 @@ function mergeDrawLayerDown() {
     below.stored = cropLayerImage(tmp, bbox);
     below.cutout = null;
     below.text = null;
+    below.effect = null;
     below.bbox = bbox;
     below.painted = below.painted || activePainted;
     below.outline = null;
@@ -4307,6 +4393,8 @@ const renderInpaintToolPanel = () => {
     addDrawLayer,
     addTextDrawLayer,
     updateActiveTextLayer,
+    addEffectDrawLayer,
+    updateActiveEffectLayer,
     closeFilterSession,
     confirmDof,
     confirmFilter,

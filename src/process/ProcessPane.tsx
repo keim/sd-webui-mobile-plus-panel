@@ -114,6 +114,8 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
     addDrawLayer,
     addTextDrawLayer,
     updateActiveTextLayer,
+    addEffectDrawLayer,
+    updateActiveEffectLayer,
     closeFilterSession,
     confirmDof,
     confirmFilter,
@@ -395,6 +397,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
   const activeAlpha = activeLayerEntry?.alpha ?? 100;
   const activeVisible = activeLayerEntry?.visible ?? true;
   const activeText = activeLayerEntry?.text ?? null;
+  const activeEffect = activeLayerEntry?.effect ?? null;
   const activePainted = activeLayerEntry?.painted ?? false;
   const activeOutline: LayerOutlineEffect = activeLayerEntry?.outline ?? {
     ...DEFAULT_OUTLINE_EFFECT,
@@ -2777,16 +2780,16 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                     aria-label="種類の選択"
                     style={{ bottom: "11.25rem", left: 0, width: "calc(100% * 5 / 6)" }}
                   >
-                    <div className="grid grid-cols-2">
+                    <div className="grid grid-cols-3">
                       <button
                         type="button"
                         aria-label="ノーマル"
-                        aria-pressed={!activeText}
+                        aria-pressed={!activeText && !activeEffect}
                         onClick={() => setLayerTypePopupOpen(false)}
                         className="flex items-center justify-center px-1 py-0 text-xs font-semibold"
                         style={{
                           minHeight: "2.5rem",
-                          backgroundColor: !activeText ? "var(--surface-alt)" : undefined,
+                          backgroundColor: !activeText && !activeEffect ? "var(--surface-alt)" : undefined,
                         }}
                       >
                         ノーマル
@@ -2805,7 +2808,96 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                       >
                         テキスト
                       </button>
+                      <button
+                        type="button"
+                        aria-label="効果線レイヤーを追加"
+                        aria-pressed={!!activeEffect}
+                        disabled={drawLayers.length >= DRAW_LAYER_MAX}
+                        onClick={() => addEffectDrawLayer()}
+                        className="flex items-center justify-center px-1 py-0 text-xs font-semibold disabled:opacity-50"
+                        style={{
+                          minHeight: "2.5rem",
+                          backgroundColor: activeEffect ? "var(--surface-alt)" : undefined,
+                        }}
+                      >
+                        効果線
+                      </button>
                     </div>
+                    {activeEffect && (
+                      <div className="grid gap-1 px-2 py-2">
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            aria-label="集中線"
+                            aria-pressed={activeEffect.effect === "concentration"}
+                            onClick={() => updateActiveEffectLayer({ effect: "concentration" })}
+                            className="flex-1 border border-[var(--border)] px-1 text-xs font-semibold"
+                            style={{ minHeight: "2.25rem", backgroundColor: activeEffect.effect === "concentration" ? "var(--surface-alt)" : undefined }}
+                          >
+                            集中線
+                          </button>
+                          <button
+                            type="button"
+                            aria-label="スピード線"
+                            aria-pressed={activeEffect.effect === "speed"}
+                            onClick={() => updateActiveEffectLayer({ effect: "speed" })}
+                            className="flex-1 border border-[var(--border)] px-1 text-xs font-semibold"
+                            style={{ minHeight: "2.25rem", backgroundColor: activeEffect.effect === "speed" ? "var(--surface-alt)" : undefined }}
+                          >
+                            スピード線
+                          </button>
+                          {activeEffect.effect === "speed" && (
+                            <select
+                              aria-label="スピード線の方向"
+                              value={activeEffect.direction}
+                              onChange={(e) => updateActiveEffectLayer({ direction: e.target.value as "left" | "right" | "up" | "down" })}
+                              className="flex-1 border border-[var(--border)] bg-[var(--surface)] px-1 text-xs text-[var(--text)]"
+                              style={{ height: "2.25rem" }}
+                            >
+                              <option value="left">左向き</option>
+                              <option value="right">右向き</option>
+                              <option value="up">上向き</option>
+                              <option value="down">下向き</option>
+                            </select>
+                          )}
+                        </div>
+                        <div className="grid items-center gap-1" style={{ gridTemplateColumns: "5.5rem 1fr" }}>
+                          <span className="text-xs font-semibold">密度 {activeEffect.density}</span>
+                          <input
+                            type="range" min={10} max={200} step={2}
+                            aria-label="効果線の密度"
+                            value={activeEffect.density}
+                            onChange={(e) => updateActiveEffectLayer({ density: Number(e.target.value) })}
+                            className="w-full"
+                            style={{ height: "1.25rem", minHeight: "1.25rem", padding: 0, margin: 0 }}
+                          />
+                        </div>
+                        {activeEffect.effect === "concentration" && (
+                          <div className="grid items-center gap-1" style={{ gridTemplateColumns: "5.5rem 1fr" }}>
+                            <span className="text-xs font-semibold">内径 {activeEffect.innerRadius}px</span>
+                            <input
+                              type="range" min={0} max={500} step={10}
+                              aria-label="集中線の内径"
+                              value={activeEffect.innerRadius}
+                              onChange={(e) => updateActiveEffectLayer({ innerRadius: Number(e.target.value) })}
+                              className="w-full"
+                              style={{ height: "1.25rem", minHeight: "1.25rem", padding: 0, margin: 0 }}
+                            />
+                          </div>
+                        )}
+                        <div className="grid items-center gap-1" style={{ gridTemplateColumns: "5.5rem 1fr" }}>
+                          <span className="text-xs font-semibold">太さ {activeEffect.lineWidth}px</span>
+                          <input
+                            type="range" min={1} max={10} step={0.5}
+                            aria-label="効果線の太さ"
+                            value={activeEffect.lineWidth}
+                            onChange={(e) => updateActiveEffectLayer({ lineWidth: Number(e.target.value) })}
+                            className="w-full"
+                            style={{ height: "1.25rem", minHeight: "1.25rem", padding: 0, margin: 0 }}
+                          />
+                        </div>
+                      </div>
+                    )}
                     {activeText && (
                       <div
                         className="grid gap-1 px-2 py-2"
@@ -3033,7 +3125,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                       className="whitespace-nowrap font-semibold leading-tight"
                       style={{ fontSize: "0.65rem" }}
                     >
-                      {activeText ? "テキスト" : "ノーマル"}
+                      {activeText ? "テキスト" : activeEffect ? "効果線" : "ノーマル"}
                     </span>
                   </button>
                 </div>
