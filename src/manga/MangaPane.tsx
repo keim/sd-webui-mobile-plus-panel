@@ -91,6 +91,7 @@ async function layerBitmap(
   docId: string,
   group: string,
   layer: Layer,
+  storage?: "page" | "document",
 ): Promise<HTMLImageElement | null> {
   if (layer.kind !== "image") return null;
   if (layer.source.type === "server") {
@@ -101,7 +102,7 @@ async function layerBitmap(
     // lazily when a composite actually needs the pixels.
     const url =
       layer.source.imageUrl ??
-      `files/manga/${docId}/${group}/${layer.source.file}` +
+      `files/${storage === "page" ? "pages" : "manga"}/${docId}/${group}/${layer.source.file}` +
         `?v=${layer.contentVersion}`;
     return loadImage(url);
   }
@@ -116,9 +117,10 @@ async function layerBitmap(
 // out by the frame polygon last (overall mask, keim
 // 2026-12-18). Text layers render formally (phase 3).
 async function renderPanelComposite(
-  docId: string,
+  doc: MangaDocument,
   panel: PanelGroup,
 ): Promise<Blob | null> {
+  const docId = doc.id;
   const bbox = frameBBox(panel.frame);
   const w = Math.max(1, Math.round(bbox.maxX - bbox.minX));
   const h = Math.max(1, Math.round(bbox.maxY - bbox.minY));
@@ -144,7 +146,7 @@ async function renderPanelComposite(
     ctx.globalAlpha = layer.alpha / 100;
     ctx.globalCompositeOperation = layer.blend as GlobalCompositeOperation;
     if (layer.kind === "image") {
-      const img = await layerBitmap(docId, panel.id, layer);
+      const img = await layerBitmap(docId, panel.id, layer, doc.storage);
       if (img) {
         const m = layer.affine;
         ctx.transform(m.a, m.b, m.c, m.d, m.e, m.f);
@@ -198,7 +200,7 @@ async function renderPageExport(
   ctx.fillStyle = "#ffffff";
   ctx.fillRect(0, 0, page.width, page.height);
   for (const panel of page.panels) {
-    const blob = await renderPanelComposite(doc.id, panel);
+    const blob = await renderPanelComposite(doc, panel);
     const bbox = frameBBox(panel.frame);
     if (blob) {
       const url = URL.createObjectURL(blob);
@@ -239,7 +241,7 @@ async function renderPageExport(
       );
       ctx.drawImage(bmp, eb.minX, eb.minY);
     } else if (layer.kind === "image") {
-      const img = await layerBitmap(doc.id, "_page", layer);
+      const img = await layerBitmap(doc.id, "_page", layer, doc.storage);
       if (img) {
         const m = layer.affine;
         ctx.transform(m.a, m.b, m.c, m.d, m.e, m.f);
@@ -388,7 +390,7 @@ export function MangaPane(props: {
       for (const panel of page.panels) {
         const existing = composites[panel.id];
         if (existing && existing.version === panel.contentVersion) continue;
-        const blob = await renderPanelComposite(doc.id, panel);
+        const blob = await renderPanelComposite(doc, panel);
         if (cancelled || !blob) continue;
         // Regenerable cache, kept locally (design: composite
         // cache is never part of the document).
@@ -632,6 +634,41 @@ export function MangaPane(props: {
   const currentDirty =
     docs.find((d) => d.doc.id === doc?.id)?.dirty ?? true;
 
+  // Whole-page composite JPEGs for an archive page save:
+  // display.jpg (max 1280) + thumb.jpg (128), the same
+  // shapes the backend derives for a plain image archive.
+  const pageCompositeJpegs = async (): Promise<{
+    displayBase64?: string;
+    thumbBase64?: string;
+  }> => {
+    if (!doc || !page) return {};
+    try {
+      const flat = await renderPageExport(doc, page);
+      const encode = async (maxPx: number, quality: number) => {
+        const scale = Math.min(1, maxPx / Math.max(flat.width, flat.height));
+        const c = document.createElement("canvas");
+        c.width = Math.max(1, Math.round(flat.width * scale));
+        c.height = Math.max(1, Math.round(flat.height * scale));
+        const ctx = c.getContext("2d");
+        if (!ctx) return undefined;
+        ctx.fillStyle = "#ffffff";
+        ctx.fillRect(0, 0, c.width, c.height);
+        ctx.drawImage(flat, 0, 0, c.width, c.height);
+        const blob = await new Promise<Blob | null>((resolve) =>
+          c.toBlob(resolve, "image/jpeg", quality),
+        );
+        if (!blob) return undefined;
+        return bytesToBase64(new Uint8Array(await blob.arrayBuffer()));
+      };
+      return {
+        displayBase64: await encode(1280, 0.82),
+        thumbBase64: await encode(128, 0.8),
+      };
+    } catch {
+      return {};
+    }
+  };
+
   const saveToServer = async () => {
     if (!doc || saveState === "saving") return;
     flushPendingSave();
@@ -639,9 +676,16 @@ export function MangaPane(props: {
     setSaveError(null);
     try {
       const stored = docs.find((d) => d.doc.id === doc.id);
+      // An archive page writes back to its page folder while
+      // it stays one page; growing it to multiple pages saves
+      // as a manga document instead (keim 2026-12-22).
+      const asPage = doc.storage === "page" && doc.pages.length === 1;
       const result = await saveDocumentToServer(
         doc,
         stored?.uploadedAssetIds ?? [],
+        asPage
+          ? { target: "page", ...(await pageCompositeJpegs()) }
+          : {},
       );
       await markDocumentServerSaved(doc.id, result.uploadedAssetIds);
       persistedJsonRef.current = JSON.stringify(doc);

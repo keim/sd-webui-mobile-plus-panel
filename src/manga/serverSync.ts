@@ -50,9 +50,20 @@ export type ServerSaveResult = {
   uploaded: string[];
 };
 
+export type ServerSaveOptions = {
+  // "page" writes the standalone archive page folder
+  // (files/pages/<id>/page.json); default is the document
+  // folder (files/manga/<id>/struct.json).
+  target?: "document" | "page";
+  displayBase64?: string;
+  thumbBase64?: string;
+  composites?: { panelId: string; dataBase64: string }[];
+};
+
 export async function saveDocumentToServer(
   doc: MangaDocument,
   alreadyUploaded: string[],
+  options: ServerSaveOptions = {},
 ): Promise<ServerSaveResult> {
   const uploadedSet = new Set(alreadyUploaded);
   const assets: AssetPayload[] = [];
@@ -76,8 +87,9 @@ export async function saveDocumentToServer(
   // Panel composites (regenerable cache) ride along so opening
   // the document elsewhere paints before any layer asset is
   // fetched (lazy asset loading).
-  const composites: { panelId: string; dataBase64: string }[] = [];
-  let thumbBase64: string | undefined;
+  const composites: { panelId: string; dataBase64: string }[] =
+    options.composites ? [...options.composites] : [];
+  let thumbBase64: string | undefined = options.thumbBase64;
   for (const page of doc.pages) {
     for (const panel of page.panels) {
       const blob = await getAssetLocal(
@@ -85,15 +97,20 @@ export async function saveDocumentToServer(
       ).catch(() => null);
       if (!blob) continue;
       const dataBase64 = await blobToBase64(blob);
-      composites.push({ panelId: panel.id, dataBase64 });
+      if (!composites.some((c) => c.panelId === panel.id)) {
+        composites.push({ panelId: panel.id, dataBase64 });
+      }
       thumbBase64 ??= dataBase64;
     }
   }
-  let res = await api.saveMangaDocument({
+  const saveAction =
+    options.target === "page" ? api.saveArchivePage : api.saveMangaDocument;
+  let res = await saveAction({
     document: doc,
     assets,
     composites,
     thumbBase64,
+    displayBase64: options.displayBase64,
   });
   if (!res.ok && res.error === "missingOriginals" && res.missing?.length) {
     // The original vanished from the server (deleted job etc.):
@@ -122,11 +139,12 @@ export async function saveDocumentToServer(
         dataBase64: await blobToBase64(blob),
       });
     }
-    res = await api.saveMangaDocument({
+    res = await saveAction({
       document: doc,
       assets,
       composites,
       thumbBase64,
+      displayBase64: options.displayBase64,
     });
   }
   if (!res.ok) {
@@ -150,6 +168,20 @@ export async function loadDocumentFromServer(id: string): Promise<{
   const res = await api.loadMangaDocument({ id });
   if (!res.ok || !res.document) {
     throw new Error(res.error ?? "ドキュメントを開けませんでした。");
+  }
+  return {
+    doc: migrateDocument(res.document as MangaDocument),
+    composites: res.composites ?? [],
+  };
+}
+
+export async function loadArchivePageFromServer(id: string): Promise<{
+  doc: MangaDocument;
+  composites: { panelId: string; url: string; version: number }[];
+}> {
+  const res = await api.loadArchivePage({ id });
+  if (!res.ok || !res.document) {
+    throw new Error(res.error ?? "アーカイブページを開けませんでした。");
   }
   return {
     doc: migrateDocument(res.document as MangaDocument),

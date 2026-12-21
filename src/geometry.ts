@@ -115,6 +115,14 @@ export type DrawLayerData = {
   // Non-null = effect-lines layer (phase 5), same contract
   // as `text`: bitmap is a regenerable transparent cache.
   effect?: DrawEffectSpec | null;
+  // Archive provenance (keim 2026-12-22): set only on the
+  // initial layer filled from a job/upload original. While
+  // the layer bitmap is still that exact canvas, archiving
+  // keeps a server reference (server-side copy, no upload);
+  // any pixel edit replaces the bitmap and the layer uploads
+  // as a local asset with this as sourceRef.
+  archiveSourceRef?: { kind: "job" | "upload"; id: number } | null;
+  archiveSourceCanvas?: HTMLCanvasElement | null;
 };
 // Layer blend modes (value = canvas globalCompositeOperation;
 // the CSS mix-blend-mode name is the same except source-over,

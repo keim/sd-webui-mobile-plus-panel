@@ -9,7 +9,7 @@
 //   effect_lines -> EffectLinesLayer (parameters only)
 //   panel.image / breakout image -> bottom server-reference
 //               ImageLayer when the path names a server
-//               original (jobs/<id>, uploads/<id>, saved/<id>);
+//               original (jobs/<id>, uploads/<id>);
 //               otherwise the panel imports frame+text only
 //               and a warning is reported (the image can be
 //               placed later from the Editor image).
@@ -71,9 +71,9 @@ function rectOf(v: unknown): DrawBBox | null {
 // A generated-image path naming a server original, e.g.
 // "files/jobs/123.png", "jobs/123", "uploads/45.jpg".
 export function serverRefFromImagePath(path: string): ServerImageRef | null {
-  const m = path.match(/(?:^|\/)(jobs|uploads|saved)\/(\d+)(?:[._/-]|$)/);
+  const m = path.match(/(?:^|\/)(jobs|uploads)\/(\d+)(?:[._/-]|$)/);
   if (!m) return null;
-  const kind = m[1] === "jobs" ? "job" : m[1] === "uploads" ? "upload" : "saved";
+  const kind = m[1] === "jobs" ? "job" : "upload";
   return { kind, id: Number(m[2]) };
 }
 

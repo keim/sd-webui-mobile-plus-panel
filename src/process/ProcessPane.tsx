@@ -80,6 +80,7 @@ export type ProcessPaneCtx = {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   removeBg: any;
   saveEditedFromProcessPane: () => void;
+  archiveProcessPage: () => void;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   sdInpaint: any;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -104,6 +105,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
     processZoom,
     removeBg,
     saveEditedFromProcessPane,
+    archiveProcessPage,
     sdInpaint,
     switchTab,
     prompt,
@@ -3270,7 +3272,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                   aria-label="ダウンロードパネル"
                   style={{
                     bottom: "4.25rem",
-                    gridTemplateColumns: "3fr 1fr 1fr",
+                    gridTemplateColumns: "3fr 1fr 1fr 1.4fr",
                   }}
                 >
                   <input
@@ -3298,6 +3300,15 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                     style={{ minHeight: "3.25rem" }}
                   >
                     JPG
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="レイヤー構造をアーカイブ"
+                    onClick={() => archiveProcessPage()}
+                    className="flex items-center justify-center px-1 py-0 text-xs font-semibold"
+                    style={{ minHeight: "3.25rem" }}
+                  >
+                    アーカイブ
                   </button>
                 </div>
               )}

@@ -37,7 +37,7 @@ const SAMPLES = ["sample-1", "sample-2", "sample-3"];
 const state = {
   jobs: new Map(), // id -> job record (backend-row shaped)
   uploads: new Map(), // id -> upload record
-  saved: new Map(), // id -> saved record
+  archivePages: new Map(), // pageId -> {struct, keys}
   downloaded: new Map(), // id -> downloaded copy record
   trash: [],
   trashSeq: 1,
@@ -46,7 +46,6 @@ const state = {
   mangaDocs: new Map(),
   nextJobId: 1,
   nextUploadId: 1,
-  nextSavedId: 1,
   nextDownloadedId: 1,
   dictionary: structuredClone(seedDictionary),
   snippets: JSON.stringify(["masterpiece, best quality", "1girl, solo"]),
@@ -120,22 +119,39 @@ async function seed() {
     await copyFixtureTo(`${job.sample}.display.jpg`, thumbKeyOf(job.imageKey));
     job.byteSize = (await readFile(join(FILES, job.imageKey))).length;
   }
-  // One listed save (from job 1) plus the unlisted 12719-0 seed
-  // file; the stored save index is seeded to 12719 below, so the
-  // client's first save becomes 12720.
+  // One seeded archive page (from job 1); the stored save
+  // index is seeded to 12719 below, so the first archive
+  // becomes 12720.
   state.saveIndex = 12719;
-  await copyFixtureTo("sample-1.png", "saved/12713-3035825825.png");
-  await copyFixtureTo("sample-1.display.jpg", "saved/12713-3035825825.display.jpg");
-  await copyFixtureTo("sample-2.png", "saved/12719-0.png");
-  state.saved.set(1, {
-    id: 1, counter: 12713, seed: 3035825825, sourceJobId: 1,
-    params: paramsSnapshotOf(state.jobs.get(1), true),
-    sourceKind: "job", sourceUploadId: null, fileExt: "png",
-    imageKey: "saved/12713-3035825825.png",
-    displayKey: "saved/12713-3035825825.display.jpg",
-    createdAt: iso(t - 3500e3),
+  await copyFixtureTo("sample-1.png", "pages/page-12713-3035825825/panel-1/layer-layer-1.png");
+  await copyFixtureTo("sample-1.png", "pages/page-12713-3035825825/panel-1/composite.png");
+  await copyFixtureTo("sample-1.display.jpg", "pages/page-12713-3035825825/display.jpg");
+  await copyFixtureTo("sample-1.display.jpg", "pages/page-12713-3035825825/thumb.jpg");
+  state.archivePages.set("page-12713-3035825825", {
+    struct: {
+      version: 1, id: "page-12713-3035825825", title: "12713-3035825825",
+      storage: "page",
+      archive: { counter: 12713, seed: 3035825825, sourceKind: "job", sourceId: 1,
+        params: paramsSnapshotOf(state.jobs.get(1), true), createdAt: iso(t - 3500e3) },
+      pages: [{ id: "page-1", width: 768, height: 1024, direction: "rtl",
+        panels: [{ id: "panel-1",
+          frame: { points: [{x:0,y:0},{x:768,y:0},{x:768,y:1024},{x:0,y:1024}], style: "none" },
+          layers: [{ id: "layer-1", name: "画像", visible: true, blend: "source-over",
+            alpha: 100, outline: null, contentVersion: 1, kind: "image",
+            source: { type: "file", file: "layer-layer-1.png", sourceRef: { kind: "job", id: 1 } },
+            naturalWidth: 768, naturalHeight: 1024,
+            affine: { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 }, painted: true }],
+          contentVersion: 1 }],
+        pageLayers: [] }],
+      updatedAt: t - 3500e3,
+    },
+    keys: [
+      "pages/page-12713-3035825825/panel-1/layer-layer-1.png",
+      "pages/page-12713-3035825825/panel-1/composite.png",
+      "pages/page-12713-3035825825/display.jpg",
+      "pages/page-12713-3035825825/thumb.jpg",
+    ],
   });
-  state.nextSavedId = 2;
   // Selections start unset (client-managed): the mock holds no
   // editor/source slot state at all.
 }
@@ -163,20 +179,12 @@ function lineageForCreate(args, id) {
   }
   return { parentRef, rootRef };
 }
-function lineageForEdited(srcJob, srcUpload, srcSaved) {
-  if (srcSaved) {
-    const parentRef = `saved:${srcSaved.id}`;
-    return {
-      parentRef,
-      rootRef: srcJob
-        ? (srcJob.rootRef ?? `job:${srcJob.id}`)
-        : srcUpload
-          ? `upload:${srcUpload.id}`
-          : parentRef,
-    };
-  }
-  const parentRef = srcJob ? `job:${srcJob.id}` : `upload:${srcUpload.id}`;
-  return { parentRef, rootRef: srcJob ? (srcJob.rootRef ?? parentRef) : parentRef };
+function lineageForEdited(srcJob, srcUpload) {
+  const parentRef = srcJob ? `job:${srcJob.id}` : `upload:${srcUpload?.id}`;
+  return {
+    parentRef,
+    rootRef: srcJob ? (srcJob.rootRef ?? parentRef) : parentRef,
+  };
 }
 function jobView(j) {
   const completed = j.status === "completed";
@@ -385,22 +393,24 @@ function paramsSnapshotOf(r, isJob) {
     edited: flags.edited, hasMask: flags.hasMask,
   };
 }
-function savedView(s) {
-  const snap = s.params ?? {};
+function archivePageView(entry) {
+  const struct = entry.struct;
+  const page = struct.pages?.[0] ?? {};
+  const arch = struct.archive ?? {};
+  const snap = arch.params ?? {};
   return {
-    id: s.id, counter: s.counter, seed: s.seed,
-    name: `${s.counter}-${s.seed}`, sourceJobId: s.sourceJobId,
-    sourceKind: s.sourceKind, sourceUploadId: s.sourceUploadId,
-    fileExt: s.fileExt, imageUrl: fileUrl(s.imageKey),
-    displayUrl: fileUrl(s.displayKey || s.imageKey),
-    createdAt: s.createdAt,
+    id: struct.id, name: struct.title ?? struct.id, title: struct.title ?? "",
+    width: page.width ?? null, height: page.height ?? null,
+    thumbUrl: fileUrl(`pages/${struct.id}/thumb.jpg`),
+    displayUrl: fileUrl(`pages/${struct.id}/display.jpg`),
+    imageUrl: fileUrl(`pages/${struct.id}/display.jpg`),
+    createdAt: arch.createdAt ?? null,
+    updatedAt: struct.updatedAt ? new Date(struct.updatedAt).toISOString() : null,
+    counter: arch.counter ?? null, seed: arch.seed ?? null,
+    sourceKind: arch.sourceKind ?? null, sourceId: arch.sourceId ?? null,
     prompt: snap.prompt ?? null,
-    negativePrompt: snap.negativePrompt ?? null,
     generationPrompt: snap.generationPrompt ?? null,
-    extraNegativePrompt: snap.extraNegativePrompt ?? null,
-    model: snap.model ?? null, mode: snap.mode ?? null,
-    edited: snap.edited === true, hasMask: snap.hasMask === true,
-    width: snap.width ?? null, height: snap.height ?? null,
+    model: snap.model ?? null,
   };
 }
 // --- dictionary learning (port of _learn_prompt_words) -------------------
@@ -840,31 +850,6 @@ const ACTIONS = {
     await deleteFile(thumbKeyOf(upload.imageKey));
     return { ok: true, deleted: 1 };
   },
-  saveUploadImage: async (args) => {
-    const upload = state.uploads.get(args.uploadId);
-    if (!upload) {
-      return { ok: false, error: "アップロード画像が見つかりません。", name: null, counter: null, seed: null };
-    }
-    const counter = await indexFromArgs(args);
-    state.saveIndex = counter;
-    const seed = upload.resultSeed ?? 0;
-    const ext = upload.imageKey.endsWith(".png") ? "png" : "jpg";
-    const imageKey = `saved/${counter}-${seed}.${ext}`;
-    await putFile(imageKey, await readFile(join(FILES, upload.imageKey)));
-    let displayKey = null;
-    if (upload.displayKey) {
-      displayKey = `saved/${counter}-${seed}.display.jpg`;
-      await putFile(displayKey, await readFile(join(FILES, upload.displayKey)));
-    }
-    const id = state.nextSavedId++;
-    state.saved.set(id, {
-      id, counter, seed, sourceJobId: null, sourceKind: "upload",
-      sourceUploadId: upload.id, fileExt: ext, imageKey, displayKey,
-      params: paramsSnapshotOf(upload, false),
-      createdAt: nowIso(),
-    });
-    return { ok: true, error: null, name: `${counter}-${seed}`, counter, seed };
-  },
   createJob: async (args) => {
     await tick();
     // Payload passthrough, like production: the only requirement
@@ -916,21 +901,11 @@ const ACTIONS = {
     const drawing =
       typeof args.drawing === "string" && args.drawing.length > 0;
     state.lastEditedDrawing = drawing;
-    const srcSaved =
-      args.sourceKind === "saved" ? state.saved.get(args.savedId) : undefined;
     const srcJob =
-      args.sourceKind === "job"
-        ? state.jobs.get(args.jobId)
-        : srcSaved?.sourceKind === "job" && srcSaved.sourceJobId
-          ? state.jobs.get(srcSaved.sourceJobId)
-          : undefined;
+      args.sourceKind === "job" ? state.jobs.get(args.jobId) : undefined;
     const srcUpload =
-      args.sourceKind === "upload"
-        ? state.uploads.get(args.uploadId)
-        : srcSaved?.sourceKind === "upload" && srcSaved.sourceUploadId
-          ? state.uploads.get(srcSaved.sourceUploadId)
-          : undefined;
-    if (!srcJob && !srcUpload && !srcSaved) {
+      args.sourceKind === "upload" ? state.uploads.get(args.uploadId) : undefined;
+    if (!srcJob && !srcUpload) {
       return { ok: false, jobId: null, error: "加工元の画像が見つかりません。" };
     }
     const id = state.nextJobId++;
@@ -938,33 +913,32 @@ const ACTIONS = {
     const job = {
       id, kind: "generate", status: "completed", phase: null,
       phaseUpdatedAt: nowIso(),
-      model: srcJob?.model ?? srcUpload?.model ?? srcSaved?.params?.model ?? null,
-      prompt: srcJob?.prompt ?? srcUpload?.prompt ?? srcSaved?.params?.prompt ?? null,
-      negativePrompt: srcJob?.negativePrompt ?? srcUpload?.negativePrompt ?? srcSaved?.params?.negativePrompt ?? null,
-      generationPrompt: srcJob?.generationPrompt ?? srcSaved?.params?.generationPrompt ?? null,
-      extraNegativePrompt: srcJob?.extraNegativePrompt ?? srcSaved?.params?.extraNegativePrompt ?? null,
+      model: srcJob?.model ?? srcUpload?.model,
+      prompt: srcJob?.prompt ?? srcUpload?.prompt,
+      negativePrompt: srcJob?.negativePrompt ?? srcUpload?.negativePrompt,
+      generationPrompt: srcJob?.generationPrompt,
+      extraNegativePrompt: srcJob?.extraNegativePrompt,
       width: srcJob?.width ?? srcUpload?.width ?? 768, height: srcJob?.height ?? srcUpload?.height ?? 1024,
       seedMode: srcJob?.seedMode ?? "random",
       seedInput: srcJob?.seedInput ?? null,
-      steps: srcJob?.steps ?? srcUpload?.steps ?? srcSaved?.params?.steps ?? null,
-      cfg: srcJob?.cfg ?? srcUpload?.cfg ?? srcSaved?.params?.cfg ?? null,
-      sampler: srcJob?.sampler ?? srcUpload?.sampler ?? srcSaved?.params?.sampler ?? null,
-      scheduler: srcJob?.scheduler ?? srcUpload?.scheduler ?? srcSaved?.params?.scheduler ?? null,
-      mode: srcJob?.mode ?? srcUpload?.mode ?? srcSaved?.params?.mode ?? "txt2img",
+      steps: srcJob?.steps ?? srcUpload?.steps,
+      cfg: srcJob?.cfg ?? srcUpload?.cfg,
+      sampler: srcJob?.sampler ?? srcUpload?.sampler,
+      scheduler: srcJob?.scheduler ?? srcUpload?.scheduler,
+      mode: srcJob?.mode ?? srcUpload?.mode,
       sourceJobId: null, initSource: null,
-      ...lineageForEdited(srcJob, srcUpload, srcSaved),
-      denoisingStrength: srcJob?.denoisingStrength ?? srcUpload?.denoisingStrength ?? srcSaved?.params?.denoisingStrength ?? null,
+      ...lineageForEdited(srcJob, srcUpload),
+      denoisingStrength: srcJob?.denoisingStrength ?? srcUpload?.denoisingStrength,
       resizeMode: srcJob?.resizeMode ?? null,
-      loraHashes: srcJob?.loraHashes ?? srcUpload?.loraHashes ?? srcSaved?.params?.loraHashes ?? null,
+      loraHashes: srcJob?.loraHashes ?? srcUpload?.loraHashes,
       payload: null, maskSent: false,
-      resultSeed: srcJob?.resultSeed ?? srcUpload?.resultSeed ?? srcSaved?.seed ?? id,
+      resultSeed: srcJob?.resultSeed ?? srcUpload?.resultSeed ?? id,
       imageKey: `jobs/${id}.png`, displayKey: `jobs/${id}.display.jpg`,
       usedParams: JSON.stringify({
         edited: true,
         sourceKind: args.sourceKind,
         sourceJobId: srcJob?.id ?? null,
         sourceUploadId: srcUpload?.id ?? null,
-        sourceSavedId: srcSaved?.id ?? null,
         brightness, saturation, contrast, temperature,
         drawing,
         drawingFull: args.drawingFull === true,
@@ -1008,51 +982,6 @@ const ACTIONS = {
     }
     return { ok: true, deleted };
   },
-  saveJobImage: async (args) => {
-    const job = state.jobs.get(args.jobId);
-    if (!job || job.status !== "completed" || !job.imageKey) {
-      return { ok: false, error: "生成ジョブが見つかりません。", name: null, counter: null, seed: null };
-    }
-    const counter = await indexFromArgs(args);
-    state.saveIndex = counter;
-    const seed = job.resultSeed ?? 0;
-    const imageKey = `saved/${counter}-${seed}.png`;
-    await putFile(imageKey, await readFile(join(FILES, job.imageKey)));
-    let displayKey = null;
-    if (job.displayKey) {
-      displayKey = `saved/${counter}-${seed}.display.jpg`;
-      await putFile(displayKey, await readFile(join(FILES, job.displayKey)));
-    }
-    const id = state.nextSavedId++;
-    state.saved.set(id, {
-      id, counter, seed, sourceJobId: job.id, sourceKind: "job",
-      sourceUploadId: null, fileExt: "png", imageKey, displayKey,
-      params: paramsSnapshotOf(job, true),
-      createdAt: nowIso(),
-    });
-    return { ok: true, error: null, name: `${counter}-${seed}`, counter, seed };
-  },
-  listSavedImages: async (args) => {
-    const limit = args.limit ?? 100;
-    const saved = [...state.saved.values()]
-      .sort((a, b) => b.id - a.id)
-      .slice(0, limit)
-      .map(savedView);
-    return { saved };
-  },
-  deleteSavedImages: async (args) => {
-    let deleted = 0;
-    for (const id of args.ids ?? []) {
-      const row = state.saved.get(id);
-      if (!row) continue;
-      state.trash.push({ id: state.trashSeq++, kind: "saved", fileName: `${row.counter}-${row.seed}.png`, prompt: row.params?.prompt ?? row.prompt ?? null, thumbUrl: fileUrl(row.displayKey ?? row.imageKey), deletedAt: new Date().toISOString(), snapshot: row });
-      state.saved.delete(id);
-      await deleteFile(row.imageKey);
-      await deleteFile(row.displayKey);
-      deleted++;
-    }
-    return { ok: true, deleted };
-  },
   listTrash: async () => ({
     items: [...state.trash].reverse().map(({ snapshot, ...rest }) => rest),
   }),
@@ -1064,7 +993,6 @@ const ACTIONS = {
       const [item] = state.trash.splice(i, 1);
       if (item.kind === "job") state.jobs.set(item.snapshot.id, item.snapshot);
       else if (item.kind === "upload") state.uploads.set(item.snapshot.id, item.snapshot);
-      else if (item.kind === "saved") state.saved.set(item.snapshot.id, item.snapshot);
       restored++;
     }
     return { ok: true, restored };
@@ -1112,7 +1040,7 @@ const ACTIONS = {
     let bytes = null;
     if (args.sourceKey) {
       const key = String(args.sourceKey);
-      if (key.startsWith("downloaded/") || !/^(jobs|uploads|saved)\//.test(key)) {
+      if (key.startsWith("downloaded/") || !/^(jobs|uploads|manga|pages)\//.test(key)) {
         return { ok: false };
       }
       try {
@@ -1166,6 +1094,11 @@ const ACTIONS = {
   // in the mock file store; struct kept in state.mangaDocs.
   saveMangaDocument: async (args) => {
     const doc = args.document;
+    const prefix = args._kind === "page" ? "pages" : "manga";
+    const store = args._kind === "page" ? state.archivePages : state.mangaDocs;
+    if (args._kind === "page" && (doc?.pages?.length ?? 0) !== 1) {
+      return { ok: false, error: "アーカイブページは1ページでなければなりません。" };
+    }
     const idRe = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
     if (!doc || !idRe.test(doc.id ?? "")) return { ok: false, error: "ドキュメントIDが不正です。" };
     const uploads = new Map();
@@ -1184,9 +1117,9 @@ const ACTIONS = {
         if (layer.kind !== "image") continue;
         const src = layer.source ?? {};
         const blob = uploads.get(`${group}:${layer.id}`);
-        const keyFor = (name) => `manga/${doc.id}/${group}/${name}`;
+        const keyFor = (name) => `${prefix}/${doc.id}/${group}/${name}`;
         if (src.type === "server") {
-          const table = { job: state.jobs, upload: state.uploads, saved: state.saved }[src.ref?.kind];
+          const table = { job: state.jobs, upload: state.uploads }[src.ref?.kind];
           const row = table?.get(src.ref?.id);
           const bytes = row ? await readFile(join(FILES, row.imageKey)).catch(() => null) : null;
           if (bytes) {
@@ -1212,18 +1145,19 @@ const ACTIONS = {
     if (missing.length) return { ok: false, error: "missingOriginals", missing };
     for (const [key, bytes] of plan) await putFile(key, bytes);
     for (const c of args.composites ?? []) {
-      if (idRe.test(c.panelId ?? "") && c.dataBase64) await putFile(`manga/${doc.id}/${c.panelId}/composite.png`, Buffer.from(c.dataBase64, "base64"));
+      if (idRe.test(c.panelId ?? "") && c.dataBase64) await putFile(`${prefix}/${doc.id}/${c.panelId}/composite.png`, Buffer.from(c.dataBase64, "base64"));
     }
-    if (args.thumbBase64) await putFile(`manga/${doc.id}/thumb.jpg`, Buffer.from(args.thumbBase64, "base64"));
+    if (args.displayBase64) await putFile(`${prefix}/${doc.id}/display.jpg`, Buffer.from(args.displayBase64, "base64"));
+    if (args.thumbBase64) await putFile(`${prefix}/${doc.id}/thumb.jpg`, Buffer.from(args.thumbBase64, "base64"));
     // Orphan sweep over previously stored keys for this doc.
-    const prev = state.mangaDocs.get(doc.id);
+    const prev = store.get(doc.id);
     for (const key of prev?.keys ?? []) {
-      const m = key.match(new RegExp(`^manga/${doc.id}/([^/]+)/(layer-[^/]+)$`));
+      const m = key.match(new RegExp(`^${prefix}/${doc.id}/([^/]+)/(layer-[^/]+)$`));
       if (m && !referenced.get(m[1])?.has(m[2])) await deleteFile(key);
     }
     const keys = plan.map(([k]) => k);
-    state.mangaDocs.set(doc.id, { struct, keys: [...new Set([...(prev?.keys ?? []), ...keys])] });
-    return { ok: true, docId: doc.id, savedAt: nowIso(), copied, uploaded };
+    store.set(doc.id, { struct, keys: [...new Set([...(prev?.keys ?? []), ...keys])] });
+    return { ok: true, docId: doc.id, pageId: doc.id, savedAt: nowIso(), copied, uploaded };
   },
   listMangaDocuments: async () => ({
     items: [...state.mangaDocs.values()].map(({ struct }) => ({
@@ -1232,34 +1166,106 @@ const ACTIONS = {
     })).sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0)),
   }),
   loadMangaDocument: async (args) => {
-    const entry = state.mangaDocs.get(args.id);
+    const prefix = args._kind === "page" ? "pages" : "manga";
+    const store = args._kind === "page" ? state.archivePages : state.mangaDocs;
+    const entry = store.get(args.id);
     if (!entry) return { ok: false, error: "ドキュメントが見つかりません。" };
     const struct = JSON.parse(JSON.stringify(entry.struct));
     const composites = [];
     for (const page of struct.pages ?? []) {
       for (const panel of page.panels ?? []) {
-        const url = fileUrl(`manga/${args.id}/${panel.id}/composite.png`);
+        const url = fileUrl(`${prefix}/${args.id}/${panel.id}/composite.png`);
         if (url) composites.push({ panelId: panel.id, url, version: panel.contentVersion });
         for (const layer of panel.layers ?? []) {
           if (layer.kind === "image" && layer.source?.type === "file") {
-            layer.source.imageUrl = fileUrl(`manga/${args.id}/${panel.id}/${layer.source.file}`);
+            layer.source.imageUrl = fileUrl(`${prefix}/${args.id}/${panel.id}/${layer.source.file}`);
           }
         }
       }
       for (const layer of page.pageLayers ?? []) {
         if (layer.kind === "image" && layer.source?.type === "file") {
-          layer.source.imageUrl = fileUrl(`manga/${args.id}/_page/${layer.source.file}`);
+          layer.source.imageUrl = fileUrl(`${prefix}/${args.id}/_page/${layer.source.file}`);
         }
       }
     }
     return { ok: true, document: struct, composites };
   },
   deleteMangaDocument: async (args) => {
-    const entry = state.mangaDocs.get(args.id);
+    const store = args._kind === "page" ? state.archivePages : state.mangaDocs;
+    const entry = store.get(args.id);
     if (!entry) return { ok: false, error: "ドキュメントが見つかりません。" };
     for (const key of entry.keys) await deleteFile(key);
-    state.mangaDocs.delete(args.id);
+    store.delete(args.id);
     return { ok: true, deleted: 1 };
+  },
+
+  // Archive pages (keim 2026-12-22): standalone one-page
+  // folders files/pages/<pageId>/ (page.json + assets +
+  // display.jpg + thumb.jpg), mirroring the backend.
+  archiveImage: async (args) => {
+    const isJob = args.sourceKind === "job";
+    const src = isJob ? state.jobs.get(args.jobId) : state.uploads.get(args.uploadId);
+    if (!src || (isJob && (src.status !== "completed" || !src.imageKey))) {
+      return { ok: false, error: "アーカイブ元の画像が見つかりません。", name: null, counter: null, seed: null, pageId: null };
+    }
+    const counter = await indexFromArgs(args);
+    state.saveIndex = counter;
+    const seed = src.resultSeed ?? (isJob ? src.id : 0);
+    const name = `${counter}-${seed}`;
+    let pageId = `page-${name}`;
+    if (state.archivePages.has(pageId)) pageId = `${pageId}-${Date.now().toString(36)}`;
+    const width = src.width ?? 768, height = src.height ?? 1024;
+    const doc = {
+      version: 1, id: pageId, title: name, storage: "page",
+      archive: { counter, seed, sourceKind: args.sourceKind,
+        sourceId: src.id, params: paramsSnapshotOf(src, isJob),
+        createdAt: nowIso() },
+      pages: [{ id: "page-1", width, height, direction: "rtl",
+        panels: [{ id: "panel-1",
+          frame: { points: [{x:0,y:0},{x:width,y:0},{x:width,y:height},{x:0,y:height}], style: "none" },
+          layers: [{ id: "layer-1", name: "画像", visible: true, blend: "source-over",
+            alpha: 100, outline: null, contentVersion: 1, kind: "image",
+            source: { type: "server", ref: { kind: args.sourceKind, id: src.id }, imageUrl: fileUrl(src.imageKey) },
+            naturalWidth: width, naturalHeight: height,
+            affine: { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 }, painted: true }],
+          contentVersion: 1 }],
+        pageLayers: [] }],
+      updatedAt: Date.now(),
+    };
+    const res = await ACTIONS.saveArchivePage({ document: doc, assets: [], composites: [] });
+    if (!res.ok) return { ok: false, error: res.error ?? "アーカイブできませんでした。", name: null, counter: null, seed: null, pageId: null };
+    const entry = state.archivePages.get(pageId);
+    const dispBytes = await readFile(join(FILES, src.displayKey || src.imageKey)).catch(() => null);
+    if (dispBytes) {
+      await putFile(`pages/${pageId}/display.jpg`, dispBytes);
+      await putFile(`pages/${pageId}/thumb.jpg`, dispBytes);
+      entry.keys.push(`pages/${pageId}/display.jpg`, `pages/${pageId}/thumb.jpg`);
+    }
+    if (String(src.imageKey).endsWith(".png")) {
+      const pngBytes = await readFile(join(FILES, src.imageKey)).catch(() => null);
+      if (pngBytes) {
+        await putFile(`pages/${pageId}/panel-1/composite.png`, pngBytes);
+        entry.keys.push(`pages/${pageId}/panel-1/composite.png`);
+      }
+    }
+    return { ok: true, error: null, name, counter, seed, pageId };
+  },
+  listArchivePages: async () => ({
+    items: [...state.archivePages.values()].map(archivePageView)
+      .sort((a, b) => String(b.updatedAt ?? "").localeCompare(String(a.updatedAt ?? ""))),
+  }),
+  loadArchivePage: async (args) => ACTIONS.loadMangaDocument({ ...args, _kind: "page" }),
+  saveArchivePage: async (args) => ACTIONS.saveMangaDocument({ ...args, _kind: "page" }),
+  deleteArchivePages: async (args) => {
+    let deleted = 0;
+    for (const id of args.ids ?? []) {
+      const entry = state.archivePages.get(id);
+      if (!entry) continue;
+      for (const key of entry.keys) await deleteFile(key);
+      state.archivePages.delete(id);
+      deleted++;
+    }
+    return { ok: true, deleted };
   },
 };
 

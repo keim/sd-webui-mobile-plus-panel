@@ -71,9 +71,14 @@ import { renderTextBitmap, textBitmapBBox } from "./manga/textRender";
 import { renderEffectBitmap } from "./manga/effectRender";
 import {
   getAssetLocal,
+  markDocumentServerSaved,
   putAssetLocal,
   saveDocumentLocal,
 } from "./manga/localStore";
+import {
+  loadArchivePageFromServer,
+  saveDocumentToServer,
+} from "./manga/serverSync";
 import { useProcessLogic } from "./process/logic";
 import {
   panelCompositeRef,
@@ -227,7 +232,7 @@ function withPollTimeout<T>(request: Promise<T>): Promise<T> {
 }
 
 // --- Downloads (2026-11-21) ------------------------------------------
-// Every download in this app (Editor image, History job PNG, saved
+// Every download in this app (Editor image, History job PNG, archive
 // image, upload) goes through DownloadButton, NOT a plain
 // <a href download> anchor. A bare anchor hands the tap to the
 // WebView's own download handling, and on the phone that could
@@ -738,16 +743,15 @@ export function App() {
     queryKey: ["jobs"],
     queryFn: () => withPollTimeout(api.listJobs({})),
   });
-  // Saved images (the History pane's 「保存」 tab): copies of
-  // generation results stored under "{counter}-{seed}" names,
-  // independent of the jobs list above.
-  const savedQuery = useQuery({
-    queryKey: ["savedImages"],
-    queryFn: () => api.listSavedImages({}),
+  // Archive pages (keim 2026-12-22): one standalone manga
+  // page folder per archived image, listed in the archive tab.
+  const archiveQuery = useQuery({
+    queryKey: ["archivePages"],
+    queryFn: () => api.listArchivePages({}),
   });
-  const savedImages = useMemo(
-    () => savedQuery.data?.saved ?? [],
-    [savedQuery.data],
+  const archivePages = useMemo(
+    () => archiveQuery.data?.items ?? [],
+    [archiveQuery.data],
   );
   // Downloaded copies (the History pane's 「ダウンロード」
   // tab): a temporary store of everything the user has
@@ -868,7 +872,7 @@ export function App() {
   // never leave the UI needing a reload to operate again.
   const reconcileAfterDownload = () => {
     void queryClient.invalidateQueries({ queryKey: ["jobs"] });
-    void queryClient.invalidateQueries({ queryKey: ["savedImages"] });
+    void queryClient.invalidateQueries({ queryKey: ["archivePages"] });
     void queryClient.invalidateQueries({ queryKey: ["uploadImages"] });
   };
   useEffect(() => {
@@ -914,8 +918,7 @@ export function App() {
 
   // Merged preview list for the Editor's side column: generation
   // outputs (completed jobs with a display image) and upload
-  // library records, interleaved by time, newest first. Saved
-  // images are NOT part of this list (they are copies of outputs).
+  // library records, interleaved by time, newest first.
   // Tapping either kind sets it as the Editor's current image —
   // a user selection, which also switches the generation mode
   // to the i2i/inpaint side. This merged order is also the basis
@@ -1263,13 +1266,13 @@ export function App() {
   const historyPopRef = useRef(false);
   // The detail pane's target (keim 2026-12-08).
   const [detailSel, setDetailSel] = useState<{
-    kind: "job" | "upload" | "saved";
+    kind: "job" | "upload";
     id: number;
   } | null>(null);
   // The same target as a ref, so switchTab can store it
   // in the history entry synchronously at open time.
   const detailSelRef = useRef<{
-    kind: "job" | "upload" | "saved";
+    kind: "job" | "upload";
     id: number;
   } | null>(null);
   // Editor side-column (thumbnail area) long-press: a 500ms
@@ -1348,11 +1351,7 @@ export function App() {
   // is resolved from imageInfo, the client's map over the full
   // jobs / uploads lists.
   type ImageRef = { kind: "job" | "upload"; id: number };
-  // The Editor's selection additionally accepts a saved image
-  // (keim 2026-12-06, plan A): a saved image can be displayed
-  // and processed, but it can never become the img2img source
-  // (the source selection stays job / upload only).
-  type EditorImageRef = ImageRef | { kind: "saved"; id: number };
+  type EditorImageRef = ImageRef;
   const [editorSel, setEditorSel] = useState<EditorImageRef | null>(null);
   const [sourceSel, setSourceSel] = useState<ImageRef | null>(null);
   // The display JPEG behind the editor's main image: switching
@@ -1365,7 +1364,6 @@ export function App() {
     kind: "none",
     jobId: null,
     uploadId: null,
-    savedId: null,
     resultSeed: null,
     displayUrl: null,
     imageUrl: null,
@@ -1385,8 +1383,7 @@ export function App() {
         kind: "job",
         jobId: j.id,
         uploadId: null,
-        savedId: null,
-        resultSeed: j.resultSeed,
+            resultSeed: j.resultSeed,
         displayUrl: j.displayUrl ?? j.imageUrl,
         imageUrl: j.imageUrl,
         mimeType: "image/png",
@@ -1396,43 +1393,13 @@ export function App() {
         generationPrompt: j.generationPrompt,
       };
     }
-    if (ref.kind === "saved") {
-      const sv = savedImages.find((x) => x.id === ref.id);
-      if (!sv || !(sv.displayUrl ?? sv.imageUrl)) return NONE_SOURCE;
-      // The prompt is inherited from the record the saved copy
-      // came from, when that record still exists (the copy
-      // itself carries no prompt).
-      const originJob =
-        sv.sourceKind === "job" && sv.sourceJobId != null
-          ? jobs.find((x) => x.id === sv.sourceJobId)
-          : undefined;
-      const originUpload =
-        sv.sourceKind === "upload" && sv.sourceUploadId != null
-          ? uploadImages.find((x) => x.id === sv.sourceUploadId)
-          : undefined;
-      return {
-        kind: "saved",
-        jobId: null,
-        uploadId: null,
-        savedId: sv.id,
-        resultSeed: sv.seed,
-        displayUrl: sv.displayUrl ?? sv.imageUrl,
-        imageUrl: sv.imageUrl,
-        mimeType: sv.fileExt === "jpg" ? "image/jpeg" : "image/png",
-        byteSize: null,
-        fileName: sv.name,
-        prompt: sv.prompt ?? originJob?.prompt ?? originUpload?.prompt ?? null,
-        generationPrompt: sv.generationPrompt ?? originJob?.generationPrompt ?? null,
-      };
-    }
     const u = uploadImages.find((x) => x.id === ref.id);
     if (!u || !(u.displayUrl ?? u.imageUrl)) return NONE_SOURCE;
     return {
       kind: "upload",
       jobId: null,
       uploadId: u.id,
-      savedId: null,
-      resultSeed: null,
+        resultSeed: null,
       displayUrl: u.displayUrl ?? u.imageUrl,
       imageUrl: u.imageUrl,
       mimeType: u.mimeType,
@@ -1463,12 +1430,12 @@ export function App() {
   const editorSource: EditorSource = useMemo(
     () => resolveImageRef(editorSel),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [editorSel, jobs, uploadImages, savedImages],
+    [editorSel, jobs, uploadImages],
   );
   // The PROCESS pane's own image, managed separately from the
   // Editor's displayed image (keim 2026-12-10): the entry
   // actions snapshot the target here when the pane is entered
-  // (from the Editor image or from the saved list), and the
+  // (from the Editor image), and the
   // pane works on the snapshot for the whole visit — a
   // generation completing mid-visit switches the Editor's
   // image, and the process work must not follow it.
@@ -1604,9 +1571,6 @@ export function App() {
   function setEditorFromUploadId(uploadId: number) {
     setEditorSel({ kind: "upload", id: uploadId });
   }
-  function setEditorFromSavedId(savedId: number) {
-    setEditorSel({ kind: "saved", id: savedId });
-  }
 
   // THE img2img → txt2img transition — the single place
   // every switch to the txt2img side goes through: the
@@ -1631,7 +1595,7 @@ export function App() {
   // switch in the app, because it is the button's own action.
   // A local copy now (both selections are client state).
   function adoptSource() {
-    if (!editorSel || editorSel.kind === "saved") {
+    if (!editorSel) {
       setUploadError("元画像に採用できませんでした。");
       return;
     }
@@ -1644,7 +1608,7 @@ export function App() {
   // Inpaint pane — the pane works on the source selection, so
   // the image must land there first.
   function adoptForInpaint() {
-    if (!editorSel || editorSel.kind === "saved") {
+    if (!editorSel) {
       setUploadError("元画像に採用できませんでした。");
       return;
     }
@@ -1708,26 +1672,13 @@ export function App() {
         drawing,
         drawingFull: true,
       });
-    } else if (processSource?.kind === "saved" && processSource.savedId != null) {
-      createEditedJob.mutate({
-        sourceKind: "saved",
-        savedId: processSource.savedId,
-        brightness: tone.brightness,
-        saturation: tone.saturation,
-        contrast: tone.contrast,
-        temperature: tone.temperature,
-        drawing,
-        drawingFull: true,
-      });
     }
   }
   // Whether the Editor's current image can be the source of a
-  // process-pane save (job / upload / saved — every kind the
-  // Editor can hold).
+  // process-pane save (job / upload).
   const editorCanSaveEdited =
     (processSource?.kind === "job" && processSource.jobId != null) ||
-    (processSource?.kind === "upload" && processSource.uploadId != null) ||
-    (processSource?.kind === "saved" && processSource.savedId != null);
+    (processSource?.kind === "upload" && processSource.uploadId != null);
 
   // The process pane's top-right back button: with a
   // modifying operation on record it asks whether to save
@@ -1925,7 +1876,6 @@ export function App() {
     if (source.kind === "job") return `job:${source.jobId}`;
     if (source.kind === "upload")
       return `upload:${source.uploadId ?? source.fileName ?? ""}:${source.byteSize ?? ""}`;
-    if (source.kind === "saved") return `saved:${source.savedId}`;
     return "none";
   }
   const [mangaEditActive, setMangaEditActive] = useState(false);
@@ -1938,6 +1888,7 @@ export function App() {
     docId: string,
     panelId: string,
     layer: ImageLayer,
+    storage?: "page" | "document",
   ): Promise<HTMLCanvasElement | null> {
     let url: string | null = null;
     let objectUrl: string | null = null;
@@ -1948,7 +1899,7 @@ export function App() {
       // the panel is expanded for editing.
       url =
         layer.source.imageUrl ??
-        `files/manga/${docId}/${panelId}/${layer.source.file}` +
+        `files/${storage === "page" ? "pages" : "manga"}/${docId}/${panelId}/${layer.source.file}` +
           `?v=${layer.contentVersion}`;
     } else {
       const blob = await getAssetLocal(layer.source.assetId).catch(() => null);
@@ -1984,7 +1935,7 @@ export function App() {
     const expandLayers = panel.layers;
     const canvases = await Promise.all(
       expandLayers.map((l) =>
-        l.kind === "image" ? loadMangaLayerCanvas(doc.id, panel.id, l) : Promise.resolve(null),
+        l.kind === "image" ? loadMangaLayerCanvas(doc.id, panel.id, l, doc.storage) : Promise.resolve(null),
       ),
     );
     const order: number[] = [];
@@ -2371,12 +2322,6 @@ export function App() {
             imageUrl: processSource.imageUrl ?? processSource.displayUrl,
             name: processSource.fileName ?? `upload ${processSource.uploadId}`,
           }
-        : processSource?.kind === "saved" && processSource.savedId != null
-          ? {
-              ref: { kind: "saved", id: processSource.savedId },
-              imageUrl: processSource.imageUrl ?? processSource.displayUrl,
-              name: processSource.fileName ?? `saved ${processSource.savedId}`,
-            }
           : null;
 
   // History-panel preview tap (Editor pane): the same Editor
@@ -2582,11 +2527,11 @@ export function App() {
   // upload record (via deleteUploadImage). Separate from the
   // history multi-select delete above.
   const [showEditorDeleteConfirm, setShowEditorDeleteConfirm] = useState(false);
-  // --- History pane tabs + saved images ---
-  // The History pane's top tabs switch its list between the normal
-  // output history ("output") and the saved-image list ("saved").
+  // --- History pane tabs + archive pages ---
+  // The History pane's top tabs switch its list between the
+  // output history ("output") and the archive page list.
   // Pane-local state only — not part of the hub navigation.
-  const [historyTab, setHistoryTab] = useState<"output" | "saved" | "uploads" | "downloaded" | "prompt" | "trash">("output");
+  const [historyTab, setHistoryTab] = useState<"output" | "archive" | "uploads" | "downloaded" | "prompt" | "trash">("output");
   const [paramTab, setParamTab] = useState<"template" | "model" | "global">("template");
   // Model tab (keim 2026-12-18): checkpoint / LoRA file lists,
   // Civitai URL import (latest version), API key entry.
@@ -2689,9 +2634,9 @@ export function App() {
   const [uploadDeleteError, setUploadDeleteError] = useState<string | null>(null);
   const [checkedUploadIds, setCheckedUploadIds] = useState<number[]>([]);
   const [showUploadBulkDeleteConfirm, setShowUploadBulkDeleteConfirm] = useState(false);
-  const [checkedSavedIds, setCheckedSavedIds] = useState<number[]>([]);
-  const [showSavedDeleteConfirm, setShowSavedDeleteConfirm] = useState(false);
-  const [savedDeleteError, setSavedDeleteError] = useState<string | null>(null);
+  const [checkedArchiveIds, setCheckedArchiveIds] = useState<string[]>([]);
+  const [showArchiveDeleteConfirm, setShowArchiveDeleteConfirm] = useState(false);
+  const [archiveDeleteError, setArchiveDeleteError] = useState<string | null>(null);
   const [checkedDownloadedIds, setCheckedDownloadedIds] = useState<number[]>([]);
   const [checkedTrashIds, setCheckedTrashIds] = useState<number[]>([]);
   const [checkedPromptHistoryIds, setCheckedPromptHistoryIds] = useState<number[]>([]);
@@ -4083,9 +4028,7 @@ export function App() {
       ? `job:${editorSource.jobId}`
       : editorSource.kind === "upload"
         ? `upload:${editorSource.uploadId ?? editorSource.fileName ?? ""}:${editorSource.byteSize ?? ""}`
-        : editorSource.kind === "saved"
-          ? `saved:${editorSource.savedId}`
-          : "none";
+        : "none";
   // The EDITOR image's own natural size, measured from its
   // original file (displayUrl can be the resized display JPEG).
   // The name plate describes the DISPLAYED image, so it uses
@@ -4452,9 +4395,7 @@ export function App() {
         ? `job:${processSource.jobId}`
         : processSource.kind === "upload"
           ? `upload:${processSource.uploadId ?? processSource.fileName ?? ""}:${processSource.byteSize ?? ""}`
-          : processSource.kind === "saved"
-            ? `saved:${processSource.savedId}`
-            : "none";
+          : "none";
   useEffect(() => {
     if (mangaEditRef.current) return;
     if (drawSourceRef.current === processSourceIdentity) return;
@@ -5239,6 +5180,14 @@ export function App() {
       };
       live.painted = true;
       live.contentVersion++;
+      live.archiveSourceRef =
+        processSource?.kind === "job" && processSource.jobId != null
+          ? { kind: "job", id: processSource.jobId }
+          : processSource?.kind === "upload" &&
+              processSource.uploadId != null
+            ? { kind: "upload", id: processSource.uploadId }
+            : null;
+      live.archiveSourceCanvas = live.archiveSourceRef ? full : null;
       // The init layer is the active one: its live bbox follows
       // (a later stash materializes from it).
       drawBBoxRef.current = live.bbox;
@@ -7128,6 +7077,283 @@ export function App() {
     return url.split(",")[1] ?? null;
   }
 
+  // Archive the process pane's layer structure as a
+  // standalone manga page (keim 2026-12-22): panelMask frame
+  // (frameless full page without one) + the layer stack —
+  // image layers keep a server reference while their bitmap
+  // is the untouched original, pixel-edited layers upload as
+  // local assets, text/effect layers keep their params.
+  // Tone adjustments are NOT part of the layer model and are
+  // not baked in (the structure is archived as-is).
+  // display/thumb/composite come from the whole composite.
+  async function archiveProcessPage() {
+    if (!drawNatural || mangaEditRef.current) return;
+    setSaveNotice(null);
+    setSaveError(null);
+    try {
+      stashActiveDrawLayer();
+      const bb = panelMaskBBox(panelMask, drawNatural, panelOrigin);
+      const origin = { x: bb.minX, y: bb.minY };
+      const pageW = Math.max(1, Math.round(bb.maxX - bb.minX));
+      const pageH = Math.max(1, Math.round(bb.maxY - bb.minY));
+      const counter = nextSaveIndex();
+      const seed =
+        processSource?.kind === "job"
+          ? (processSource.resultSeed ?? processSource.jobId ?? 0)
+          : 0;
+      const name = `${counter}-${seed}`;
+      const docId = `page-${name}-${Date.now().toString(36)}`;
+      const layers: MangaLayer[] = [];
+      for (const pid of drawLayerOrderRef.current) {
+        const d = drawLayerDataRef.current.get(pid);
+        if (!d) continue;
+        const base = {
+          id: `layer-${pid}`,
+          visible: d.visible,
+          blend: d.blend,
+          alpha: d.alpha,
+          outline: d.outline ? { ...d.outline } : null,
+          contentVersion: Math.max(d.contentVersion, 1),
+        };
+        if (d.effect) {
+          const spec = d.effect;
+          const place = (x: number, y: number) =>
+            d.cutout
+              ? affineApply(d.cutout.affine, x - spec.rect.minX, y - spec.rect.minY)
+              : { x, y };
+          const corners = [
+            place(spec.rect.minX, spec.rect.minY),
+            place(spec.rect.maxX, spec.rect.minY),
+            place(spec.rect.maxX, spec.rect.maxY),
+            place(spec.rect.minX, spec.rect.maxY),
+          ];
+          const center = spec.center ? place(spec.center.x, spec.center.y) : null;
+          layers.push({
+            ...base,
+            name: "効果線",
+            kind: "effect_lines",
+            effect: spec.effect,
+            center: center
+              ? { x: center.x - origin.x, y: center.y - origin.y }
+              : undefined,
+            direction: spec.direction,
+            rect: {
+              minX: Math.min(...corners.map((c) => c.x)) - origin.x,
+              minY: Math.min(...corners.map((c) => c.y)) - origin.y,
+              maxX: Math.max(...corners.map((c) => c.x)) - origin.x,
+              maxY: Math.max(...corners.map((c) => c.y)) - origin.y,
+            },
+            density: spec.density,
+            innerRadius: spec.innerRadius,
+            lineWidth: spec.lineWidth,
+            color: spec.color,
+          } satisfies EffectLinesLayer);
+          continue;
+        }
+        if (d.text) {
+          const bb2 = textBitmapBBox(d.text);
+          const spec = d.text;
+          const rectCx = (spec.rect.minX + spec.rect.maxX) / 2;
+          const rectCy = (spec.rect.minY + spec.rect.maxY) / 2;
+          const placed = d.cutout
+            ? affineApply(d.cutout.affine, rectCx - bb2.minX, rectCy - bb2.minY)
+            : { x: rectCx, y: rectCy };
+          const dx = placed.x - rectCx - origin.x;
+          const dy = placed.y - rectCy - origin.y;
+          const placedTail =
+            d.cutout && spec.balloon?.tail
+              ? affineApply(
+                  d.cutout.affine,
+                  spec.balloon.tail.x - bb2.minX,
+                  spec.balloon.tail.y - bb2.minY,
+                )
+              : null;
+          layers.push({
+            ...base,
+            name: "テキスト",
+            kind: "text",
+            params: spec.params,
+            html: spec.html,
+            rect: {
+              minX: spec.rect.minX + dx,
+              minY: spec.rect.minY + dy,
+              maxX: spec.rect.maxX + dx,
+              maxY: spec.rect.maxY + dy,
+            },
+            balloon: spec.balloon
+              ? {
+                  ...spec.balloon,
+                  tail: placedTail
+                    ? { x: placedTail.x - origin.x, y: placedTail.y - origin.y }
+                    : spec.balloon.tail
+                      ? { x: spec.balloon.tail.x + dx, y: spec.balloon.tail.y + dy }
+                      : null,
+                }
+              : null,
+          } satisfies TextLayer);
+          continue;
+        }
+        if (!d.painted) continue;
+        const untouched =
+          d.archiveSourceRef != null &&
+          d.archiveSourceCanvas != null &&
+          ((d.stored != null && d.stored.image === d.archiveSourceCanvas) ||
+            (d.cutout != null && d.cutout.image === d.archiveSourceCanvas));
+        if (untouched && d.archiveSourceRef && d.archiveSourceCanvas) {
+          const m = d.cutout?.affine;
+          layers.push({
+            ...base,
+            name: "画像",
+            kind: "image",
+            source: {
+              type: "server",
+              ref: d.archiveSourceRef,
+              imageUrl: processSource?.imageUrl ?? processSource?.displayUrl ?? null,
+            },
+            naturalWidth: d.archiveSourceCanvas.width,
+            naturalHeight: d.archiveSourceCanvas.height,
+            affine: m && d.cutout
+              ? {
+                  a: m.a,
+                  b: m.b,
+                  c: m.c,
+                  d: m.d,
+                  e: m.e + m.a * d.cutout.x + m.c * d.cutout.y - origin.x,
+                  f: m.f + m.b * d.cutout.x + m.d * d.cutout.y - origin.y,
+                }
+              : {
+                  a: 1,
+                  b: 0,
+                  c: 0,
+                  d: 1,
+                  e: (d.stored?.x ?? origin.x) - origin.x,
+                  f: (d.stored?.y ?? origin.y) - origin.y,
+                },
+            painted: true,
+          } satisfies ImageLayer);
+          continue;
+        }
+        let stored = d.stored;
+        if (!stored && d.cutout) {
+          const c = document.createElement("canvas");
+          c.width = panelCapacityRef.current.w;
+          c.height = panelCapacityRef.current.h;
+          const ctx = c.getContext("2d");
+          if (ctx) drawInactiveLayerData(ctx, d);
+          stored = cropLayerImage(c, d.bbox);
+        }
+        if (!stored) continue;
+        const assetId = `asset:${docId}:${base.id}:${Date.now().toString(36)}`;
+        const blob = await new Promise<Blob | null>((resolve) =>
+          stored.image.toBlob(resolve, "image/png"),
+        );
+        if (blob) await putAssetLocal(assetId, blob).catch(() => {});
+        layers.push({
+          ...base,
+          name: "画像",
+          kind: "image",
+          source: {
+            type: "local",
+            assetId,
+            sourceRef: d.archiveSourceRef ?? null,
+          },
+          naturalWidth: stored.w,
+          naturalHeight: stored.h,
+          affine: {
+            a: 1,
+            b: 0,
+            c: 0,
+            d: 1,
+            e: stored.x - origin.x,
+            f: stored.y - origin.y,
+          },
+          painted: true,
+        } satisfies ImageLayer);
+      }
+      const framePoints = (
+        panelMask
+          ? panelMask.map((pt) => ({ x: pt.x - origin.x, y: pt.y - origin.y }))
+          : [
+              { x: 0, y: 0 },
+              { x: pageW, y: 0 },
+              { x: pageW, y: pageH },
+              { x: 0, y: pageH },
+            ]
+      ) as LayerQuad;
+      const doc: MangaDocument = {
+        version: 1,
+        id: docId,
+        title: name,
+        storage: "page",
+        archive: {
+          counter,
+          seed,
+          sourceKind: processSource?.kind ?? "process",
+          sourceId:
+            processSource?.kind === "job"
+              ? (processSource.jobId ?? undefined)
+              : processSource?.kind === "upload"
+                ? (processSource.uploadId ?? undefined)
+                : undefined,
+          createdAt: new Date().toISOString(),
+        },
+        pages: [
+          {
+            id: "page-1",
+            width: pageW,
+            height: pageH,
+            direction: "rtl",
+            panels: [
+              {
+                id: "panel-1",
+                frame: {
+                  points: framePoints,
+                  style: panelMask ? "normal" : "none",
+                },
+                layers: layers.slice(0, 10),
+                contentVersion: 1,
+              },
+            ],
+            pageLayers: [],
+          },
+        ],
+        updatedAt: Date.now(),
+      };
+      const composite = exportPanelComposite();
+      const jpeg = (max: number, q: number): string | undefined => {
+        if (!composite) return undefined;
+        const scale = Math.min(1, max / Math.max(composite.width, composite.height));
+        const c = document.createElement("canvas");
+        c.width = Math.max(1, Math.round(composite.width * scale));
+        c.height = Math.max(1, Math.round(composite.height * scale));
+        const ctx = c.getContext("2d");
+        if (!ctx) return undefined;
+        ctx.fillStyle = "#ffffff";
+        ctx.fillRect(0, 0, c.width, c.height);
+        ctx.drawImage(composite, 0, 0, c.width, c.height);
+        return c.toDataURL("image/jpeg", q).split(",")[1] ?? undefined;
+      };
+      const compositePng = composite
+        ? (composite.toDataURL("image/png").split(",")[1] ?? undefined)
+        : undefined;
+      await saveDocumentLocal(doc, false).catch(() => {});
+      await saveDocumentToServer(doc, [], {
+        target: "page",
+        displayBase64: jpeg(1280, 0.82),
+        thumbBase64: jpeg(128, 0.8),
+        composites: compositePng
+          ? [{ panelId: "panel-1", dataBase64: compositePng }]
+          : undefined,
+      });
+      setSaveNotice(`アーカイブしました：${name}`);
+      void queryClient.invalidateQueries({ queryKey: ["archivePages"] });
+    } catch (e) {
+      setSaveError(
+        e instanceof Error ? e.message : "アーカイブできませんでした。",
+      );
+    }
+  }
+
   // Download the flattened layer stack straight from the
   // process pane (keim 2026-12-06): PNG keeps the alpha;
   // JPG is encoded at quality 0.95 over a white background
@@ -7388,7 +7614,7 @@ export function App() {
     if (key !== tab && !historyPopRef.current) {
       const state: {
         mpPane: PaneKey;
-        detail?: { kind: "job" | "upload" | "saved"; id: number };
+        detail?: { kind: "job" | "upload"; id: number };
       } = { mpPane: key };
       if (key === "detail" && detailSelRef.current) {
         state.detail = detailSelRef.current;
@@ -7416,7 +7642,7 @@ export function App() {
     const onPopState = (e: PopStateEvent) => {
       const st = e.state as {
         mpPane?: PaneKey;
-        detail?: { kind: "job" | "upload" | "saved"; id: number } | null;
+        detail?: { kind: "job" | "upload"; id: number } | null;
       } | null;
       // Process-pane save guard for the Android back button
       // (keim 2026-12-10): leaving a modified process visit
@@ -8853,62 +9079,69 @@ export function App() {
     },
   });
 
-  // Save a generation job's image into the saved-image area
-  // (saveJobImage): the browser increments the save index and
-  // passes it along; the server copies the original PNG under
-  // "{index}-{seed}" and records it. Used by both save buttons — the
-  // Editor image area's bottom-right button and the History
-  // detail's button next to the PNG download. Same response-timeout
-  // discipline as the deletes (the server re-reads a multi-megabyte
-  // PNG from the host, so the budget is longer: 60s); a save that
-  // landed despite a timeout shows up in the saved list on the
-  // onSettled refetch.
-  const saveImage = useMutation({
-    mutationFn: async (jobId: number) => {
-      let timer: number | undefined;
-      const timeout = new Promise<never>((_resolve, reject) => {
-        timer = window.setTimeout(
-          () => reject(new Error("save-timeout")),
-          60000,
-        );
-      });
-      try {
-        return await Promise.race([
-          api.saveJobImage({ jobId, index: nextSaveIndex() }),
-          timeout,
-        ]);
-      } finally {
-        window.clearTimeout(timer);
-      }
-    },
-    onSuccess: (res) => {
+  // Archive one image as a standalone manga page (keim
+  // 2026-12-22): the server builds files/pages/<pageId>/
+  // (page.json + server-side copy + display/thumb) — no
+  // upload. Same 60s response-timeout discipline as before.
+  const archiveOne = async (
+    sourceKind: "job" | "upload",
+    id: number,
+  ) => {
+    let timer: number | undefined;
+    const timeout = new Promise<never>((_resolve, reject) => {
+      timer = window.setTimeout(
+        () => reject(new Error("save-timeout")),
+        60000,
+      );
+    });
+    try {
+      return await Promise.race([
+        api.archiveImage({
+          sourceKind,
+          jobId: sourceKind === "job" ? id : undefined,
+          uploadId: sourceKind === "upload" ? id : undefined,
+          index: nextSaveIndex(),
+        }),
+        timeout,
+      ]);
+    } finally {
+      window.clearTimeout(timer);
+    }
+  };
+  const archiveFeedback = {
+    onSuccess: (res: { ok: boolean; name?: string | null; error?: string | null }) => {
       if (res.ok && res.name != null) {
         setSaveError(null);
-        setSaveNotice(`保存しました：${res.name}`);
+        setSaveNotice(`アーカイブしました：${res.name}`);
       } else {
         setSaveNotice(null);
-        setSaveError(res.error ?? "保存できませんでした。");
+        setSaveError(res.error ?? "アーカイブできませんでした。");
       }
     },
-    onError: (error) => {
+    onError: (error: unknown) => {
       setSaveNotice(null);
       setSaveError(
         error instanceof Error && error.message === "save-timeout"
-          ? "保存の応答がタイムアウトしました。保存タブの一覧を再読み込みして、保存されたか確認してください。"
-          : "保存できませんでした。通信状態を確認してください。",
+          ? "アーカイブの応答がタイムアウトしました。アーカイブ一覧を再読み込みして、保存されたか確認してください。"
+          : "アーカイブできませんでした。通信状態を確認してください。",
       );
     },
     onSettled: () => {
-      void queryClient.invalidateQueries({ queryKey: ["savedImages"] });
+      void queryClient.invalidateQueries({ queryKey: ["archivePages"] });
     },
+  };
+  const saveImage = useMutation({
+    mutationFn: (jobId: number) => archiveOne("job", jobId),
+    ...archiveFeedback,
+  });
+  const saveUpload = useMutation({
+    mutationFn: (uploadId: number) => archiveOne("upload", uploadId),
+    ...archiveFeedback,
   });
 
-  // Saved-image selection delete: the same shape as deleteJobs
-  // (20s response timeout, dialog always closes, list always
-  // refetches) against deleteSavedImages. Only the saved copies
-  // are removed; the source jobs are never touched.
-  const deleteSaved = useMutation({
-    mutationFn: async (ids: number[]) => {
+  // Archive-page selection delete: folders move to trashbox.
+  const deleteArchive = useMutation({
+    mutationFn: async (ids: string[]) => {
       let timer: number | undefined;
       const timeout = new Promise<never>((_resolve, reject) => {
         timer = window.setTimeout(
@@ -8917,47 +9150,8 @@ export function App() {
         );
       });
       try {
-        return await Promise.race([api.deleteSavedImages({ ids }), timeout]);
-      } finally {
-        window.clearTimeout(timer);
-      }
-    },
-    onSuccess: (res) => {
-      setSavedDeleteError(null);
-      setCheckedSavedIds([]);
-      if (!res.ok) {
-        setSavedDeleteError("削除できませんでした。");
-      }
-    },
-    onError: (error) => {
-      setSavedDeleteError(
-        error instanceof Error && error.message === "delete-timeout"
-          ? "削除の応答がタイムアウトしました。一覧を再読み込みして、削除されたか確認してください。"
-          : "削除できませんでした。通信状態を確認してください。",
-      );
-    },
-    onSettled: () => {
-      setShowSavedDeleteConfirm(false);
-      void queryClient.invalidateQueries({ queryKey: ["savedImages"] });
-    },
-  });
-
-  // Save an upload-library image into the saved-image area
-  // (saveUploadImage): the same save-index mechanism as
-  // saveJobImage, with the seed fixed at 0 — the assigned name
-  // is "{index}-0". Shares the save feedback state with saveImage.
-  const saveUpload = useMutation({
-    mutationFn: async (uploadId: number) => {
-      let timer: number | undefined;
-      const timeout = new Promise<never>((_resolve, reject) => {
-        timer = window.setTimeout(
-          () => reject(new Error("save-timeout")),
-          60000,
-        );
-      });
-      try {
         return await Promise.race([
-          api.saveUploadImage({ uploadId, index: nextSaveIndex() }),
+          api.deleteArchivePages({ ids }),
           timeout,
         ]);
       } finally {
@@ -8965,32 +9159,27 @@ export function App() {
       }
     },
     onSuccess: (res) => {
-      if (res.ok && res.name != null) {
-        setSaveError(null);
-        setSaveNotice(`保存しました：${res.name}`);
-      } else {
-        setSaveNotice(null);
-        setSaveError(res.error ?? "保存できませんでした。");
+      setArchiveDeleteError(null);
+      setCheckedArchiveIds([]);
+      if (!res.ok) {
+        setArchiveDeleteError("削除できませんでした。");
       }
     },
     onError: (error) => {
-      setSaveNotice(null);
-      setSaveError(
-        error instanceof Error && error.message === "save-timeout"
-          ? "保存の応答がタイムアウトしました。保存タブの一覧を再読み込みして、保存されたか確認してください。"
-          : "保存できませんでした。通信状態を確認してください。",
+      setArchiveDeleteError(
+        error instanceof Error && error.message === "delete-timeout"
+          ? "削除の応答がタイムアウトしました。一覧を再読み込みして、削除されたか確認してください。"
+          : "削除できませんでした。通信状態を確認してください。",
       );
     },
     onSettled: () => {
-      void queryClient.invalidateQueries({ queryKey: ["savedImages"] });
+      setShowArchiveDeleteConfirm(false);
+      void queryClient.invalidateQueries({ queryKey: ["archivePages"] });
     },
   });
 
-  // Bulk save from the list pane （選択保存， keim 2026-12-13):
-  // the checked generation jobs (completed ones) or uploads are
-  // saved into the saved-image area one by one, each with its
-  // own save index. Enabled only on the 生成 / アップロード
-  // tabs. Selection clears on completion.
+  // Bulk archive from the list pane: 1 image = 1 page, each
+  // with its own save index (keim 2026-12-22).
   const saveSelected = useMutation({
     mutationFn: async (kind: "output" | "uploads") => {
       const ids =
@@ -9003,13 +9192,10 @@ export function App() {
       let failed = 0;
       for (const id of ids) {
         try {
-          const res =
-            kind === "output"
-              ? await api.saveJobImage({ jobId: id, index: nextSaveIndex() })
-              : await api.saveUploadImage({
-                  uploadId: id,
-                  index: nextSaveIndex(),
-                });
+          const res = await archiveOne(
+            kind === "output" ? "job" : "upload",
+            id,
+          );
           if (res.ok) saved++;
           else failed++;
         } catch {
@@ -9023,20 +9209,37 @@ export function App() {
       else setCheckedUploadIds([]);
       if (failed === 0) {
         setSaveError(null);
-        setSaveNotice(`保存しました：${saved}件`);
+        setSaveNotice(`アーカイブしました：${saved}件`);
       } else {
         setSaveNotice(null);
         setSaveError(
           saved > 0
-            ? `${saved}件を保存しましたが、${failed}件は保存できませんでした。`
-            : "保存できませんでした。通信状態を確認してください。",
+            ? `${saved}件をアーカイブしましたが、${failed}件はアーカイブできませんでした。`
+            : "アーカイブできませんでした。通信状態を確認してください。",
         );
       }
     },
     onSettled: () => {
-      void queryClient.invalidateQueries({ queryKey: ["savedImages"] });
+      void queryClient.invalidateQueries({ queryKey: ["archivePages"] });
     },
   });
+
+  // Open an archive page in the manga pane (keim 2026-12-22,
+  // provisional): load page.json as a one-page document into
+  // the local store, then switch panes with it selected.
+  const openArchivePage = async (pageId: string) => {
+    try {
+      const { doc } = await loadArchivePageFromServer(pageId);
+      await saveDocumentLocal(doc, false);
+      await markDocumentServerSaved(doc.id, []);
+      setMangaReturn({ docId: doc.id, panelId: doc.pages[0]?.panels[0]?.id ?? "" });
+      switchTab("manga");
+    } catch (e) {
+      setSaveError(
+        e instanceof Error ? e.message : "アーカイブページを開けませんでした。",
+      );
+    }
+  };
 
   // Upload-library delete (History 「アップロード」 tab detail):
   // one action removes the record, its blobs and its host file
@@ -9166,7 +9369,7 @@ export function App() {
       void queryClient.refetchQueries({ queryKey: ["trash"] });
       void queryClient.refetchQueries({ queryKey: ["jobs"] });
       void queryClient.refetchQueries({ queryKey: ["uploadImages"] });
-      void queryClient.refetchQueries({ queryKey: ["savedImages"] });
+      void queryClient.refetchQueries({ queryKey: ["archivePages"] });
     },
   });
   const deleteTrash = useMutation({
@@ -9219,16 +9422,16 @@ export function App() {
     setCheckedTrashIds(allTrashSelected ? [] : trashItems.map((t) => t.id));
   }
 
-  const allSavedSelected =
-    savedImages.length > 0 &&
-    savedImages.every((s) => checkedSavedIds.includes(s.id));
-  function toggleCheckedSaved(id: number, checked: boolean) {
-    setCheckedSavedIds((prev) =>
+  const allArchiveSelected =
+    archivePages.length > 0 &&
+    archivePages.every((s) => checkedArchiveIds.includes(s.id));
+  function toggleCheckedArchive(id: string, checked: boolean) {
+    setCheckedArchiveIds((prev) =>
       checked ? [...prev, id] : prev.filter((x) => x !== id),
     );
   }
-  function toggleSelectAllSaved() {
-    setCheckedSavedIds(allSavedSelected ? [] : savedImages.map((s) => s.id));
+  function toggleSelectAllArchive() {
+    setCheckedArchiveIds(allArchiveSelected ? [] : archivePages.map((s) => s.id));
   }
 
   // The upload adopted as the img2img source is excluded
@@ -10000,9 +10203,7 @@ export function App() {
           editorUploadRecord?.fileName ??
           editorUploadRecord?.storedName ??
           "アップロード画像")
-        : editorSource.kind === "saved"
-          ? (editorSource.fileName ?? "保存画像")
-          : "";
+        : "";
   // Size-mismatch dot for the footer size button: the form's
   // selected generation size (width × height) differs from the
   // SOURCE image's own pixel size (maskNatural — the img2img
@@ -10251,7 +10452,7 @@ export function App() {
     <button
       type="button"
       aria-label="元画像に設定してInpaintへ移動"
-      disabled={!editorSel || editorSel.kind === "saved"}
+      disabled={!editorSel}
       onClick={(e) => {
         e.stopPropagation();
         adoptForInpaint();
@@ -10834,7 +11035,7 @@ export function App() {
                     type="button"
                     role="menuitem"
                     aria-label="元画像に採用"
-                    disabled={!editorSel || editorSel.kind === "saved"}
+                    disabled={!editorSel}
                     onClick={() => {
                       closeEditorImageMenu();
                       adoptSource();
@@ -10988,7 +11189,7 @@ export function App() {
                     data-editor-adopt-button="true"
                     data-adopted={adopted ? "true" : "false"}
                     disabled={
-                      !adopted && (!editorSel || editorSel.kind === "saved")
+                      !adopted && !editorSel
                     }
                     onClick={(e) => {
                       e.stopPropagation();
@@ -11072,48 +11273,6 @@ export function App() {
                 </>
               );
             })()}
-          {/* A saved image on display (keim 2026-12-08): an
-              inverted save button at the bottom-right that
-              does nothing when tapped — it only signals
-              "already saved". */}
-          {editorSource.kind === "saved" && (
-            <div className="absolute bottom-2 right-2 z-10 flex gap-2">
-              <button
-                type="button"
-                aria-label="加工"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  openProcessForDraw();
-                }}
-                className="flex items-center justify-center border rounded-[var(--radius)] border-[var(--border)] bg-[var(--surface)] text-[var(--text)]"
-                style={{ width: "2.7rem", height: "2.7rem", minHeight: "2.7rem" }}
-              >
-                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z" />
-                  <path d="m15 5 4 4" />
-                </svg>
-              </button>
-              <button
-                type="button"
-                aria-label="画像を保存"
-                data-save-inert="true"
-                onClick={(e) => e.stopPropagation()}
-                className="flex items-center justify-center border rounded-[var(--radius)]"
-                style={{
-                  width: "2.7rem",
-                  height: "2.7rem",
-                  minHeight: "2.7rem",
-                  backgroundColor: "var(--text)",
-                  color: "var(--surface)",
-                  borderColor: "var(--text)",
-                }}
-              >
-                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z" />
-                </svg>
-              </button>
-            </div>
-          )}
         </>
       ) : (
         <div className="absolute inset-0 flex items-center justify-center bg-[var(--surface-alt)]">
@@ -11540,9 +11699,9 @@ export function App() {
   // pane it was opened from. ---
   const formatDetailRef = (ref: string | null | undefined): string | null => {
     if (!ref) return null;
-    const m = /^(job|upload|saved):(\d+)$/.exec(ref);
+    const m = /^(job|upload):(\d+)$/.exec(ref);
     if (!m) return ref;
-    return `${m[1] === "job" ? "履歴" : m[1] === "upload" ? "アップロード" : "保存"} ${m[2]}`;
+    return `${m[1] === "job" ? "履歴" : "アップロード"} ${m[2]}`;
   };
   type DetailInfo = {
     imageUrl: string | null;
@@ -11608,68 +11767,9 @@ export function App() {
         extraNegativePrompt: null,
       };
     }
-    const s = savedImages.find((x) => x.id === detailSel.id);
-    if (!s) return null;
-    const originJob =
-      s.sourceKind === "job" && s.sourceJobId != null
-        ? history.find((x) => x.id === s.sourceJobId) ?? null
-        : null;
-    const originUpload =
-      s.sourceKind === "upload" && s.sourceUploadId != null
-        ? uploadImages.find((x) => x.id === s.sourceUploadId) ?? null
-        : null;
-    return {
-      imageUrl: s.imageUrl,
-      displayUrl: s.displayUrl,
-      alt: `保存画像 ${s.name}`,
-      fileName: `${s.name}.${s.fileExt}`,
-      sizeText:
-        s.width != null && s.height != null
-          ? `${s.width}×${s.height}`
-          : originJob?.width != null && originJob?.height != null
-            ? `${originJob.width}×${originJob.height}`
-            : originUpload?.width != null && originUpload?.height != null
-              ? `${originUpload.width}×${originUpload.height}`
-              : null,
-      createdAt: s.createdAt,
-      idText: String(s.id),
-      seed: s.seed,
-      model: s.model ?? (originJob ? originJob.model : (originUpload?.model ?? null)),
-      mode: originJob
-        ? originJob.edited
-          ? "edited"
-          : originJob.mode === "img2img" && originJob.hasMask
-            ? "inpaint"
-            : (originJob.mode ?? "txt2img")
-        : originUpload
-          ? "uploaded"
-          : s.sourceKind === "upload"
-            ? "uploaded"
-            : s.mode
-              ? s.edited
-                ? "edited"
-                : s.mode === "img2img" && s.hasMask
-                  ? "inpaint"
-                  : s.mode
-              : "—",
-      parentText:
-        s.sourceKind === "job" && s.sourceJobId != null
-          ? `履歴 ${s.sourceJobId}`
-          : s.sourceKind === "upload" && s.sourceUploadId != null
-            ? `アップロード ${s.sourceUploadId}`
-            : null,
-      rootText: originJob
-        ? formatDetailRef(originJob.rootRef)
-        : originUpload
-          ? `アップロード ${originUpload.id}`
-          : `保存 ${s.id}`,
-      prompt: s.prompt ?? originJob?.prompt ?? originUpload?.prompt ?? null,
-      negativePrompt: s.negativePrompt ?? originJob?.negativePrompt ?? originUpload?.negativePrompt ?? null,
-      generationPrompt: s.generationPrompt ?? originJob?.generationPrompt ?? null,
-      extraNegativePrompt: s.extraNegativePrompt ?? originJob?.extraNegativePrompt ?? null,
-    };
+    return null;
   })();
-  const openDetail = (kind: "job" | "upload" | "saved", id: number) => {
+  const openDetail = (kind: "job" | "upload", id: number) => {
     detailSelRef.current = { kind, id };
     setDetailSel({ kind, id });
     switchTab("detail");
@@ -11926,7 +12026,7 @@ export function App() {
                 The history panel (right, width ratio 1) stacks
                 the merged preview list vertically, newest first:
                 past generations' previews and upload-library
-                thumbnails interleaved by time (saved images are
+                thumbnails interleaved by time (archive pages are
                 not mixed in), each square with cover fit; only
                 that preview column scrolls. Upload thumbnails
                 carry a small 「↑ UP」 chip in their corner so
@@ -12695,7 +12795,7 @@ export function App() {
           </section>
         )}
 
-        {tab === "process" && <ProcessPane ctx={{ logic: processLogic, createEditedJob, editorCanSaveEdited: editorCanSaveEdited && !mangaEditActive, mangaEdit: mangaEditActive ? { save: () => void finishMangaPanelEdit(true, "editor"), discard: () => void finishMangaPanelEdit(false, "editor") } : null, editorSource, ensurePanelCapacity, estimateDepth, imageNamePlate, inpaintPrompt, lamaInpaint, onProcessBackButton, openMangaPane, processZoom, removeBg, saveEditedFromProcessPane, sdInpaint, switchTab, prompt, setTextTarget }} />}
+        {tab === "process" && <ProcessPane ctx={{ logic: processLogic, createEditedJob, editorCanSaveEdited: editorCanSaveEdited && !mangaEditActive, mangaEdit: mangaEditActive ? { save: () => void finishMangaPanelEdit(true, "editor"), discard: () => void finishMangaPanelEdit(false, "editor") } : null, editorSource, ensurePanelCapacity, estimateDepth, imageNamePlate, inpaintPrompt, lamaInpaint, onProcessBackButton, openMangaPane, processZoom, removeBg, saveEditedFromProcessPane, archiveProcessPage: () => void archiveProcessPage(), sdInpaint, switchTab, prompt, setTextTarget }} />}
         {tab === "manga" && (
           <MangaPane
             onBack={closeMangaPaneToEditor}
@@ -13848,7 +13948,7 @@ export function App() {
                     ? "生成履歴"
                     : historyTab === "uploads"
                       ? "アップロードファイル"
-                      : historyTab === "saved"
+                      : historyTab === "archive"
                         ? "アーカイブ一覧"
                         : historyTab === "trash"
                           ? "ゴミ箱（自動削除）"
@@ -13873,8 +13973,8 @@ export function App() {
               {historyTab === "output" && deleteError && (
                 <p className="mt-1 text-sm" style={{ color: "var(--err)" }} role="alert">{deleteError}</p>
               )}
-              {historyTab === "saved" && savedDeleteError && (
-                <p className="mt-1 text-sm" style={{ color: "var(--err)" }} role="alert">{savedDeleteError}</p>
+              {historyTab === "archive" && archiveDeleteError && (
+                <p className="mt-1 text-sm" style={{ color: "var(--err)" }} role="alert">{archiveDeleteError}</p>
               )}
               {historyTab === "uploads" && uploadDeleteError && (
                 <p className="mt-1 text-sm" style={{ color: "var(--err)" }} role="alert">{uploadDeleteError}</p>
@@ -13920,27 +14020,25 @@ export function App() {
               </>
               )}
 
-              {historyTab === "saved" && (
+              {historyTab === "archive" && (
               <>
-              {savedQuery.isPending && <p className="px-3 py-2 text-sm text-[var(--dim)]">読み込み中…</p>}
-              {savedQuery.error && (
+              {archiveQuery.isPending && <p className="px-3 py-2 text-sm text-[var(--dim)]">読み込み中…</p>}
+              {archiveQuery.error && (
                 <p className="px-3 py-2 text-sm" style={{ color: "var(--err)" }}>
-                  保存一覧を読み込めませんでした。
-                  <button type="button" onClick={() => void savedQuery.refetch()} className="ml-2 underline">再読み込み</button>
+                  アーカイブ一覧を読み込めませんでした。
+                  <button type="button" onClick={() => void archiveQuery.refetch()} className="ml-2 underline">再読み込み</button>
                 </p>
               )}
-              {savedQuery.data && savedImages.length === 0 && (
-                <p className="px-3 py-2 text-sm text-[var(--dim)]">まだ保存した画像がありません。</p>
+              {archiveQuery.data && archivePages.length === 0 && (
+                <p className="px-3 py-2 text-sm text-[var(--dim)]">まだアーカイブしたページがありません。</p>
               )}
               <ul>
-                {savedImages.map((s) => {
-                  const isChecked = checkedSavedIds.includes(s.id);
-                  const thumb = s.displayUrl ?? s.imageUrl;
-                  const previewing =
-                    editorSel?.kind === "saved" && editorSel.id === s.id;
+                {archivePages.map((s) => {
+                  const isChecked = checkedArchiveIds.includes(s.id);
+                  const thumb = s.thumbUrl ?? s.displayUrl;
                   return (
                   <li key={s.id} className="border-b border-[var(--border)]">
-                    <div className="flex w-full items-center gap-2 px-3" data-preview-row={previewing || undefined} style={previewing ? { backgroundColor: "var(--surface-alt)" } : undefined}>
+                    <div className="flex w-full items-center gap-2 px-3">
                       <label
                         className="flex shrink-0 cursor-pointer items-center gap-2 px-1"
                         onClick={(e) => e.stopPropagation()}
@@ -13948,10 +14046,10 @@ export function App() {
                         <input
                           type="checkbox"
                           checked={isChecked}
-                          onChange={(e) => toggleCheckedSaved(s.id, e.target.checked)}
+                          onChange={(e) => toggleCheckedArchive(s.id, e.target.checked)}
                           className="h-5 w-5"
                           style={{ accentColor: "var(--accent)" }}
-                          aria-label={`保存画像 ${s.name} を選択`}
+                          aria-label={`アーカイブページ ${s.name} を選択`}
                         />
                         {thumb ? (
                           <img src={thumb} loading="lazy" alt="" className="h-16 w-16 shrink-0 object-cover" />
@@ -13963,17 +14061,17 @@ export function App() {
                       </label>
                       <button
                         type="button"
-                        onClick={() => setEditorFromSavedId(s.id)}
+                        onClick={() => void openArchivePage(s.id)}
                         className="flex min-w-0 flex-1 items-center gap-2 text-left"
-                        aria-label={`保存画像 ${s.name}`}
+                        aria-label={`アーカイブページ ${s.name}`}
                       >
                         <span className="min-w-0 flex-1">
                           <span className={`block truncate text-base font-bold leading-tight ${MONO}`}>{s.name}</span>
                           <span className={`block text-[10px] leading-tight text-[var(--dim)] ${MONO}`}>
                             {[
-                              s.model ?? (s.sourceKind === "job" ? history.find((j) => j.id === s.sourceJobId)?.model : uploadImages.find((u) => u.id === s.sourceUploadId)?.model) ?? "-",
+                              s.model ?? "-",
                               s.width != null && s.height != null ? `${s.width}×${s.height}` : "-",
-                              fmtTime(s.createdAt),
+                              s.createdAt ? fmtTime(s.createdAt) : "-",
                             ].map((t, i) => (
                               <span key={i} className="block truncate">{t}</span>
                             ))}
@@ -13982,13 +14080,8 @@ export function App() {
                       </button>
                       <button
                         type="button"
-                        aria-label={`保存画像 ${s.name} を加工`}
-                        onClick={() => {
-                          setEditorFromSavedId(s.id);
-                          enterProcessPane(
-                            resolveImageRef({ kind: "saved", id: s.id }),
-                          );
-                        }}
+                        aria-label={`アーカイブページ ${s.name} を漫画で開く`}
+                        onClick={() => void openArchivePage(s.id)}
                         className="flex shrink-0 items-center justify-center border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] rounded-[var(--radius)]"
                         style={{ width: "2.25rem", height: "2.25rem", minHeight: "2.25rem" }}
                       >
@@ -14007,11 +14100,11 @@ export function App() {
                           <path d="m15 5 4 4" />
                         </svg>
                       </button>
-                      {s.imageUrl && (
+                      {s.displayUrl && (
                         <DownloadButton
-                          url={s.imageUrl}
-                          fileName={`${s.name}.${s.fileExt}`}
-                          ariaLabel={`保存画像 ${s.name} をダウンロード`}
+                          url={s.displayUrl}
+                          fileName={`${s.name}.jpg`}
+                          ariaLabel={`アーカイブページ ${s.name} をダウンロード`}
                           onSettled={reconcileAfterDownload}
                           className="flex shrink-0 items-center justify-center border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] rounded-[var(--radius)] disabled:opacity-50"
                           style={{ width: "2.25rem", height: "2.25rem", minHeight: "2.25rem" }}
@@ -14033,19 +14126,6 @@ export function App() {
                           </svg>
                         </DownloadButton>
                       )}
-                      <button
-                        type="button"
-                        aria-label={`保存画像 ${s.name} の詳細情報`}
-                        onClick={() => openDetail("saved", s.id)}
-                        className="flex shrink-0 items-center justify-center border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] rounded-full"
-                        style={{ width: "2.25rem", height: "2.25rem", minHeight: "2.25rem" }}
-                      >
-                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                          <circle cx="12" cy="12" r="10" />
-                          <path d="M12 16v-4" />
-                          <path d="M12 8h.01" />
-                        </svg>
-                      </button>
                     </div>
                   </li>
                   );
@@ -14471,11 +14551,11 @@ export function App() {
                   <button
                     type="button"
                     role="tab"
-                    aria-selected={historyTab === "saved"}
-                    onClick={() => setHistoryTab("saved")}
+                    aria-selected={historyTab === "archive"}
+                    onClick={() => setHistoryTab("archive")}
                     className="flex items-center justify-center border border-t-0 border-[var(--border)] px-1.5 text-[9px] font-semibold whitespace-nowrap"
                     style={
-                      historyTab === "saved"
+                      historyTab === "archive"
                         ? { backgroundColor: "var(--accent)", color: "var(--accent-text)", height: "2.625rem", minHeight: "2.625rem", borderRadius: "0 0 var(--radius) var(--radius)", transform: "translateY(2px)", boxShadow: "0 2px 4px rgba(0,0,0,0.25)", position: "relative", zIndex: 1 }
                         : { backgroundColor: "var(--surface)", color: "var(--text)", height: "2.625rem", minHeight: "2.625rem", borderRadius: "0 0 var(--radius) var(--radius)" }
                     }
@@ -14537,8 +14617,8 @@ export function App() {
                   onClick={
                     historyTab === "output"
                       ? toggleSelectAllScoped
-                      : historyTab === "saved"
-                        ? toggleSelectAllSaved
+                      : historyTab === "archive"
+                        ? toggleSelectAllArchive
                         : historyTab === "uploads"
                           ? toggleSelectAllUploads
                           : historyTab === "trash"
@@ -14552,8 +14632,8 @@ export function App() {
                       ? activeGroup
                         ? (groupDeletable ?? []).length === 0
                         : deletableJobs.length === 0
-                      : historyTab === "saved"
-                        ? savedImages.length === 0
+                      : historyTab === "archive"
+                        ? archivePages.length === 0
                         : historyTab === "uploads"
                           ? uploadImages.length === 0
                           : historyTab === "trash"
@@ -14570,8 +14650,8 @@ export function App() {
                         ? activeGroup
                           ? allGroupSelected
                           : allDeletableSelected
-                        : historyTab === "saved"
-                          ? allSavedSelected
+                        : historyTab === "archive"
+                          ? allArchiveSelected
                           : historyTab === "uploads"
                             ? allUploadsSelected
                             : historyTab === "trash"
@@ -14591,8 +14671,8 @@ export function App() {
                       ? activeGroup
                         ? allGroupSelected
                         : allDeletableSelected
-                      : historyTab === "saved"
-                        ? allSavedSelected
+                      : historyTab === "archive"
+                        ? allArchiveSelected
                         : historyTab === "uploads"
                           ? allUploadsSelected
                           : historyTab === "trash"
@@ -14640,8 +14720,8 @@ export function App() {
                   onClick={
                     historyTab === "output"
                       ? () => { setDeleteError(null); setShowDeleteConfirm(true); }
-                      : historyTab === "saved"
-                        ? () => { setSavedDeleteError(null); setShowSavedDeleteConfirm(true); }
+                      : historyTab === "archive"
+                        ? () => { setArchiveDeleteError(null); setShowArchiveDeleteConfirm(true); }
                         : historyTab === "uploads"
                           ? () => { setUploadDeleteError(null); setShowUploadBulkDeleteConfirm(true); }
                           : historyTab === "trash"
@@ -14653,8 +14733,8 @@ export function App() {
                   disabled={
                     historyTab === "output"
                       ? checkedIds.length === 0 || deleteJobs.isPending
-                      : historyTab === "saved"
-                        ? checkedSavedIds.length === 0 || deleteSaved.isPending
+                      : historyTab === "archive"
+                        ? checkedArchiveIds.length === 0 || deleteArchive.isPending
                         : historyTab === "uploads"
                           ? checkedUploadIds.length === 0 || deleteUploads.isPending
                           : historyTab === "trash"
@@ -14668,8 +14748,8 @@ export function App() {
                   aria-label={
                     historyTab === "output"
                       ? `選択削除（${checkedIds.length}）`
-                      : historyTab === "saved"
-                        ? `保存画像の選択削除（${checkedSavedIds.length}）`
+                      : historyTab === "archive"
+                        ? `アーカイブページの選択削除（${checkedArchiveIds.length}）`
                         : historyTab === "uploads"
                           ? `アップロード画像の選択削除（${checkedUploadIds.length}）`
                           : historyTab === "trash"
@@ -14680,7 +14760,7 @@ export function App() {
                   }
                 >
                   <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
-                  <span>{`選択削除（${historyTab === "output" ? checkedIds.length : historyTab === "saved" ? checkedSavedIds.length : historyTab === "uploads" ? checkedUploadIds.length : historyTab === "trash" ? checkedTrashIds.length : historyTab === "prompt" ? checkedPromptHistoryIds.length : checkedDownloadedIds.length}）`}</span>
+                  <span>{`選択削除（${historyTab === "output" ? checkedIds.length : historyTab === "archive" ? checkedArchiveIds.length : historyTab === "uploads" ? checkedUploadIds.length : historyTab === "trash" ? checkedTrashIds.length : historyTab === "prompt" ? checkedPromptHistoryIds.length : checkedDownloadedIds.length}）`}</span>
                 </button>
                 </div>
                 {listBackButton}
@@ -14696,7 +14776,7 @@ export function App() {
           UI, not shared: generation happens only here —
           the Inpaint and Parameters panes no longer
           generate): four columns at 1:1:2:2 (keim
-          2026-12-09), all with a soft shadow — saved-list
+          2026-12-09), all with a soft shadow — archive-list
           jump (white round float button, icon only) /
           prompt focus toggle (white round float button,
           icon only) / generate (red capsule: play icon +
@@ -14900,7 +14980,7 @@ export function App() {
                 aria-label="保存リスト表示"
                 onClick={() => {
                   setListGroup(null);
-                  setHistoryTab("saved");
+                  setHistoryTab("archive");
                   switchTab("history");
                 }}
                 className="flex h-full flex-col items-center justify-start gap-1 rounded-full text-[var(--text)]" style={{ paddingTop: "0.6rem" }}
@@ -15386,40 +15466,40 @@ export function App() {
       )}
 
 
-      {/* --- saved-image delete confirmation dialog --- */}
-      {showSavedDeleteConfirm && (
+      {/* --- archive-page delete confirmation dialog --- */}
+      {showArchiveDeleteConfirm && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center p-4"
           style={{ backgroundColor: "rgba(38,24,58,0.55)" }}
           role="dialog"
           aria-modal="true"
-          aria-label="保存画像削除の確認"
-          onClick={() => setShowSavedDeleteConfirm(false)}
+          aria-label="アーカイブページ削除の確認"
+          onClick={() => setShowArchiveDeleteConfirm(false)}
         >
           <div
             className="w-full max-w-sm border border-[var(--border)] bg-[var(--surface)] p-5 rounded-[var(--radius)]"
             onClick={(e) => e.stopPropagation()}
           >
-            <h3 className="text-base font-semibold">保存画像を削除しますか？</h3>
+            <h3 className="text-base font-semibold">アーカイブページを削除しますか？</h3>
             <p className="mt-2 text-sm text-[var(--text)]">
-              {`選択した ${checkedSavedIds.length} 件の保存画像を削除します。元の生成結果は削除されません。`}
+              {`選択した ${checkedArchiveIds.length} 件のアーカイブページを削除します（フォルダごとゴミ箱へ移動）。元の生成結果は削除されません。`}
             </p>
             <div className="mt-4 flex gap-2">
               <button
                 type="button"
-                onClick={() => setShowSavedDeleteConfirm(false)}
+                onClick={() => setShowArchiveDeleteConfirm(false)}
                 className="flex-1 border border-[var(--border)] bg-[var(--surface-alt)] px-4 py-2.5 text-sm font-medium rounded-[var(--radius)]"
               >
                 キャンセル
               </button>
               <button
                 type="button"
-                onClick={() => deleteSaved.mutate([...checkedSavedIds])}
-                disabled={deleteSaved.isPending || checkedSavedIds.length === 0}
+                onClick={() => deleteArchive.mutate([...checkedArchiveIds])}
+                disabled={deleteArchive.isPending || checkedArchiveIds.length === 0}
                 className="flex-1 px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-50 rounded-[var(--radius)]"
                 style={{ backgroundColor: "var(--err)" }}
               >
-                {deleteSaved.isPending ? "削除中…" : "削除する"}
+                {deleteArchive.isPending ? "削除中…" : "削除する"}
               </button>
             </div>
           </div>

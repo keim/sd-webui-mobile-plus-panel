@@ -67,7 +67,7 @@ describe("importGenerationJson", () => {
 
   it("parses server refs from paths", () => {
     expect(serverRefFromImagePath("files/uploads/45.jpg")).toEqual({ kind: "upload", id: 45 });
-    expect(serverRefFromImagePath("saved/7.png")).toEqual({ kind: "saved", id: 7 });
+    expect(serverRefFromImagePath("saved/7.png")).toBeNull();
     expect(serverRefFromImagePath("panel1.png")).toBeNull();
   });
 });

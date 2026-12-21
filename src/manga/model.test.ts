@@ -125,8 +125,8 @@ describe("panel translation (page coordinates shared)", () => {
 describe("server reference -> local asset transition", () => {
   it("pixel edit keeps provenance and drops the reference", () => {
     const layer = createServerImageLayer(
-      { kind: "saved", id: 7 },
-      "files/saved/7.png",
+      { kind: "job", id: 7 },
+      "files/jobs/7.png",
       100,
       100,
       { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 },
@@ -136,7 +136,7 @@ describe("server reference -> local asset transition", () => {
     expect(edited.source).toEqual({
       type: "local",
       assetId: "asset-1",
-      sourceRef: { kind: "saved", id: 7 },
+      sourceRef: { kind: "job", id: 7 },
     });
     expect(edited.contentVersion).toBe(layer.contentVersion + 1);
     expect(isServerReferenceLayer(edited)).toBe(false);

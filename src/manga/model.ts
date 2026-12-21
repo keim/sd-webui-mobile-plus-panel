@@ -49,6 +49,21 @@ export type MangaDocument = {
   // Generation-JSON v1 correspondence (optional): characters /
   // scenes / style stay owned by the generation side.
   sourceJsonRef?: string;
+  // Archive page (keim 2026-12-22): "page" documents are a
+  // single standalone page saved under files/pages/<id>/
+  // (page.json), not a document folder under files/manga/.
+  // Re-saving from the manga pane writes back to that page
+  // folder while the document stays one page; growing it to
+  // multiple pages saves as a manga document instead.
+  storage?: "page" | "document";
+  archive?: {
+    counter?: number;
+    seed?: number;
+    sourceKind?: string;
+    sourceId?: number;
+    params?: Record<string, unknown> | null;
+    createdAt?: string;
+  };
   updatedAt: number;
 };
 
@@ -96,11 +111,11 @@ export type LayerBase = {
   contentVersion: number;
 };
 
-// A server-side original (AI-generated / uploaded / saved
+// A server-side original (AI-generated / uploaded
 // image). Affine-only placement keeps this reference; the
 // explicit save materializes it with a server-side copy.
 export type ServerImageRef = {
-  kind: "job" | "upload" | "saved";
+  kind: "job" | "upload";
   id: number;
 };
 

@@ -140,12 +140,8 @@ export interface CreateJobRequest {
 }
 
 export interface EditorSourceView {
-  kind: "none" | "job" | "upload" | "saved";
+  kind: "none" | "job" | "upload";
   jobId: number | null;
-  // For kind "saved": the saved_images record's id (keim
-  // 2026-12-06 — a saved image is a third first-class image
-  // kind the Editor / process pane can hold). Null otherwise.
-  savedId: number | null;
   // For kind "upload" pointing at the upload library: the
   // upload_images record's id. Null for legacy single-slot
   // uploads, jobs, and none.
@@ -240,48 +236,36 @@ export interface PromptHistoryItemView {
   createdAt: string;
 }
 
-export interface SavedImageView {
-  id: number;
-  counter: number;
-  seed: number;
-  // Display / download name stem: "{counter}-{seed}".
+export interface ArchivePageView {
+  // Page folder id under files/pages/ (keim 2026-12-22):
+  // archive = one standalone manga page per folder.
+  id: string;
   name: string;
-  sourceJobId: number | null;
-  // Origin of the copy: "job" or "upload" (null on the oldest
-  // rows, which are job saves). For "upload", sourceUploadId is
-  // the upload_images record the copy came from and seed is 0.
-  sourceKind: string | null;
-  sourceUploadId: number | null;
-  // File extension of the saved original ("png" | "jpg"), from
-  // its blob key — upload saves keep the upload's own format.
-  fileExt: string;
-  imageUrl: string | null;
+  title: string;
+  width: number | null;
+  height: number | null;
+  thumbUrl: string | null;
   displayUrl: string | null;
-  createdAt: string;
-  // Parameter snapshot taken at save time (keim
-  // 2026-12-09): the origin's prompts / model /
-  // generation parameters, kept on the saved record
-  // itself so they survive the origin's deletion.
-  // Null on rows saved before snapshots existed.
-  prompt?: string | null;
-  negativePrompt?: string | null;
-  generationPrompt?: string | null;
-  extraNegativePrompt?: string | null;
-  model?: string | null;
-  mode?: string | null;
-  edited?: boolean;
-  hasMask?: boolean;
-  width?: number | null;
-  height?: number | null;
+  imageUrl: string | null;
+  createdAt: string | null;
+  updatedAt: number | string | null;
+  counter: number | null;
+  seed: number | null;
+  sourceKind: string | null;
+  sourceId: number | null;
+  prompt: string | null;
+  generationPrompt: string | null;
+  model: string | null;
 }
 
 export interface SaveImageResponse {
   ok: boolean;
   error: string | null;
-  // Assigned saved name "{counter}-{seed}" on success.
+  // Assigned archive name "{counter}-{seed}" on success.
   name: string | null;
   counter: number | null;
   seed: number | null;
+  pageId?: string;
 }
 
 export interface MangaDocumentListItem {
@@ -455,16 +439,6 @@ export interface Actions {
     request: { uploadId: number };
     response: { ok: boolean; deleted: number };
   };
-  saveUploadImage: {
-    request: {
-      uploadId: number;
-      // The client-managed save index (already incremented by
-      // the client); the server names the file with it verbatim
-      // and remembers it as the latest.
-      index: number;
-    };
-    response: SaveImageResponse;
-  };
   createJob: {
     request: CreateJobRequest;
     response: CreateJobResponse;
@@ -474,10 +448,9 @@ export interface Actions {
   // completed job (which becomes the Editor's image).
   createEditedJob: {
     request: {
-      sourceKind: "job" | "upload" | "saved";
+      sourceKind: "job" | "upload";
       jobId?: number | null;
       uploadId?: number | null;
-      savedId?: number | null;
       brightness: number;
       saturation: number;
       contrast: number;
@@ -502,16 +475,56 @@ export interface Actions {
     request: { jobIds: number[] };
     response: { ok: boolean; deleted: number };
   };
-  saveJobImage: {
-    request: { jobId: number; index: number };
+  // Archive (keim 2026-12-22): one image = one standalone
+  // manga page folder under files/pages/. The server copies
+  // the original into the page folder (no upload).
+  archiveImage: {
+    request: {
+      sourceKind: "job" | "upload";
+      jobId?: number;
+      uploadId?: number;
+      index: number;
+    };
     response: SaveImageResponse;
   };
-  listSavedImages: {
-    request: { limit?: number };
-    response: { saved: SavedImageView[] };
+  listArchivePages: {
+    request: Record<string, never>;
+    response: { items: ArchivePageView[] };
   };
-  deleteSavedImages: {
-    request: { ids: number[] };
+  loadArchivePage: {
+    request: { id: string };
+    response: {
+      ok: boolean;
+      error?: string;
+      document?: unknown;
+      composites?: { panelId: string; url: string; version: number }[];
+    };
+  };
+  saveArchivePage: {
+    request: {
+      document: unknown;
+      assets: { panelId: string; layerId: string; dataBase64: string }[];
+      composites?: { panelId: string; dataBase64: string }[];
+      thumbBase64?: string;
+      displayBase64?: string;
+    };
+    response: {
+      ok: boolean;
+      error?: string;
+      docId?: string;
+      pageId?: string;
+      savedAt?: string;
+      copied?: string[];
+      uploaded?: string[];
+      missing?: {
+        panelId: string;
+        layerId: string;
+        ref: { kind: string; id: number } | null;
+      }[];
+    };
+  };
+  deleteArchivePages: {
+    request: { ids: string[] };
     response: { ok: boolean; deleted: number };
   };
   recordDownload: {
@@ -603,6 +616,7 @@ export interface Actions {
       assets: { panelId: string; layerId: string; dataBase64: string }[];
       composites?: { panelId: string; dataBase64: string }[];
       thumbBase64?: string;
+      displayBase64?: string;
     };
     response: {
       ok: boolean;
