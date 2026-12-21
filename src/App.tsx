@@ -68,6 +68,7 @@ import {
   panelLogicalSize,
   panelCapacityNeeded,
 } from "./geometry";
+import { useProcessStore } from "./process/store";
 import {
   FIELD_PROPS,
   RESIZE_MODES,
@@ -2011,24 +2012,34 @@ export function App() {
   // Image processing pane （画像加工）: the 色調 adjustments, in
   // percent (-100..100, 0 = untouched). Reset on every entry
   // from the Preview pane.
-  const [toneOpen, setToneOpen] = useState(false);
-  const [filterOpen, setFilterOpen] = useState(false);
+  const toneOpen = useProcessStore((s) => s.toneOpen);
+  const setToneOpen = useProcessStore((s) => s.setToneOpen);
+  const filterOpen = useProcessStore((s) => s.filterOpen);
+  const setFilterOpen = useProcessStore((s) => s.setFilterOpen);
   // Inpaint is its own tool since 2026-12-11 (keim): it left
   // the filter panel for the function menu, next to filter.
-  const [inpaintOpen, setInpaintOpen] = useState(false);
+  const inpaintOpen = useProcessStore((s) => s.inpaintOpen);
+  const setInpaintOpen = useProcessStore((s) => s.setInpaintOpen);
   // The blend-mode list popup inside the layer panel,
   // targeted at one layer row (keim 2026-12-06: the layer
   // rows carry the blend / alpha / visibility controls; the
   // separate プロパティ tool is gone).
-  const [blendPopupOpen, setBlendPopupOpen] = useState(false);
-  const [outlinePopupOpen, setOutlinePopupOpen] = useState(false);
-  const [outlineColorPickerOpen, setOutlineColorPickerOpen] =
-    useState(false);
-  const [alphaPopupOpen, setAlphaPopupOpen] = useState(false);
-  const [layerTypePopupOpen, setLayerTypePopupOpen] = useState(false);
-  const [layerOpen, setLayerOpen] = useState(false);
-  const [cropOpen, setCropOpen] = useState(false);
-  const [downloadOpen, setDownloadOpen] = useState(false);
+  const blendPopupOpen = useProcessStore((s) => s.blendPopupOpen);
+  const setBlendPopupOpen = useProcessStore((s) => s.setBlendPopupOpen);
+  const outlinePopupOpen = useProcessStore((s) => s.outlinePopupOpen);
+  const setOutlinePopupOpen = useProcessStore((s) => s.setOutlinePopupOpen);
+  const outlineColorPickerOpen = useProcessStore((s) => s.outlineColorPickerOpen);
+  const setOutlineColorPickerOpen = useProcessStore((s) => s.setOutlineColorPickerOpen);
+  const alphaPopupOpen = useProcessStore((s) => s.alphaPopupOpen);
+  const setAlphaPopupOpen = useProcessStore((s) => s.setAlphaPopupOpen);
+  const layerTypePopupOpen = useProcessStore((s) => s.layerTypePopupOpen);
+  const setLayerTypePopupOpen = useProcessStore((s) => s.setLayerTypePopupOpen);
+  const layerOpen = useProcessStore((s) => s.layerOpen);
+  const setLayerOpen = useProcessStore((s) => s.setLayerOpen);
+  const cropOpen = useProcessStore((s) => s.cropOpen);
+  const setCropOpen = useProcessStore((s) => s.setCropOpen);
+  const downloadOpen = useProcessStore((s) => s.downloadOpen);
+  const setDownloadOpen = useProcessStore((s) => s.setDownloadOpen);
   // Panel-frame mask (keim 2026-12-19, moved from the
   // manga tool into the layer tool; the panel-layer concept
   // is abolished and the manga tool is sealed for now): in
@@ -2040,9 +2051,8 @@ export function App() {
   // midpoints) have top priority; anywhere else, taps hit-
   // test the layers and the topmost layer becomes the
   // scale/rotate edit target (the existing layer tool).
-  const [panelMask, setPanelMask] = useState<
-    { x: number; y: number }[] | null
-  >(null);
+  const panelMask = useProcessStore((s) => s.panelMask);
+  const setPanelMask = useProcessStore((s) => s.setPanelMask);
   const panelMaskDragRef = useRef<{
     pointerId: number;
     startX: number;
@@ -2051,17 +2061,16 @@ export function App() {
     kind: "mask-vertex" | "mask-edge";
     index: number;
   } | null>(null);
-  const [panelCapacity, setPanelCapacity] = useState({
-    w: PANEL_CAPACITY_UNIT,
-    h: PANEL_CAPACITY_UNIT,
-  });
+  const panelCapacity = useProcessStore((s) => s.panelCapacity);
+  const setPanelCapacity = useProcessStore((s) => s.setPanelCapacity);
   const panelCompositeRef = useRef<HTMLCanvasElement | null>(null);
   // Source-image origin in current page coordinates. The
   // layer canvases are capacity-sized (512 units) covering
   // the mask bbox + source rect; when the capacity origin
   // moves, all page coordinates shift so the canvas top-
   // left stays (0,0) and this origin tracks the source.
-  const [panelOrigin, setPanelOrigin] = useState({ x: 0, y: 0 });
+  const panelOrigin = useProcessStore((s) => s.panelOrigin);
+  const setPanelOrigin = useProcessStore((s) => s.setPanelOrigin);
   const panelOriginRef = useRef({ x: 0, y: 0 });
   const panelCapacityRef = useRef({
     w: PANEL_CAPACITY_UNIT,
@@ -2076,11 +2085,8 @@ export function App() {
   // 2026-12-19): set once on entering the layer tool from
   // the then-current logical fit; mask drags/drops expand
   // the logical frame around it without moving the image.
-  const [panelDisplayAnchor, setPanelDisplayAnchor] = useState<{
-    scale: number;
-    ox: number;
-    oy: number;
-  } | null>(null);
+  const panelDisplayAnchor = useProcessStore((s) => s.panelDisplayAnchor);
+  const setPanelDisplayAnchor = useProcessStore((s) => s.setPanelDisplayAnchor);
   // Allocate the compositing bitmap in 512px units. Grow
   // only unless `shrink` (layer-tool enter/exit). Called on
   // mask drop and layer-tool transitions — never mid-drag.
@@ -2228,14 +2234,17 @@ export function App() {
   // the PNG / JPG buttons append it). Set to the default
   // ("s-" + the source image's name) every time the download
   // tool opens.
-  const [downloadName, setDownloadName] = useState("");
+  const downloadName = useProcessStore((s) => s.downloadName);
+  const setDownloadName = useProcessStore((s) => s.setDownloadName);
   // Free-range selection （切り取り）: whether the polygon has
   // been closed (the cut / copy / delete buttons enable on it).
-  const [cropClosed, setCropClosed] = useState(false);
+  const cropClosed = useProcessStore((s) => s.cropClosed);
+  const setCropClosed = useProcessStore((s) => s.setCropClosed);
   // Whether the closed polygon intersects the image at all
   // (points may sit outside it; the effective selection is
   // the intersection). Cut / copy disable without it.
-  const [cropUsable, setCropUsable] = useState(false);
+  const cropUsable = useProcessStore((s) => s.cropUsable);
+  const setCropUsable = useProcessStore((s) => s.setCropUsable);
   // The crop tool is selection-only (keim 2026-12-06): the
   // former "move" mode — dragging the active layer's bbox,
   // picking the topmost layer at the pressed pixel — moved
@@ -2374,12 +2383,15 @@ export function App() {
     setAlphaPopupOpen(false);
     setLayerTypePopupOpen(false);
   }
-  const [tone, setTone] = useState({ brightness: 0, saturation: 0, contrast: 0, temperature: 0 });
-  const [editError, setEditError] = useState<string | null>(null);
+  const tone = useProcessStore((s) => s.tone);
+  const setTone = useProcessStore((s) => s.setTone);
+  const editError = useProcessStore((s) => s.editError);
+  const setEditError = useProcessStore((s) => s.setEditError);
   // Save-confirmation popup for the process pane's back
   // button (keim 2026-12-06): shown only when the visit
   // saw a modifying operation (see processModifiedRef).
-  const [exitConfirmOpen, setExitConfirmOpen] = useState(false);
+  const exitConfirmOpen = useProcessStore((s) => s.exitConfirmOpen);
+  const setExitConfirmOpen = useProcessStore((s) => s.setExitConfirmOpen);
   // 画像加工の描画: freehand drawing over the image, operated like
   // the Inpaint mask (offscreen canvas at the image's natural
   // size, a visible mirror canvas, single-pointer strokes, a
@@ -2389,19 +2401,27 @@ export function App() {
   // image. Painting is live only while the panel is open. On save
   // the layer goes to the server as a PNG and is composited over
   // the tone-adjusted image. Reset on every entry from Preview.
-  const [drawOpen, setDrawOpen] = useState(false);
-  const [drawColor, setDrawColor] = useState("#000000");
-  const [colorPickerOpen, setColorPickerOpen] = useState(false);
-  const [drawTypeOpen, setDrawTypeOpen] = useState(false);
-  const [drawBrush, setDrawBrush] = useState(20);
-  const [drawTool, setDrawTool] = useState<"pen" | "line" | "eraser">("pen");
+  const drawOpen = useProcessStore((s) => s.drawOpen);
+  const setDrawOpen = useProcessStore((s) => s.setDrawOpen);
+  const drawColor = useProcessStore((s) => s.drawColor);
+  const setDrawColor = useProcessStore((s) => s.setDrawColor);
+  const colorPickerOpen = useProcessStore((s) => s.colorPickerOpen);
+  const setColorPickerOpen = useProcessStore((s) => s.setColorPickerOpen);
+  const drawTypeOpen = useProcessStore((s) => s.drawTypeOpen);
+  const setDrawTypeOpen = useProcessStore((s) => s.setDrawTypeOpen);
+  const drawBrush = useProcessStore((s) => s.drawBrush);
+  const setDrawBrush = useProcessStore((s) => s.setDrawBrush);
+  const drawTool = useProcessStore((s) => s.drawTool);
+  const setDrawTool = useProcessStore((s) => s.setDrawTool);
   // Pen and eraser each remember their own type: the type
   // states are per mode, so they persist across mode switches
   // by construction. The brush size is likewise remembered
   // per mode — switching swaps the live brush for the
   // incoming mode's last-used one.
-  const [drawPenTypeId, setDrawPenTypeId] = useState("sign");
-  const [drawEraserTypeId, setDrawEraserTypeId] = useState("eraser");
+  const drawPenTypeId = useProcessStore((s) => s.drawPenTypeId);
+  const setDrawPenTypeId = useProcessStore((s) => s.setDrawPenTypeId);
+  const drawEraserTypeId = useProcessStore((s) => s.drawEraserTypeId);
+  const setDrawEraserTypeId = useProcessStore((s) => s.setDrawEraserTypeId);
   const drawPenType =
     DRAW_PEN_TYPES.find((t) => t.id === drawPenTypeId) ??
     (DRAW_PEN_TYPES[0] as DrawPenType);
@@ -2440,12 +2460,17 @@ export function App() {
   const pickImageRef = useRef<{ url: string; img: HTMLImageElement } | null>(null);
   // The brush sample circle is shown only while its size slider
   // is being changed (one flag per pane).
-  const [drawBrushChanging, setDrawBrushChanging] = useState(false);
-  const [maskBrushChanging, setMaskBrushChanging] = useState(false);
-  const [maskBlurChanging, setMaskBlurChanging] = useState(false);
-  const [maskBlurPopupOpen, setMaskBlurPopupOpen] = useState(false);
+  const drawBrushChanging = useProcessStore((s) => s.drawBrushChanging);
+  const setDrawBrushChanging = useProcessStore((s) => s.setDrawBrushChanging);
+  const maskBrushChanging = useProcessStore((s) => s.maskBrushChanging);
+  const setMaskBrushChanging = useProcessStore((s) => s.setMaskBrushChanging);
+  const maskBlurChanging = useProcessStore((s) => s.maskBlurChanging);
+  const setMaskBlurChanging = useProcessStore((s) => s.setMaskBlurChanging);
+  const maskBlurPopupOpen = useProcessStore((s) => s.maskBlurPopupOpen);
+  const setMaskBlurPopupOpen = useProcessStore((s) => s.setMaskBlurPopupOpen);
 
-  const [drawPainted, setDrawPainted] = useState(false);
+  const drawPainted = useProcessStore((s) => s.drawPainted);
+  const setDrawPainted = useProcessStore((s) => s.setDrawPainted);
   // 画像加工 canvas stack (DOM, bottom to top): lower composite /
   // current layer / input surface / upper composite. The current
   // layer canvas IS the working canvas — strokes land on it
@@ -2512,21 +2537,10 @@ export function App() {
   // canvas. The refs are the source of truth for the imperative
   // drawing code; the state below only mirrors them for the
   // layer panel's rendering.
-  const [drawLayers, setDrawLayers] = useState<
-    {
-      id: number;
-      thumb: string | null;
-      visible: boolean;
-      blend: string;
-      alpha: number;
-      painted: boolean;
-      outline: LayerOutlineEffect | null;
-      // Cached outline bitmap geometry (page coordinates),
-      // for sizing the upper layers' outline canvases.
-      outlineGeom: { x: number; y: number; w: number; h: number } | null;
-    }[]
-  >([{ id: 1, thumb: null, visible: true, blend: "source-over", alpha: 100, painted: false, outline: null, outlineGeom: null }]);
-  const [activeDrawLayerId, setActiveDrawLayerId] = useState(1);
+  const drawLayers = useProcessStore((s) => s.drawLayers);
+  const setDrawLayers = useProcessStore((s) => s.setDrawLayers);
+  const activeDrawLayerId = useProcessStore((s) => s.activeDrawLayerId);
+  const setActiveDrawLayerId = useProcessStore((s) => s.setActiveDrawLayerId);
   // There is no fixed base image any more: on pane entry the
   // source image is copied into the single initial layer (an
   // ordinary layer in every respect), and the bottom of the
@@ -2580,7 +2594,8 @@ export function App() {
   function markProcessModified() {
     processModifiedRef.current = true;
   }
-  const [hasDrawClipboard, setHasDrawClipboard] = useState(false);
+  const hasDrawClipboard = useProcessStore((s) => s.hasDrawClipboard);
+  const setHasDrawClipboard = useProcessStore((s) => s.setHasDrawClipboard);
   const drawPointsRef = useRef<{ x: number; y: number }[]>([]);
   // Free-range selection （切り取り）: the tapped polygon points
   // in natural coordinates, whether it is closed, the tap
@@ -2658,18 +2673,23 @@ export function App() {
   // F-curve slider value (0..10 in 0.5 steps). Declared here
   // because the overlay-redraw effect below reads dofOpen /
   // dofFocal in its deps.
-  const [dofOpen, setDofOpen] = useState(false);
-  const [dofStrength, setDofStrength] = useState(9);
+  const dofOpen = useProcessStore((s) => s.dofOpen);
+  const setDofOpen = useProcessStore((s) => s.setDofOpen);
+  const dofStrength = useProcessStore((s) => s.dofStrength);
+  const setDofStrength = useProcessStore((s) => s.setDofStrength);
   // Vignetting strength for the focus-depth result
   // (0..10 in 1 steps; maps to a 0..2 EV corner falloff
   // in the natural-vignetting form — see
   // buildDofResultCanvas).
-  const [dofVignette, setDofVignette] = useState(0);
+  const dofVignette = useProcessStore((s) => s.dofVignette);
+  const setDofVignette = useProcessStore((s) => s.setDofVignette);
   // Momentary filter bypass: while the filter-off
   // button is held, the preview canvas hides and the
   // unfiltered source shows through (hold-to-compare).
-  const [dofBypass, setDofBypass] = useState(false);
-  const [dofFocal, setDofFocal] = useState<{ x: number; y: number; depth: number } | null>(null);
+  const dofBypass = useProcessStore((s) => s.dofBypass);
+  const setDofBypass = useProcessStore((s) => s.setDofBypass);
+  const dofFocal = useProcessStore((s) => s.dofFocal);
+  const setDofFocal = useProcessStore((s) => s.setDofFocal);
   const dofFocalRef = useRef<{ x: number; y: number; depth: number } | null>(null);
   const dofDepthRef = useRef<HTMLCanvasElement | null>(null);
   const dofSourceRef = useRef<HTMLCanvasElement | null>(null);
@@ -2681,8 +2701,10 @@ export function App() {
   // The preview is recomputed ONLY on the focal target's
   // pointer-up and the strength slider's pointer-up (keim
   // spec 2026-12-02) — never continuously during a drag.
-  const [dofPreviewDims, setDofPreviewDims] = useState<{ w: number; h: number } | null>(null);
-  const [dofPreviewVersion, setDofPreviewVersion] = useState(0);
+  const dofPreviewDims = useProcessStore((s) => s.dofPreviewDims);
+  const setDofPreviewDims = useProcessStore((s) => s.setDofPreviewDims);
+  const dofPreviewVersion = useProcessStore((s) => s.dofPreviewVersion);
+  const setDofPreviewVersion = useProcessStore((s) => s.setDofPreviewVersion);
   const dofPreviewResultRef = useRef<HTMLCanvasElement | null>(null);
   const dofPreviewCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const dofDragRef = useRef<{ pointerId: number } | null>(null);
@@ -2698,84 +2720,95 @@ export function App() {
   // source snapshot (the active layer rendered at natural
   // size when the function was selected); focus depth keeps
   // its own session state above.
-  type FilterFunc = "tone" | "dof" | "blur" | "mosaic" | "eraser" | "inpaint";
-  const [filterFunc, setFilterFunc] = useState<FilterFunc | null>(null);
+  const filterFunc = useProcessStore((s) => s.filterFunc);
+  const setFilterFunc = useProcessStore((s) => s.setFilterFunc);
   // Whether an unconfirmed SD-inpaint result is showing
   // (declared here: the crop-overlay effect reads it to hide
   // the mask checkerboard while the result is displayed).
-  const [inpaintHasResult, setInpaintHasResult] = useState(false);
+  const inpaintHasResult = useProcessStore((s) => s.inpaintHasResult);
+  const setInpaintHasResult = useProcessStore((s) => s.setInpaintHasResult);
   // Outpaint result preview (keim 2026-12-14): the whole
   // expanded image is displayed, but the working size only
   // grows at 確定.
-  const [outpaintPreview, setOutpaintPreview] = useState<{
-    dx: number; dy: number; w: number; h: number;
-  } | null>(null);
+  const outpaintPreview = useProcessStore((s) => s.outpaintPreview);
+  const setOutpaintPreview = useProcessStore((s) => s.setOutpaintPreview);
   // Process-inpaint denoise: independent of the main pane's
   // value, initial 0.5 (keim 2026-12-13). Session state.
-  const [inpaintDenoise, setInpaintDenoise] = useState("0.5");
-  const [inpaintDenoisePopupOpen, setInpaintDenoisePopupOpen] = useState(false);
+  const inpaintDenoise = useProcessStore((s) => s.inpaintDenoise);
+  const setInpaintDenoise = useProcessStore((s) => s.setInpaintDenoise);
+  const inpaintDenoisePopupOpen = useProcessStore((s) => s.inpaintDenoisePopupOpen);
+  const setInpaintDenoisePopupOpen = useProcessStore((s) => s.setInpaintDenoisePopupOpen);
   // Inpaint panel functions (keim 2026-12-14): インペイント /
   // アウトペイント / 顔認識 / 消しゴム. Entering the inpaint
   // tool shows the panel with NO popup; selecting a function
   // shows the popup (upper row fixed, lower row per
   // function); 確定 creates the layer and hides the popup.
   type InpaintFunc = "inpaint" | "outpaint" | "face" | "eraser";
-  const [inpaintFunc, setInpaintFunc] = useState<InpaintFunc | null>(null);
+  const inpaintFunc = useProcessStore((s) => s.inpaintFunc);
+  const setInpaintFunc = useProcessStore((s) => s.setInpaintFunc);
   // Face-recognition ranges (keim 2026-12-15): kept apart
   // from the selection, each toggled by its checkbox, valid
   // until the face function closes.
-  const [faceBoxes, setFaceBoxes] = useState<
-    { x: number; y: number; w: number; h: number; selected: boolean }[]
-  >([]);
-  const [outpaintBand, setOutpaintBand] = useState(128);
-  const [outpaintDirPopupOpen, setOutpaintDirPopupOpen] = useState(false);
-  const [outpaintDir, setOutpaintDir] = useState<
-    "up" | "down" | "left" | "right"
-  >("up");
+  const faceBoxes = useProcessStore((s) => s.faceBoxes);
+  const setFaceBoxes = useProcessStore((s) => s.setFaceBoxes);
+  const outpaintBand = useProcessStore((s) => s.outpaintBand);
+  const setOutpaintBand = useProcessStore((s) => s.setOutpaintBand);
+  const outpaintDirPopupOpen = useProcessStore((s) => s.outpaintDirPopupOpen);
+  const setOutpaintDirPopupOpen = useProcessStore((s) => s.setOutpaintDirPopupOpen);
+  const outpaintDir = useProcessStore((s) => s.outpaintDir);
+  const setOutpaintDir = useProcessStore((s) => s.setOutpaintDir);
   // While a filter function is selected, the process area's
   // bottom inset grows so the area ends at the slider popup's
   // top edge (the "display area", keim 2026-12-06); null
   // keeps the default menu-only inset.
-  const [filterAreaInsetPx, setFilterAreaInsetPx] = useState<number | null>(null);
-  const [aiAreaInsetPx, setAiAreaInsetPx] = useState<number | null>(null);
+  const filterAreaInsetPx = useProcessStore((s) => s.filterAreaInsetPx);
+  const setFilterAreaInsetPx = useProcessStore((s) => s.setFilterAreaInsetPx);
+  const aiAreaInsetPx = useProcessStore((s) => s.aiAreaInsetPx);
+  const setAiAreaInsetPx = useProcessStore((s) => s.setAiAreaInsetPx);
   const filterSourceRef = useRef<HTMLCanvasElement | null>(null);
-  const [filterPreviewDims, setFilterPreviewDims] = useState<{ w: number; h: number } | null>(null);
-  const [filterPreviewVersion, setFilterPreviewVersion] = useState(0);
+  const filterPreviewDims = useProcessStore((s) => s.filterPreviewDims);
+  const setFilterPreviewDims = useProcessStore((s) => s.setFilterPreviewDims);
+  const filterPreviewVersion = useProcessStore((s) => s.filterPreviewVersion);
+  const setFilterPreviewVersion = useProcessStore((s) => s.setFilterPreviewVersion);
   const filterPreviewResultRef = useRef<HTMLCanvasElement | null>(null);
   const filterPreviewCanvasRef = useRef<HTMLCanvasElement | null>(null);
   // Blur parameters: the base-axis angle (0..180 in 5-degree
   // steps; 0 = horizontal, rotating counterclockwise so 90
   // is vertical) and the blur lengths along the base /
   // perpendicular axes, picked from BLUR_PX_LIST by index.
-  const [blurAngle, setBlurAngle] = useState(0);
-  const [blurHIdx, setBlurHIdx] = useState(0);
-  const [blurVIdx, setBlurVIdx] = useState(0);
+  const blurAngle = useProcessStore((s) => s.blurAngle);
+  const setBlurAngle = useProcessStore((s) => s.setBlurAngle);
+  const blurHIdx = useProcessStore((s) => s.blurHIdx);
+  const setBlurHIdx = useProcessStore((s) => s.setBlurHIdx);
+  const blurVIdx = useProcessStore((s) => s.blurVIdx);
+  const setBlurVIdx = useProcessStore((s) => s.setBlurVIdx);
   // Blur link: while on, the vertical length follows the
   // horizontal one (the vertical slider is disabled).
-  const [blurLinked, setBlurLinked] = useState(false);
+  const blurLinked = useProcessStore((s) => s.blurLinked);
+  const setBlurLinked = useProcessStore((s) => s.setBlurLinked);
   // Mosaic parameter: the block size, picked from
   // MOSAIC_BLOCK_LIST by index (default 10px, keim 2026-12-06).
-  const [mosaicBlockIdx, setMosaicBlockIdx] = useState(5);
+  const mosaicBlockIdx = useProcessStore((s) => s.mosaicBlockIdx);
+  const setMosaicBlockIdx = useProcessStore((s) => s.setMosaicBlockIdx);
   // Filter-off hold （色補正 / ブラー / モザイク）: while the button
   // is held, the filter preview is hidden and the source
   // layer shows through — the same compare gesture as
   // focus depth's bypass (keim 2026-12-05). The source
   // layer itself stays hidden during tone and blur
   // sessions alike.
-  const [filterBypass, setFilterBypass] = useState(false);
+  const filterBypass = useProcessStore((s) => s.filterBypass);
+  const setFilterBypass = useProcessStore((s) => s.setFilterBypass);
   // 色補正 values: the suspended 色調 panel's four sliders,
   // but a SEPARATE state from `tone` — `tone` still feeds
   // the save payload (always zeros while its panel is
   // suspended), and the filter's values must never leak
   // into a save.
-  const [filterTone, setFilterTone] = useState({
-    brightness: 0,
-    saturation: 0,
-    contrast: 0,
-    temperature: 0,
-  });
-  const [drawNatural, setDrawNatural] = useState<{ w: number; h: number } | null>(null);
-  const [processBox, setProcessBox] = useState<{ w: number; h: number } | null>(null);
+  const filterTone = useProcessStore((s) => s.filterTone);
+  const setFilterTone = useProcessStore((s) => s.setFilterTone);
+  const drawNatural = useProcessStore((s) => s.drawNatural);
+  const setDrawNatural = useProcessStore((s) => s.setDrawNatural);
+  const processBox = useProcessStore((s) => s.processBox);
+  const setProcessBox = useProcessStore((s) => s.setProcessBox);
   const processBoxRef = useRef<HTMLDivElement | null>(null);
   // Pinch zoom / drag pan for the Preview and 画像加工 images.
   // The key includes the pane so leaving a pane resets its view.
@@ -4915,7 +4948,8 @@ export function App() {
   // crossing a sibling's midpoint live-reorders the stack.
   // A finished drag — and the rail long-press — swallows the
   // click that follows so it does not also select the layer.
-  const [layerDragId, setLayerDragId] = useState<number | null>(null);
+  const layerDragId = useProcessStore((s) => s.layerDragId);
+  const setLayerDragId = useProcessStore((s) => s.setLayerDragId);
   const layerDragRef = useRef<{
     id: number;
     pointerId: number;
@@ -7297,8 +7331,10 @@ export function App() {
     { id: "u2net_human_seg", label: "人物特化" },
     { id: "isnet-anime", label: "アニメ特化" },
   ];
-  const [autoSelectOpen, setAutoSelectOpen] = useState(false);
-  const [cropSizeOpen, setCropSizeOpen] = useState(false);
+  const autoSelectOpen = useProcessStore((s) => s.autoSelectOpen);
+  const setAutoSelectOpen = useProcessStore((s) => s.setAutoSelectOpen);
+  const cropSizeOpen = useProcessStore((s) => s.cropSizeOpen);
+  const setCropSizeOpen = useProcessStore((s) => s.setCropSizeOpen);
   // Size-spec display area (keim 2026-12-09): like
   // the filter popups, opening the size popup makes
   // the region up to its top edge the display area
@@ -7336,10 +7372,14 @@ export function App() {
     return () => observer.disconnect();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab, cropOpen, cropSizeOpen]);
-  const [cropAnchor, setCropAnchor] = useState<"topRight" | "center" | "bottomLeft">("center");
-  const [cropAspectKey, setCropAspectKey] = useState<string | null>(null);
-  const [sizeAreaInsetPx, setSizeAreaInsetPx] = useState<number | null>(null);
-  const [cropNotice, setCropNotice] = useState<string | null>(null);
+  const cropAnchor = useProcessStore((s) => s.cropAnchor);
+  const setCropAnchor = useProcessStore((s) => s.setCropAnchor);
+  const cropAspectKey = useProcessStore((s) => s.cropAspectKey);
+  const setCropAspectKey = useProcessStore((s) => s.setCropAspectKey);
+  const sizeAreaInsetPx = useProcessStore((s) => s.sizeAreaInsetPx);
+  const setSizeAreaInsetPx = useProcessStore((s) => s.setSizeAreaInsetPx);
+  const cropNotice = useProcessStore((s) => s.cropNotice);
+  const setCropNotice = useProcessStore((s) => s.setCropNotice);
   const cropNoticeTimerRef = useRef<number | undefined>(undefined);
   const showCropNotice = (text: string) => {
     setCropNotice(text);
@@ -9394,11 +9434,8 @@ export function App() {
     flat: HTMLCanvasElement | null;
     color: string;
   }>({ active: false, flat: null, color: "#000000" });
-  const [eyedropperUi, setEyedropperUi] = useState<{
-    x: number;
-    y: number;
-    color: string;
-  } | null>(null);
+  const eyedropperUi = useProcessStore((s) => s.eyedropperUi);
+  const setEyedropperUi = useProcessStore((s) => s.setEyedropperUi);
 
   function endEyedropper() {
     eyedropperRef.current = { active: false, flat: null, color: "#000000" };
