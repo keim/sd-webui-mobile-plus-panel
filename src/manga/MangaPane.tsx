@@ -51,6 +51,7 @@ import { renderEffectBitmap } from "./effectRender";
 import { effectSpecOf } from "./model";
 import { importGenerationJson } from "./importJson";
 import { bytesToBase64 } from "../api";
+import { useImageZoom } from "../imageZoom";
 
 export type MangaCurrentImage = {
   ref: ServerImageRef;
@@ -296,6 +297,30 @@ export function MangaPane(props: {
   const svgRef = useRef<SVGSVGElement | null>(null);
   const docRef = useRef<MangaDocument | null>(null);
   docRef.current = doc;
+  // Pinch zoom / two-finger pan, same specification as the
+  // process pane (keim 2026-12-22): shared useImageZoom,
+  // 0.5x..8x pinch, wheel 0.5x..4x, double-tap reset. A
+  // second finger cancels any panel drag in progress and
+  // reverts it, like the process pane cancels a draw stroke
+  // for a pinch.
+  const activePointersRef = useRef(new Set<number>());
+  const cancelDragForPinch = () => {
+    const drag = dragRef.current;
+    dragRef.current = null;
+    const currentDoc = docRef.current;
+    if (!drag?.armed || !currentDoc) return;
+    const currentPage =
+      currentDoc.pages.find((pg) =>
+        pg.panels.some((pn) => pn.id === drag.panelId),
+      ) ?? currentDoc.pages[0];
+    if (currentPage) {
+      updatePage(replacePanel(currentPage, drag.origPanel));
+    }
+  };
+  const zoom = useImageZoom(
+    doc ? `${doc.id}:${pageIndex}` : null,
+    { onPinchStart: cancelDragForPinch },
+  );
 
   const page: MangaPage | null =
     doc?.pages[Math.min(pageIndex, Math.max(0, doc.pages.length - 1))] ?? null;
@@ -485,7 +510,12 @@ export function MangaPane(props: {
     return rect.width / page.width;
   };
 
-  const onPointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
+  const onPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    activePointersRef.current.add(e.pointerId);
+    zoom.handlers.onPointerDown(e);
+    // Second finger: pinch takes over (drag already cancelled
+    // and reverted via onPinchStart); never start a panel drag.
+    if (activePointersRef.current.size > 1) return;
     if (!page) return;
     const target = e.target as Element;
     const vertexAttr = target.getAttribute("data-manga-vertex");
@@ -528,7 +558,9 @@ export function MangaPane(props: {
     }
   };
 
-  const onPointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
+  const onPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    zoom.handlers.onPointerMove(e);
+    if (activePointersRef.current.size > 1) return;
     const drag = dragRef.current;
     const currentDoc = docRef.current;
     if (!drag || drag.pointerId !== e.pointerId || !currentDoc) return;
@@ -625,7 +657,10 @@ export function MangaPane(props: {
     updatePage(replacePanel(currentPage, withFramePoints(orig, nextPoints)));
   };
 
-  const onPointerEnd = (e: React.PointerEvent<SVGSVGElement>) => {
+  const onPointerEnd = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.type === "pointercancel") zoom.handlers.onPointerCancel(e);
+    else zoom.handlers.onPointerUp(e);
+    activePointersRef.current.delete(e.pointerId);
     if (dragRef.current?.pointerId === e.pointerId) {
       dragRef.current = null;
     }
@@ -915,7 +950,18 @@ export function MangaPane(props: {
         </span>
       </div>
 
-      <div className="relative flex min-h-0 items-center justify-center bg-[var(--surface-alt)]">
+      <div
+        ref={zoom.areaRef}
+        data-manga-zoom-area="true"
+        data-manga-zoom-scale={zoom.scale}
+        className="relative flex min-h-0 items-center justify-center overflow-hidden bg-[var(--surface-alt)]"
+        style={{ touchAction: "none" }}
+        onPointerDown={onPointerDown}
+        onPointerMove={onPointerMove}
+        onPointerUp={onPointerEnd}
+        onPointerCancel={onPointerEnd}
+        onDoubleClick={zoom.handlers.onDoubleClick}
+      >
         {page ? (
           <svg
             ref={svgRef}
@@ -929,11 +975,12 @@ export function MangaPane(props: {
               touchAction: "none",
               background: "#ffffff",
               boxShadow: "0 1px 6px rgba(0,0,0,0.25)",
+              // Zoom transform, origin at the element center
+              // (= area center: the page is centered in the
+              // area), matching the process pane's focal math.
+              transform: zoom.transform,
+              transformOrigin: "center",
             }}
-            onPointerDown={onPointerDown}
-            onPointerMove={onPointerMove}
-            onPointerUp={onPointerEnd}
-            onPointerCancel={onPointerEnd}
           >
             <rect
               x={0}
