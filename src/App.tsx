@@ -1902,12 +1902,21 @@ export function App() {
   } | null>(null);
 
   async function loadMangaLayerCanvas(
+    docId: string,
+    panelId: string,
     layer: ImageLayer,
   ): Promise<HTMLCanvasElement | null> {
     let url: string | null = null;
     let objectUrl: string | null = null;
     if (layer.source.type === "server") {
       url = layer.source.imageUrl;
+    } else if (layer.source.type === "file") {
+      // Lazy fetch from the server document folder, only when
+      // the panel is expanded for editing.
+      url =
+        layer.source.imageUrl ??
+        `files/manga/${docId}/${panelId}/${layer.source.file}` +
+          `?v=${layer.contentVersion}`;
     } else {
       const blob = await getAssetLocal(layer.source.assetId).catch(() => null);
       if (blob) {
@@ -1945,7 +1954,7 @@ export function App() {
     );
     const canvases = await Promise.all(
       expandLayers.map((l) =>
-        l.kind === "image" ? loadMangaLayerCanvas(l) : Promise.resolve(null),
+        l.kind === "image" ? loadMangaLayerCanvas(doc.id, panel.id, l) : Promise.resolve(null),
       ),
     );
     const order: number[] = [];

@@ -112,6 +112,7 @@ const state: Rec = {
   trashSeq: 1,
   promptHistory: [] as Rec[],
   promptHistorySeq: 1,
+  mangaDocs: new Map<string, Rec>(),
   nextJobId: 1,
   nextUploadId: 1,
   nextSavedId: 1,
@@ -1107,6 +1108,106 @@ const ACTIONS: Record<string, (args: Rec) => Promise<unknown>> = {
       deleted++;
     }
     return { ok: true, deleted };
+  },
+  // Manga server save (phase 4): mirrors the backend layout
+  // files/manga/<docId>/struct.json + <panelId>/layer-<id>.*
+  // in the mock file store; struct kept in state.mangaDocs.
+  saveMangaDocument: async (args) => {
+    const doc = args.document;
+    const idRe = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
+    if (!doc || !idRe.test(doc.id ?? "")) return { ok: false, error: "ドキュメントIDが不正です。" };
+    const uploads = new Map();
+    for (const a of args.assets ?? []) uploads.set(`${a.panelId}:${a.layerId}`, a.dataBase64);
+    const struct = JSON.parse(JSON.stringify(doc));
+    const copied: string[] = [], uploaded: string[] = [], missing: Rec[] = [], plan: [string, Uint8Array][] = [];
+    const referenced = new Map<string, Set<string>>();
+    const groups: [string, Rec[]][] = [];
+    for (const page of struct.pages ?? []) {
+      for (const panel of page.panels ?? []) groups.push([panel.id, panel.layers ?? []]);
+      if ((page.pageLayers ?? []).length) groups.push(["_page", page.pageLayers]);
+    }
+    for (const [group, layers] of groups) {
+      referenced.set(group, referenced.get(group) ?? new Set());
+      for (const layer of layers) {
+        if (layer.kind !== "image") continue;
+        const src = layer.source ?? {};
+        const blob = uploads.get(`${group}:${layer.id}`);
+        const keyFor = (name: string) => `manga/${doc.id}/${group}/${name}`;
+        if (src.type === "server") {
+          const table = ({ job: state.jobs, upload: state.uploads, saved: state.saved } as Rec)[src.ref?.kind];
+          const row = table?.get(src.ref?.id);
+          const bytes = row ? await (files.get(row.imageKey) ?? null) : null;
+          if (bytes) {
+            const ext = String(row.imageKey.split(".").pop() ?? "png").toLowerCase();
+            const name = `layer-${layer.id}.${["png","jpg","jpeg","webp"].includes(ext) ? ext : "png"}`;
+            plan.push([keyFor(name), bytes]); copied.push(layer.id);
+            layer.source = { type: "file", file: name, sourceRef: src.ref };
+          } else if (blob) {
+            const name = `layer-${layer.id}.png`;
+            plan.push([keyFor(name), b64Decode(blob)]); uploaded.push(layer.id);
+            layer.source = { type: "file", file: name, sourceRef: src.ref };
+          } else { missing.push({ panelId: group, layerId: layer.id, ref: src.ref }); continue; }
+        } else if (src.type === "local" || src.type === "file") {
+          const name = src.type === "file" ? src.file : `layer-${layer.id}.png`;
+          if (!/^layer-[A-Za-z0-9][A-Za-z0-9_-]*\.(png|jpg|jpeg|webp)$/.test(name ?? "")) return { ok: false, error: "資産参照が不正です。" };
+          if (blob) { plan.push([keyFor(name), b64Decode(blob)]); uploaded.push(layer.id); }
+          else if (!(await files.has(keyFor(name)))) { missing.push({ panelId: group, layerId: layer.id, ref: src.sourceRef ?? null }); continue; }
+          layer.source = { type: "file", file: name, sourceRef: src.sourceRef ?? null };
+        } else return { ok: false, error: "レイヤー実体が不正です。" };
+        referenced.get(group)?.add(layer.source.file);
+      }
+    }
+    if (missing.length) return { ok: false, error: "missingOriginals", missing };
+    for (const [key, bytes] of plan) await putFile(key, bytes);
+    for (const c of args.composites ?? []) {
+      if (idRe.test(c.panelId ?? "") && c.dataBase64) await putFile(`manga/${doc.id}/${c.panelId}/composite.png`, b64Decode(c.dataBase64));
+    }
+    if (args.thumbBase64) await putFile(`manga/${doc.id}/thumb.jpg`, b64Decode(args.thumbBase64));
+    // Orphan sweep over previously stored keys for this doc.
+    const prev = state.mangaDocs.get(doc.id);
+    for (const key of prev?.keys ?? []) {
+      const m = key.match(new RegExp(`^manga/${doc.id}/([^/]+)/(layer-[^/]+)$`));
+      if (m && !referenced.get(m[1])?.has(m[2])) await deleteFile(key);
+    }
+    const keys = plan.map(([k]) => k);
+    state.mangaDocs.set(doc.id, { struct, keys: [...new Set([...(prev?.keys ?? []), ...keys])] });
+    return { ok: true, docId: doc.id, savedAt: nowIso(), copied, uploaded };
+  },
+  listMangaDocuments: async () => ({
+    items: [...state.mangaDocs.values()].map(({ struct }) => ({
+      id: struct.id, title: struct.title ?? "", updatedAt: struct.updatedAt ?? null,
+      thumbUrl: fileUrl(`manga/${struct.id}/thumb.jpg`),
+    })).sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0)),
+  }),
+  loadMangaDocument: async (args) => {
+    const entry = state.mangaDocs.get(args.id);
+    if (!entry) return { ok: false, error: "ドキュメントが見つかりません。" };
+    const struct = JSON.parse(JSON.stringify(entry.struct));
+    const composites = [];
+    for (const page of struct.pages ?? []) {
+      for (const panel of page.panels ?? []) {
+        const url = fileUrl(`manga/${args.id}/${panel.id}/composite.png`);
+        if (url) composites.push({ panelId: panel.id, url, version: panel.contentVersion });
+        for (const layer of panel.layers ?? []) {
+          if (layer.kind === "image" && layer.source?.type === "file") {
+            layer.source.imageUrl = fileUrl(`manga/${args.id}/${panel.id}/${layer.source.file}`);
+          }
+        }
+      }
+      for (const layer of page.pageLayers ?? []) {
+        if (layer.kind === "image" && layer.source?.type === "file") {
+          layer.source.imageUrl = fileUrl(`manga/${args.id}/_page/${layer.source.file}`);
+        }
+      }
+    }
+    return { ok: true, document: struct, composites };
+  },
+  deleteMangaDocument: async (args) => {
+    const entry = state.mangaDocs.get(args.id);
+    if (!entry) return { ok: false, error: "ドキュメントが見つかりません。" };
+    for (const key of entry.keys) await deleteFile(key);
+    state.mangaDocs.delete(args.id);
+    return { ok: true, deleted: 1 };
   },
 };
 

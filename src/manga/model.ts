@@ -112,6 +112,18 @@ export type ImageLayerSource =
       imageUrl: string | null;
     }
   | {
+      // Materialized in the server document folder by an
+      // explicit save (server-side copy of a server reference,
+      // or an uploaded local asset). `file` is a bare relative
+      // file name inside the panel group folder.
+      type: "file";
+      file: string;
+      sourceRef: ServerImageRef | null;
+      // Display URL supplied by loadMangaDocument (not stored
+      // in struct.json; identity is doc/panel/file).
+      imageUrl?: string | null;
+    }
+  | {
       type: "local";
       // IndexedDB asset id holding the pixel bitmap (PNG blob).
       assetId: string;

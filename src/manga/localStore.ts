@@ -18,6 +18,10 @@ export type StoredDocument = {
   // Local newer than the last explicit server save.
   dirty: boolean;
   savedAt: number;
+  // Local asset ids already uploaded by an explicit server
+  // save (asset ids change on every pixel edit, so an id in
+  // this set never needs re-uploading).
+  uploadedAssetIds?: string[];
 };
 
 export type StoredAsset = {
@@ -100,7 +104,30 @@ export async function saveDocumentLocal(
   doc: MangaDocument,
   dirty: boolean,
 ): Promise<void> {
-  const record: StoredDocument = { doc, dirty, savedAt: Date.now() };
+  const existing = await loadDocumentLocal(doc.id).catch(() => null);
+  const record: StoredDocument = {
+    doc,
+    dirty,
+    savedAt: Date.now(),
+    uploadedAssetIds: existing?.uploadedAssetIds,
+  };
+  await tx(DOC_STORE, "readwrite", (s) => s.put(record));
+}
+
+// After a successful explicit server save: clear the unsent
+// flag and remember which local assets the server now holds.
+export async function markDocumentServerSaved(
+  id: string,
+  uploadedAssetIds: string[],
+): Promise<void> {
+  const existing = await loadDocumentLocal(id).catch(() => null);
+  if (!existing) return;
+  const record: StoredDocument = {
+    ...existing,
+    dirty: false,
+    savedAt: Date.now(),
+    uploadedAssetIds,
+  };
   await tx(DOC_STORE, "readwrite", (s) => s.put(record));
 }
 

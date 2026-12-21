@@ -37,11 +37,15 @@ import {
 import {
   getAssetLocal,
   listDocumentsLocal,
+  markDocumentServerSaved,
   putAssetLocal,
   requestPersistentStorage,
   saveDocumentLocal,
   type StoredDocument,
 } from "./localStore";
+import { api } from "../api";
+import type { MangaDocumentListItem } from "../types";
+import { loadDocumentFromServer, saveDocumentToServer } from "./serverSync";
 import { outlineBitmap, renderTextBitmap } from "./textRender";
 
 export type MangaCurrentImage = {
@@ -79,10 +83,23 @@ function loadImage(url: string): Promise<HTMLImageElement | null> {
   return pending;
 }
 
-async function layerBitmap(layer: Layer): Promise<HTMLImageElement | null> {
+async function layerBitmap(
+  docId: string,
+  group: string,
+  layer: Layer,
+): Promise<HTMLImageElement | null> {
   if (layer.kind !== "image") return null;
   if (layer.source.type === "server") {
     return layer.source.imageUrl ? loadImage(layer.source.imageUrl) : null;
+  }
+  if (layer.source.type === "file") {
+    // Materialized in the server document folder; fetched
+    // lazily when a composite actually needs the pixels.
+    const url =
+      layer.source.imageUrl ??
+      `files/manga/${docId}/${group}/${layer.source.file}` +
+        `?v=${layer.contentVersion}`;
+    return loadImage(url);
   }
   const blob = await getAssetLocal(layer.source.assetId);
   if (!blob) return null;
@@ -94,7 +111,10 @@ async function layerBitmap(layer: Layer): Promise<HTMLImageElement | null> {
 // Local composite generation: layers painted in order, cut
 // out by the frame polygon last (overall mask, keim
 // 2026-12-18). Text layers render formally (phase 3).
-async function renderPanelComposite(panel: PanelGroup): Promise<Blob | null> {
+async function renderPanelComposite(
+  docId: string,
+  panel: PanelGroup,
+): Promise<Blob | null> {
   const bbox = frameBBox(panel.frame);
   const w = Math.max(1, Math.round(bbox.maxX - bbox.minX));
   const h = Math.max(1, Math.round(bbox.maxY - bbox.minY));
@@ -120,7 +140,7 @@ async function renderPanelComposite(panel: PanelGroup): Promise<Blob | null> {
     ctx.globalAlpha = layer.alpha / 100;
     ctx.globalCompositeOperation = layer.blend as GlobalCompositeOperation;
     if (layer.kind === "image") {
-      const img = await layerBitmap(layer);
+      const img = await layerBitmap(docId, panel.id, layer);
       if (img) {
         const m = layer.affine;
         ctx.transform(m.a, m.b, m.c, m.d, m.e, m.f);
@@ -163,6 +183,18 @@ export function MangaPane(props: {
   const [selectedPanelId, setSelectedPanelId] = useState<string | null>(null);
   const [composites, setComposites] = useState<Record<string, Composite>>({});
   const [loaded, setLoaded] = useState(false);
+  // Server save / open (phase 4): explicit actions only, no
+  // automatic traffic while editing.
+  const [serverDocs, setServerDocs] = useState<MangaDocumentListItem[]>([]);
+  const [serverDocId, setServerDocId] = useState("");
+  const [saveState, setSaveState] = useState<
+    "idle" | "saving" | "saved" | "error"
+  >("idle");
+  const [saveError, setSaveError] = useState<string | null>(null);
+  // Serialized document as last persisted locally / loaded;
+  // an unchanged document must not flip back to dirty (unsent)
+  // just by being opened.
+  const persistedJsonRef = useRef<string | null>(null);
   const dragRef = useRef<DragState | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
   const docRef = useRef<MangaDocument | null>(null);
@@ -184,6 +216,7 @@ export function MangaPane(props: {
       const initial =
         stored.find((d) => d.doc.id === props.initialDocId) ?? stored[0];
       if (initial) {
+        persistedJsonRef.current = JSON.stringify(initial.doc);
         setDoc(initial.doc);
         if (props.initialPanelId) setSelectedPanelId(props.initialPanelId);
       }
@@ -213,9 +246,11 @@ export function MangaPane(props: {
   };
   useEffect(() => {
     if (!doc || !loaded) return;
+    if (JSON.stringify(doc) === persistedJsonRef.current) return;
     if (pendingSaveRef.current && pendingSaveRef.current.id !== doc.id) {
       flushPendingSave();
     }
+    persistedJsonRef.current = JSON.stringify(doc);
     pendingSaveRef.current = doc;
     const timer = window.setTimeout(flushPendingSave, 300);
     return () => window.clearTimeout(timer);
@@ -243,7 +278,7 @@ export function MangaPane(props: {
       for (const panel of page.panels) {
         const existing = composites[panel.id];
         if (existing && existing.version === panel.contentVersion) continue;
-        const blob = await renderPanelComposite(panel);
+        const blob = await renderPanelComposite(doc.id, panel);
         if (cancelled || !blob) continue;
         // Regenerable cache, kept locally (design: composite
         // cache is never part of the document).
@@ -482,6 +517,97 @@ export function MangaPane(props: {
     }
   };
 
+  const currentDirty =
+    docs.find((d) => d.doc.id === doc?.id)?.dirty ?? true;
+
+  const saveToServer = async () => {
+    if (!doc || saveState === "saving") return;
+    flushPendingSave();
+    setSaveState("saving");
+    setSaveError(null);
+    try {
+      const stored = docs.find((d) => d.doc.id === doc.id);
+      const result = await saveDocumentToServer(
+        doc,
+        stored?.uploadedAssetIds ?? [],
+      );
+      await markDocumentServerSaved(doc.id, result.uploadedAssetIds);
+      persistedJsonRef.current = JSON.stringify(doc);
+      setDocs((prev) =>
+        prev.map((d) =>
+          d.doc.id === doc.id
+            ? {
+                ...d,
+                dirty: false,
+                uploadedAssetIds: result.uploadedAssetIds,
+              }
+            : d,
+        ),
+      );
+      setSaveState("saved");
+    } catch (e) {
+      setSaveState("error");
+      setSaveError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const refreshServerList = async () => {
+    try {
+      const res = await api.listMangaDocuments({});
+      setServerDocs(res.items);
+      if (res.items[0]) setServerDocId(res.items[0].id);
+      setSaveError(null);
+    } catch (e) {
+      setSaveState("error");
+      setSaveError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const openFromServer = async () => {
+    if (!serverDocId) return;
+    try {
+      const { doc: opened, composites: seeded } =
+        await loadDocumentFromServer(serverDocId);
+      await saveDocumentLocal(opened, false);
+      await markDocumentServerSaved(opened.id, []);
+      persistedJsonRef.current = JSON.stringify(opened);
+      setDocs((prev) => [
+        { doc: opened, dirty: false, savedAt: Date.now(), uploadedAssetIds: [] },
+        ...prev.filter((d) => d.doc.id !== opened.id),
+      ]);
+      setDoc(opened);
+      setSelectedPanelId(null);
+      // Composite-first paint: seeded server composites match
+      // the panel contentVersions, so layer assets stay lazy
+      // until a panel is actually edited.
+      setComposites((prev) => ({
+        ...prev,
+        ...Object.fromEntries(
+          seeded.map((c) => [c.panelId, { url: c.url, version: c.version }]),
+        ),
+      }));
+      setSaveState("saved");
+      setSaveError(null);
+    } catch (e) {
+      setSaveState("error");
+      setSaveError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const deleteFromServer = async () => {
+    if (!serverDocId) return;
+    try {
+      const res = await api.deleteMangaDocument({ id: serverDocId });
+      if (!res.ok) throw new Error(res.error ?? "削除に失敗しました。");
+      setServerDocs((prev) => prev.filter((d) => d.id !== serverDocId));
+      setServerDocId("");
+      setSaveError(null);
+    } catch (e) {
+      setSaveState("error");
+      setSaveError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
   const toolbarButton =
     "flex items-center justify-center rounded-full border border-[var(--border)] bg-[var(--surface)] px-3 text-sm text-[var(--text)] disabled:opacity-40";
   const scale = page ? displayScale() : 1;
@@ -493,7 +619,7 @@ export function MangaPane(props: {
       aria-label="漫画"
       className="relative grid h-full min-h-0 min-w-0"
       style={{
-        gridTemplateRows: "auto 1fr auto",
+        gridTemplateRows: "auto auto 1fr auto",
         gridTemplateColumns: "minmax(0, 1fr)",
       }}
     >
@@ -515,6 +641,7 @@ export function MangaPane(props: {
           onChange={(e) => {
             const found = docs.find((d) => d.doc.id === e.target.value);
             if (found) {
+              persistedJsonRef.current = JSON.stringify(found.doc);
               setDoc(found.doc);
               setSelectedPanelId(null);
             }
@@ -534,11 +661,86 @@ export function MangaPane(props: {
           data-manga-dirty="true"
           className="shrink-0 text-xs text-[var(--dim)]"
         >
-          {docs.find((d) => d.doc.id === doc?.id)?.dirty
-            ? "未送信（ローカル保持）"
-            : "ローカル保持"}
+          {!doc
+            ? ""
+            : currentDirty
+              ? "未送信（ローカル保持）"
+              : "サーバ保存済み"}
         </span>
       </div>
+
+      <div className="flex items-center gap-2 px-2 pb-2">
+        <button
+          type="button"
+          aria-label="サーバへ保存"
+          disabled={!doc || saveState === "saving"}
+          onClick={() => void saveToServer()}
+          className={toolbarButton}
+          style={{ height: "2.75rem", minHeight: "2.75rem" }}
+        >
+          {saveState === "saving" ? "保存中…" : "サーバ保存"}
+        </button>
+        <button
+          type="button"
+          aria-label="サーバ一覧を更新"
+          onClick={() => void refreshServerList()}
+          className={toolbarButton}
+          style={{ height: "2.75rem", minHeight: "2.75rem" }}
+        >
+          サーバ一覧
+        </button>
+        <select
+          aria-label="サーバドキュメント選択"
+          className="min-w-0 flex-1 border border-[var(--border)] bg-[var(--surface)] px-2 text-sm text-[var(--text)]"
+          style={{ height: "2.75rem" }}
+          value={serverDocId}
+          onChange={(e) => setServerDocId(e.target.value)}
+        >
+          {serverDocs.length === 0 && <option value="">サーバ: なし</option>}
+          {serverDocs.map((d) => (
+            <option key={d.id} value={d.id}>
+              {d.title || d.id}
+            </option>
+          ))}
+        </select>
+        <button
+          type="button"
+          aria-label="サーバから開く"
+          disabled={!serverDocId}
+          onClick={() => void openFromServer()}
+          className={toolbarButton}
+          style={{ height: "2.75rem", minHeight: "2.75rem" }}
+        >
+          開く
+        </button>
+        <button
+          type="button"
+          aria-label="サーバドキュメントを削除"
+          disabled={!serverDocId}
+          onClick={() => void deleteFromServer()}
+          className={toolbarButton}
+          style={{ height: "2.75rem", minHeight: "2.75rem" }}
+        >
+          サーバ削除
+        </button>
+      </div>
+      {saveState === "error" && saveError && (
+        <div
+          role="alert"
+          className="flex items-center gap-2 px-2 pb-2 text-sm text-[var(--text)]"
+        >
+          <span className="min-w-0 flex-1">保存に失敗しました: {saveError}</span>
+          <button
+            type="button"
+            aria-label="サーバ保存を再試行"
+            onClick={() => void saveToServer()}
+            className={toolbarButton}
+            style={{ height: "2.75rem", minHeight: "2.75rem" }}
+          >
+            再試行
+          </button>
+        </div>
+      )}
 
       <div className="relative flex min-h-0 items-center justify-center bg-[var(--surface-alt)]">
         {page ? (
