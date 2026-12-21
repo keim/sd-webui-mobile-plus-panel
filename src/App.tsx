@@ -12080,11 +12080,16 @@ export function App() {
                           <span className="block truncate text-base font-bold leading-tight">{title}</span>
                           <span className={`block text-[10px] leading-tight text-[var(--dim)] ${MONO}`}>
                             {[
-                              `生成: ${j.generationPrompt ?? "—"}`,
-                              `ポジティブ: ${j.prompt ?? "—"}`,
-                              `ネガティブ: ${j.negativePrompt ?? "—"}`,
-                              `追加ネガティブ: ${j.extraNegativePrompt ?? "—"}`,
-                              jobModelLabel(j.model), `${j.width}×${j.height}`, fmtTime(j.createdAt),
+                              // 3-line item info (keim
+                              // 2026-12-21): template name
+                              // (generation mode) / size /
+                              // generated at. j.model holds
+                              // the template title.
+                              `${jobModelLabel(j.model)} (${j.hasMask ? "inpaint" : (j.mode ?? "txt2img")})`,
+                              j.width != null && j.height != null
+                                ? `${j.width}×${j.height}`
+                                : "-",
+                              fmtTime(j.createdAt),
                             ].map((t, i) => (
                               <span key={i} className="block truncate">{t}</span>
                             ))}
@@ -17216,14 +17221,15 @@ export function App() {
                   aria-expanded={snippetPopupOpen}
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={() => setSnippetPopupOpen(true)}
-                  className="flex shrink-0 items-center justify-center rounded-full border border-[var(--border)] bg-[var(--surface)] text-[var(--text)]"
+                  className="flex shrink-0 flex-col items-center justify-center gap-0.5 rounded-full border border-[var(--border)] bg-[var(--surface)] text-[var(--text)]"
                   style={{ width: "3.2rem", height: "3.2rem", minHeight: "3.2rem" }}
                 >
-                  <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
                     <path d="M4 6h16" />
                     <path d="M4 12h16" />
                     <path d="M4 18h10" />
                   </svg>
+                  <span className="text-[10px] font-semibold leading-none">定型文</span>
                 </button>
               </span>
               <span className="flex justify-center">
@@ -17235,14 +17241,15 @@ export function App() {
                       setHistoryTab("prompt");
                       switchTab("history");
                     }}
-                    className="flex shrink-0 items-center justify-center rounded-full border border-[var(--border)] bg-[var(--surface)] text-[var(--text)]"
+                    className="flex shrink-0 flex-col items-center justify-center gap-0.5 rounded-full border border-[var(--border)] bg-[var(--surface)] text-[var(--text)]"
                     style={{ width: "3.2rem", height: "3.2rem", minHeight: "3.2rem" }}
                   >
-                    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                       <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
                       <path d="M3 3v5h5" />
                       <path d="M12 7v5l3 2" />
                     </svg>
+                    <span className="text-[10px] font-semibold leading-none">履歴</span>
                   </button>
                 ) : (
                   <button
@@ -17255,13 +17262,14 @@ export function App() {
                       setInpaintPrompt(prompt);
                       recordHistory(prompt);
                     }}
-                    className="flex shrink-0 items-center justify-center rounded-full border border-[var(--border)] bg-[var(--surface)] text-[var(--text)]"
+                    className="flex shrink-0 flex-col items-center justify-center gap-0.5 rounded-full border border-[var(--border)] bg-[var(--surface)] text-[var(--text)]"
                     style={{ width: "3.2rem", height: "3.2rem", minHeight: "3.2rem" }}
                   >
-                    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                       <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
                       <path d="M3 3v5h5" />
                     </svg>
+                    <span className="text-[10px] font-semibold leading-none">リセット</span>
                   </button>
                 )}
               </span>
@@ -17280,13 +17288,24 @@ export function App() {
                     switchTab("editor");
                   }}
                   disabled={createJob.isPending || prompt.trim() === ""}
-                  className="flex shrink-0 items-center justify-center rounded-full shadow-md disabled:opacity-50"
+                  className="flex shrink-0 items-center justify-center shadow-md disabled:opacity-50"
                   style={{
-                    backgroundColor: img2imgChecked ? "#2563eb" : "var(--accent2)",
+                    // txt2img: red circle; img2img/inpaint:
+                    // blue rounded square, same as the
+                    // Editor generate button (keim
+                    // 2026-12-21).
+                    backgroundColor:
+                      img2imgChecked || textTarget === "inpaint"
+                        ? "#2563eb"
+                        : "var(--accent2)",
                     color: "var(--on-accent2)",
                     width: "3.2rem",
                     height: "3.2rem",
                     minHeight: "3.2rem",
+                    borderRadius:
+                      img2imgChecked || textTarget === "inpaint"
+                        ? "1rem"
+                        : "50%",
                   }}
                 >
                   <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
