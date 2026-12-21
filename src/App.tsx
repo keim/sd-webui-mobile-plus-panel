@@ -52,7 +52,7 @@ import {
   panelLogicalSize,
   panelCapacityNeeded,
 } from "./geometry";
-import { useProcessStore } from "./process/store";
+import { useProcessStore, type ToneValues } from "./process/store";
 import { ProcessPane } from "./process/ProcessPane";
 import { MangaPane, type MangaCurrentImage } from "./manga/MangaPane";
 import {
@@ -1735,7 +1735,6 @@ export function App() {
   // the Editor instead of the manga pane.
   function onProcessBackButton() {
     if (mangaEditRef.current) {
-      mangaExitDestRef.current = "editor";
       if (processModifiedRef.current) setExitConfirmOpen(true);
       else void finishMangaPanelEdit(true, "editor");
     } else if (processModifiedRef.current) {
@@ -1746,22 +1745,19 @@ export function App() {
   }
 
   // Manga pane entry (phase 1, keim 2026-12-21): the process
-  // capsule's manga button, unsealed. Leaving for the manga
-  // pane ends the process visit like any other pane switch,
-  // so a modified visit asks through the same save-confirm
-  // dialog first (its leave actions return to the Editor;
-  // the manga pane is then one tap away again).
+  // capsule's manga button, unsealed. Moving between the
+  // manga pane and the process pane never asks through the
+  // save-confirm dialog and never breaks the layer stack
+  // (keim 2026-12-21): a panel-group edit writes back to the
+  // local document automatically (unsent indicator stays),
+  // and a normal process visit is parked as-is and restored
+  // on the way back, modified or not. Only the back button
+  // (to the Editor) still confirms.
   function openMangaPane() {
     if (mangaEditRef.current) {
-      // Already editing a panel group: the capsule button is
-      // the way back to the manga pane (write-back / confirm).
-      // (The back button itself goes to the Editor.)
-      mangaExitDestRef.current = "manga";
-      if (processModifiedRef.current) setExitConfirmOpen(true);
-      else void finishMangaPanelEdit(true, "manga");
-    } else if (processModifiedRef.current) {
-      setExitConfirmOpen(true);
+      void finishMangaPanelEdit(true, "manga");
     } else {
+      parkProcessVisit();
       switchTab("manga");
     }
   }
@@ -1791,7 +1787,114 @@ export function App() {
     origCanvasByProcessId: Map<number, HTMLCanvasElement>;
   };
   const mangaEditRef = useRef<MangaEditSession | null>(null);
-  const mangaExitDestRef = useRef<"editor" | "manga">("editor");
+  // A normal (non-manga) process visit parked while the user
+  // is in the manga pane: layer stack refs + geometry/tool
+  // state, restored verbatim on the way back so the manga
+  // detour never breaks the layer structure (keim
+  // 2026-12-21). Panel-group editing replaces the live refs,
+  // so the snapshot keeps its own map/array references.
+  type ParkedProcessVisit = {
+    order: number[];
+    data: Map<number, DrawLayerData>;
+    activeId: number;
+    bbox: typeof drawBBoxRef.current;
+    thumbs: Map<number, string | null>;
+    panelMask: { x: number; y: number }[] | null;
+    panelOrigin: { x: number; y: number };
+    panelCapacity: { w: number; h: number };
+    panelDisplayAnchor: { scale: number; ox: number; oy: number } | null;
+    drawNatural: { w: number; h: number } | null;
+    drawPainted: boolean;
+    tone: ToneValues;
+    tools: {
+      drawOpen: boolean;
+      filterOpen: boolean;
+      inpaintOpen: boolean;
+      layerOpen: boolean;
+      cropOpen: boolean;
+      downloadOpen: boolean;
+      toneOpen: boolean;
+    };
+    modified: boolean;
+  };
+  const parkedProcessRef = useRef<ParkedProcessVisit | null>(null);
+  // Forces the pane enter/exit hooks for one switchTab call
+  // that would otherwise be a process<->manga detour (fresh
+  // process visit / panel-group expansion).
+  const forcePaneHooksRef = useRef(false);
+
+  function parkProcessVisit() {
+    stashActiveDrawLayer();
+    const st = useProcessStore.getState();
+    parkedProcessRef.current = {
+      order: drawLayerOrderRef.current,
+      data: drawLayerDataRef.current,
+      activeId: drawActiveLayerRef.current,
+      bbox: drawBBoxRef.current,
+      thumbs: drawThumbsRef.current,
+      panelMask: st.panelMask,
+      panelOrigin: { ...panelOriginRef.current },
+      panelCapacity: { ...panelCapacityRef.current },
+      panelDisplayAnchor: st.panelDisplayAnchor,
+      drawNatural: st.drawNatural,
+      drawPainted: st.drawPainted,
+      tone: st.tone,
+      tools: {
+        drawOpen: st.drawOpen,
+        filterOpen: st.filterOpen,
+        inpaintOpen: st.inpaintOpen,
+        layerOpen: st.layerOpen,
+        cropOpen: st.cropOpen,
+        downloadOpen: st.downloadOpen,
+        toneOpen: st.toneOpen,
+      },
+      modified: processModifiedRef.current,
+    };
+  }
+
+  // Restore a parked normal visit; false when there is none
+  // (the caller then starts a fresh process visit).
+  function restoreParkedProcessVisit(): boolean {
+    const parked = parkedProcessRef.current;
+    if (!parked) return false;
+    parkedProcessRef.current = null;
+    drawLayerOrderRef.current = parked.order;
+    drawLayerDataRef.current = parked.data;
+    drawActiveLayerRef.current = parked.activeId;
+    drawBBoxRef.current = parked.bbox;
+    drawThumbsRef.current = parked.thumbs;
+    drawOutlineCacheRef.current.clear();
+    drawSourceInitPendingRef.current = false;
+    panelOriginRef.current = { ...parked.panelOrigin };
+    panelCapacityRef.current = { ...parked.panelCapacity };
+    const st = useProcessStore.getState();
+    st.setPanelMask(parked.panelMask);
+    st.setPanelOrigin(parked.panelOrigin);
+    st.setPanelCapacity(parked.panelCapacity);
+    st.setPanelDisplayAnchor(parked.panelDisplayAnchor);
+    st.setDrawNatural(parked.drawNatural);
+    st.setDrawPainted(parked.drawPainted);
+    st.setTone(parked.tone);
+    st.setDrawOpen(parked.tools.drawOpen);
+    st.setFilterOpen(parked.tools.filterOpen);
+    st.setInpaintOpen(parked.tools.inpaintOpen);
+    st.setLayerOpen(parked.tools.layerOpen);
+    st.setCropOpen(parked.tools.cropOpen);
+    st.setDownloadOpen(parked.tools.downloadOpen);
+    st.setToneOpen(parked.tools.toneOpen);
+    st.setExitConfirmOpen(false);
+    processModifiedRef.current = parked.modified;
+    syncDrawLayerUI();
+    return true;
+  }
+
+  // Manga pane back: resume the parked normal visit when
+  // there is one; otherwise a fresh process visit (the
+  // document itself is already written back locally).
+  function closeMangaPaneToProcess() {
+    if (!restoreParkedProcessVisit()) forcePaneHooksRef.current = true;
+    switchTab("process");
+  }
   const [mangaEditActive, setMangaEditActive] = useState(false);
   const [mangaReturn, setMangaReturn] = useState<{
     docId: string;
@@ -1954,6 +2057,9 @@ export function App() {
     setPanelCapacity(cap);
     setDrawPainted([...data.values()].some((d) => d.painted));
     syncDrawLayerUI();
+    // Expansion is a fresh process visit (tool reset + layer
+    // tool open), not a detour resume.
+    forcePaneHooksRef.current = true;
     switchTab("process");
   }
 
@@ -2142,6 +2248,9 @@ export function App() {
       }
     }
     processModifiedRef.current = false;
+    // Leaving to the Editor ends the manga flow; a parked
+    // normal visit does not survive it.
+    if (dest === "editor") parkedProcessRef.current = null;
     switchTab(dest);
   }
   // The process pane's current image as a server reference
@@ -6945,6 +7054,7 @@ export function App() {
   }
 
   function onEnterProcessPane() {
+    if (!mangaEditRef.current) parkedProcessRef.current = null;
     processModifiedRef.current = false;
     setExitConfirmOpen(false);
     // A fresh visit: tone / popup / tool state resets and the
@@ -7125,13 +7235,24 @@ export function App() {
       const processTextDetour =
         (tab === "process" && key === "text") ||
         (tab === "text" && key === "process");
-      if (!processTextDetour) onExitPane(tab);
+      // Process <-> manga is the same kind of detour (keim
+      // 2026-12-21): the layer stack must survive the trip,
+      // so the exit/enter hooks (which reset the layers) are
+      // skipped — unless a fresh visit / panel expansion
+      // forced them for this one switch.
+      const processMangaDetour =
+        ((tab === "process" && key === "manga") ||
+          (tab === "manga" && key === "process")) &&
+        !forcePaneHooksRef.current;
+      forcePaneHooksRef.current = false;
+      const detour = processTextDetour || processMangaDetour;
+      if (!detour) onExitPane(tab);
       else if (tab === "text") onExitPane(tab);
       // The detour unmounts the process canvases; park the
       // active layer first so its bitmap survives the trip
       // (reloaded on return by the remount effect).
       if (tab === "process" && key === "text") stashActiveDrawLayer();
-      if (!processTextDetour) onEnterPane(key);
+      if (!detour) onEnterPane(key);
       else if (key === "text") onEnterPane(key);
     }
     // The size popup is anchored to the footer generate row, which
@@ -7157,6 +7278,10 @@ export function App() {
   // back/forward) restores the pane stored in the entry.
   const switchTabRef = useRef(switchTab);
   switchTabRef.current = switchTab;
+  const openMangaPaneRef = useRef(openMangaPane);
+  openMangaPaneRef.current = openMangaPane;
+  const closeMangaPaneRef = useRef(closeMangaPaneToProcess);
+  closeMangaPaneRef.current = closeMangaPaneToProcess;
   const tabRef = useRef(tab);
   tabRef.current = tab;
   // Set when the exit-confirm popup (or a process save) is
@@ -7175,6 +7300,22 @@ export function App() {
       // via popstate asks first — the pop is undone by
       // re-pushing the process entry and the confirm popup
       // opens; the popup's own leave actions set the bypass.
+      // Process <-> manga via Android back follows the same
+      // no-dialog rule as the capsule button: panel edits
+      // write back automatically, normal visits park.
+      if (tabRef.current === "process" && st?.mpPane === "manga") {
+        historyPopRef.current = true;
+        void Promise.resolve(openMangaPaneRef.current()).finally(() => {
+          historyPopRef.current = false;
+        });
+        return;
+      }
+      if (tabRef.current === "manga" && st?.mpPane === "process") {
+        historyPopRef.current = true;
+        closeMangaPaneRef.current();
+        historyPopRef.current = false;
+        return;
+      }
       if (
         tabRef.current === "process" &&
         st?.mpPane !== "process" &&
@@ -12405,10 +12546,10 @@ export function App() {
           </section>
         )}
 
-        {tab === "process" && <ProcessPane ctx={{ logic: processLogic, createEditedJob, editorCanSaveEdited: editorCanSaveEdited && !mangaEditActive, mangaEdit: mangaEditActive ? { save: () => void finishMangaPanelEdit(true, mangaExitDestRef.current), discard: () => void finishMangaPanelEdit(false, mangaExitDestRef.current) } : null, editorSource, ensurePanelCapacity, estimateDepth, imageNamePlate, inpaintPrompt, lamaInpaint, onProcessBackButton, openMangaPane, processZoom, removeBg, saveEditedFromProcessPane, sdInpaint, switchTab, prompt, setTextTarget }} />}
+        {tab === "process" && <ProcessPane ctx={{ logic: processLogic, createEditedJob, editorCanSaveEdited: editorCanSaveEdited && !mangaEditActive, mangaEdit: mangaEditActive ? { save: () => void finishMangaPanelEdit(true, "editor"), discard: () => void finishMangaPanelEdit(false, "editor") } : null, editorSource, ensurePanelCapacity, estimateDepth, imageNamePlate, inpaintPrompt, lamaInpaint, onProcessBackButton, openMangaPane, processZoom, removeBg, saveEditedFromProcessPane, sdInpaint, switchTab, prompt, setTextTarget }} />}
         {tab === "manga" && (
           <MangaPane
-            onBack={() => switchTab("process")}
+            onBack={closeMangaPaneToProcess}
             currentImage={mangaCurrentImage}
             onEditPanel={(doc, panel) => void openMangaPanelEdit(doc, panel)}
             initialDocId={mangaReturn?.docId ?? null}
