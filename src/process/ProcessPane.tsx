@@ -5,7 +5,10 @@
 // handlers/derived values) arrives through the ctx prop,
 // typed loosely for now and narrowed as logic moves in
 // phase 5.
+import type { CSSProperties } from "react";
 import { HexColorPicker } from "react-colorful";
+import { DEFAULT_OUTLINE_EFFECT, type LayerOutlineEffect } from "../outline";
+import { temperatureGains } from "../constants";
 import {
   DRAG_HIT_HALF_PX,
   DRAW_BLEND_MODES,
@@ -23,6 +26,7 @@ import {
 } from "../stamp";
 import { SIZE_LANDSCAPE_ROW, SIZE_PORTRAIT_COL } from "../constants";
 import { useProcessStore } from "./store";
+import type { useProcessLogic } from "./logic";
 import {
   cropOverlayRef,
   dofOverlayRef,
@@ -41,17 +45,70 @@ import {
   processBoxRef,
 } from "./refs";
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-export type ProcessPaneCtx = Record<string, any>;
+// Shared core + App-side services only (phase 5): process
+// handlers arrive as `logic`, process state from the store,
+// derived geometry is computed in this component. Field
+// types stay loose where the App-side value is a mutation
+// result or zoom controller.
+export type ProcessPaneCtx = {
+  logic: ReturnType<typeof useProcessLogic>;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  createEditedJob: any;
+  editorCanSaveEdited: boolean;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  editorSource: any;
+  ensurePanelCapacity: (
+    mask: { x: number; y: number }[] | null,
+    shrink: boolean,
+  ) => void;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  estimateDepth: any;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  imageNamePlate: any;
+  inpaintPrompt: string | null;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  lamaInpaint: any;
+  onProcessBackButton: () => void;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  processZoom: any;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  removeBg: any;
+  saveEditedFromProcessPane: () => void;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  sdInpaint: any;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  switchTab: any;
+  prompt: string;
+  setTextTarget: (target: "main" | "inpaint") => void;
+  exitBypassRef: { current: boolean };
+};
 
 export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
+  const {
+    createEditedJob,
+    editorCanSaveEdited,
+    editorSource,
+    ensurePanelCapacity,
+    estimateDepth,
+    imageNamePlate,
+    inpaintPrompt,
+    lamaInpaint,
+    onProcessBackButton,
+    processZoom,
+    removeBg,
+    saveEditedFromProcessPane,
+    sdInpaint,
+    switchTab,
+    prompt,
+    setTextTarget,
+    exitBypassRef,
+  } = ctx;
   const {
     AUTO_SELECT_MODELS,
     addDrawLayer,
     closeFilterSession,
     confirmDof,
     confirmFilter,
-    createEditedJob,
     cropAnchorButton,
     cropCanvasToActiveLayer,
     cropRatioButton,
@@ -66,13 +123,6 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
     drawEraserType,
     drawPenType,
     duplicateDrawLayer,
-    editorCanSaveEdited,
-    editorSource,
-    ensurePanelCapacity,
-    estimateDepth,
-    imageNamePlate,
-    inpaintPrompt,
-    lamaInpaint,
     mergeDrawLayerDown,
     onCropPointerCancel,
     onCropPointerDown,
@@ -94,9 +144,6 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
     onProcessAreaPointerDown,
     onProcessAreaPointerMove,
     onProcessAreaPointerUp,
-    onProcessBackButton,
-    processZoom,
-    removeBg,
     renderInpaintBlurDenoiseCells,
     renderInpaintPopupLower,
     renderInpaintToolPanel,
@@ -104,8 +151,6 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
     runFaceInpaint,
     runInpaint,
     runOutpaint,
-    saveEditedFromProcessPane,
-    sdInpaint,
     selectDrawLayer,
     selectFilterFunc,
     selectProcessTool,
@@ -113,31 +158,12 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
     setDrawLayerBlend,
     startDof,
     switchDrawTool,
-    switchTab,
     toggleBlurLink,
     toggleDrawLayerVisible,
     updateDofPreview,
     updateFilterPreview,
     updateOutlineEffect,
-    prompt,
-    setTextTarget,
-    exitBypassRef,
-    activeAlpha,
-    activeBlend,
-    activeBlendStyle,
-    activeLayerVisible,
-    activeOutline,
-    activePainted,
-    activeVisible,
-    contentRect,
-    displayNatural,
-    drawRect,
-    drawSampleDiameter,
-    outpaintMargin,
-    previewRect,
-    toneTempMatrix,
-    zoomOrigin,
-  } = ctx;
+  } = ctx.logic;
   const activeDrawLayerId = useProcessStore((s) => s.activeDrawLayerId);
   const aiAreaInsetPx = useProcessStore((s) => s.aiAreaInsetPx);
   const alphaPopupOpen = useProcessStore((s) => s.alphaPopupOpen);
@@ -228,6 +254,157 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
   const setOutlinePopupOpen = useProcessStore((s) => s.setOutlinePopupOpen);
   const setPanelMask = useProcessStore((s) => s.setPanelMask);
   const sizeAreaInsetPx = useProcessStore((s) => s.sizeAreaInsetPx);
+  const tone = useProcessStore((s) => s.tone);
+  const processBox = useProcessStore((s) => s.processBox);
+  const panelDisplayAnchor = useProcessStore((s) => s.panelDisplayAnchor);
+  // The 画像加工 drawing canvas's rectangle: the Editor image's
+  // drawn (object-contain) area inside the process image area,
+  // computed with the same letterbox math as maskRect.
+  let drawRect: { left: number; top: number; w: number; h: number } | null = null;
+  // Outpaint centering (keim 2026-12-14): reserve 128px of
+  // space on every side for the expansion.
+  const outpaintMargin =
+    inpaintOpen && inpaintFunc === "outpaint" ? 128 : 0;
+  // Logical image size = panel mask bbox (min 512, process
+  // pane only); the layer canvases keep source coordinates,
+  // mapped into the logical frame by contentRect below.
+  const panelBBox = drawNatural
+    ? panelMaskBBox(panelMask, drawNatural, panelOrigin)
+    : null;
+  const panelLogical = drawNatural
+    ? panelLogicalSize(panelMask, drawNatural, panelOrigin)
+    : null;
+  const displayBase = outpaintPreview ?? panelLogical;
+  const displayNatural = displayBase
+    ? {
+        w: displayBase.w + outpaintMargin * 2,
+        h: displayBase.h + outpaintMargin * 2,
+      }
+    : null;
+  if (
+    panelDisplayAnchor &&
+    panelBBox &&
+    panelLogical &&
+    !outpaintPreview &&
+    !outpaintMargin
+  ) {
+    drawRect = {
+      left: panelDisplayAnchor.ox + panelBBox.minX * panelDisplayAnchor.scale,
+      top: panelDisplayAnchor.oy + panelBBox.minY * panelDisplayAnchor.scale,
+      w: panelLogical.w * panelDisplayAnchor.scale,
+      h: panelLogical.h * panelDisplayAnchor.scale,
+    };
+  } else if (processBox && displayNatural && processBox.w > 0 && processBox.h > 0) {
+    const aspect = displayNatural.w / displayNatural.h;
+    let w = processBox.w;
+    let h = w / aspect;
+    if (h > processBox.h) {
+      h = processBox.h;
+      w = h * aspect;
+    }
+    drawRect = {
+      left: (processBox.w - w) / 2,
+      top: (processBox.h - h) / 2,
+      w,
+      h,
+    };
+  }
+  // Where the current working-size content sits inside
+  // drawRect (offset by the outpaint band while its result
+  // preview is showing; identical otherwise).
+  const contentRect =
+    drawRect && drawNatural && displayNatural && (outpaintPreview || outpaintMargin)
+      ? {
+          left:
+            drawRect.left +
+            (((outpaintPreview?.dx ?? 0) + outpaintMargin) / displayNatural.w) *
+              drawRect.w,
+          top:
+            drawRect.top +
+            (((outpaintPreview?.dy ?? 0) + outpaintMargin) / displayNatural.h) *
+              drawRect.h,
+          w: (drawNatural.w / displayNatural.w) * drawRect.w,
+          h: (drawNatural.h / displayNatural.h) * drawRect.h,
+        }
+      : panelDisplayAnchor && drawNatural && !outpaintPreview && !outpaintMargin
+        ? {
+            left: panelDisplayAnchor.ox,
+            top: panelDisplayAnchor.oy,
+            w: panelCapacity.w * panelDisplayAnchor.scale,
+            h: panelCapacity.h * panelDisplayAnchor.scale,
+          }
+        : drawRect && drawNatural && panelBBox && panelLogical
+          ? {
+              left:
+                drawRect.left -
+                (panelBBox.minX / panelLogical.w) * drawRect.w,
+              top:
+                drawRect.top -
+                (panelBBox.minY / panelLogical.h) * drawRect.h,
+              w: (panelCapacity.w / panelLogical.w) * drawRect.w,
+              h: (panelCapacity.h / panelLogical.h) * drawRect.h,
+            }
+        : (drawRect ?? { left: 0, top: 0, w: 0, h: 0 });
+  // Zoom transform origin: the AREA center for every
+  // stacked element (keim bug 2026-12-19). The zoom math
+  // is focal-around-area-center; with the CSS default
+  // (each element's own center), elements whose geometry
+  // differs (backdrop vs capacity canvases) scale around
+  // different points and drift apart, and a capacity
+  // change on mask drop shifted the image on screen.
+  const zoomOrigin = (left: number, top: number) =>
+    processBox
+      ? `${processBox.w / 2 - left}px ${processBox.h / 2 - top}px`
+      : undefined;
+  const previewRect =
+    drawRect && displayNatural && outpaintMargin
+      ? {
+          left: drawRect.left + (outpaintMargin / displayNatural.w) * drawRect.w,
+          top: drawRect.top + (outpaintMargin / displayNatural.h) * drawRect.h,
+          w: ((displayNatural.w - outpaintMargin * 2) / displayNatural.w) * drawRect.w,
+          h: ((displayNatural.h - outpaintMargin * 2) / displayNatural.h) * drawRect.h,
+        }
+      : drawRect;
+  // The draw brush diameter is specified in image pixels; the
+  // sample circle's on-screen size follows the displayed image
+  // size and the pinch zoom.
+  const drawSampleDiameter =
+    drawRect && drawNatural
+      ? drawBrush * (drawRect.w / drawNatural.w) * processZoom.scale
+      : drawBrush;
+  // Whether the active drawing layer is currently shown; its
+  // canvases (current + input surface) follow this, while the
+  // composites bake hidden inactive layers out at rebuild time.
+  const activeLayerVisible =
+    drawLayers.find((l) => l.id === activeDrawLayerId)?.visible ?? true;
+  // The active layer's blend mode / opacity: the current and
+  // input canvases carry them as style (opacity + mix-blend-mode,
+  // whose "normal" is canvas's "source-over").
+  const activeLayerEntry = drawLayers.find(
+    (l) => l.id === activeDrawLayerId,
+  );
+  const activeBlend = activeLayerEntry?.blend ?? "source-over";
+  const activeAlpha = activeLayerEntry?.alpha ?? 100;
+  const activeVisible = activeLayerEntry?.visible ?? true;
+  const activePainted = activeLayerEntry?.painted ?? false;
+  const activeOutline: LayerOutlineEffect = activeLayerEntry?.outline ?? {
+    ...DEFAULT_OUTLINE_EFFECT,
+    enabled: false,
+  };
+  const activeBlendStyle = {
+    opacity: activeAlpha / 100,
+    mixBlendMode: (activeBlend === "source-over"
+      ? "normal"
+      : activeBlend) as React.CSSProperties["mixBlendMode"],
+  };
+
+  // Color-temperature preview: an SVG feColorMatrix with the
+  // shared channel gains, referenced from the image's CSS filter
+  // while the temperature is non-zero.
+  const toneTempGains = temperatureGains(tone.temperature);
+  const toneTempMatrix =
+    `${toneTempGains.r} 0 0 0 0 0 ${toneTempGains.g} 0 0 0 ` +
+    `0 0 ${toneTempGains.b} 0 0 0 0 0 1 0`;
   return (
       <section
         aria-label="画像加工"
@@ -524,7 +701,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                           opacity: l.alpha / 100,
                           mixBlendMode: (l.blend === "source-over"
                             ? "normal"
-                            : l.blend) as React.CSSProperties["mixBlendMode"],
+                            : l.blend) as CSSProperties["mixBlendMode"],
                           visibility: l.visible
                             ? undefined
                             : "hidden",

@@ -1,0 +1,4243 @@
+// Process-pane logic (phase 5, keim 2026-12-21): the
+// handlers and their exclusive helpers moved verbatim out
+// of App.tsx (122 declarations). Process-only
+// state comes from the zustand store, refs from the ref
+// registry; App-scope values that remain shared (mutations,
+// prompt/template values, zoom, panel capacity, ...) are
+// injected through deps. Called every render like a hook,
+// so closures always see current values.
+
+import { type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import {
+  api,
+  bytesToBase64,
+} from "../api";
+import {
+  DEFAULT_OUTLINE_EFFECT,
+  type LayerOutlineEffect,
+} from "../outline";
+import {
+  appendStyleTemplate,
+  resolveRandomChoices,
+  substituteTemplateParams,
+} from "../prompt";
+import {
+  type DrawBBox,
+  type DrawStoredImage,
+  type DrawCutout,
+  type DrawLayerData,
+  DRAW_LAYER_MAX,
+  type CropDragState,
+  type LayerQuad,
+  quadBBox,
+  translateQuad,
+  type AffineMatrix,
+  DRAG_HIT_HALF_PX,
+  DRAG_ARM_PX,
+  ROT_HANDLE_DIST_PX,
+  affineIdentity,
+  affineCompose,
+  affineInvert,
+  affineApply,
+  drawBitmapAffine,
+  affineFromQuads,
+  quadAxes,
+  layerFrameHandles,
+  layerHandleDragQuad,
+  pointInQuad,
+  panelMaskBBox,
+  panelCapacityNeeded,
+} from "../geometry";
+import {
+  DENOISE_STEPS,
+  DENOISE_TICKS,
+  denoiseStepIndex,
+  MASK_BLUR_SIZES,
+  temperatureGains,
+  parseAspectPart,
+} from "../constants";
+import {
+  MONO,
+} from "../format";
+import {
+  BLUR_PX_LIST,
+  MOSAIC_BLOCK_LIST,
+  type DrawPenType,
+  DRAW_PEN_TYPES,
+  DRAW_ERASER_TYPES,
+  stampGeometry,
+  getStampMask,
+  getTintedStamp,
+  computeStampPlacements,
+} from "../stamp";
+import { useProcessStore, type InpaintFunc } from "./store";
+import {
+  cropClosedRef,
+  cropDragRef,
+  cropMaskRef,
+  cropMoveDragRef,
+  cropPointDragRef,
+  cropPointersRef,
+  cropPointsRef,
+  cropRectDragRef,
+  cropTapRef,
+  dofDepthRef,
+  dofDragRef,
+  dofFocalRef,
+  dofPreviewResultRef,
+  dofSourceRef,
+  drawActiveLayerRef,
+  drawBBoxRef,
+  drawClipboardRef,
+  drawCurrentRef,
+  drawDrawingRef,
+  drawEraserAppliedRef,
+  drawLastPointRef,
+  drawLayerDataRef,
+  drawLayerOrderRef,
+  drawLayerSeqRef,
+  drawLongPressRef,
+  drawModeSettingsRef,
+  drawOutlineCacheRef,
+  drawPointsRef,
+  drawPreviewRef,
+  drawReloadPendingRef,
+  drawSnapshotRef,
+  drawSourceRef,
+  drawStrokeStyleRef,
+  drawThumbsRef,
+  eraserPreviewRef,
+  eyedropperRef,
+  filterPreviewResultRef,
+  filterSourceRef,
+  inpaintResultRef,
+  inpaintRunRef,
+  layerDragRef,
+  layerDragSwallowRef,
+  panelCapacityRef,
+  panelOriginRef,
+  processModifiedRef,
+  processTapDoneRef,
+  processTapRef,
+  processTapTimerRef,
+} from "./refs";
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export type ProcessTool =
+  | "draw" | "tone" | "filter" | "inpaint" | "layer" | "crop" | "download" | "manga";
+
+export function useProcessLogic(deps: Record<string, any>) {
+  const {
+    activeLayerFrameQuad,
+    activePainted,
+    activeTemplate,
+    activeVisible,
+    anyDrawLayerPainted,
+    applySelectionMask,
+    buildDofResultCanvas,
+    cancelCropDrag,
+    cancelDrawStrokeForPinch,
+    cfg,
+    clearCropSelection,
+    clearDrawLongPress,
+    composedNegative,
+    compositeDrawLayers,
+    cropLayerImage,
+    cropPolygonBBox,
+    cutoutFrameQuad,
+    detectFaces,
+    detentTranslation,
+    discardDrawPreview,
+    drawHasPaint,
+    drawInactiveLayerData,
+    editorImageName,
+    endEyedropper,
+    ensurePanelCapacity,
+    estimateDepth,
+    exportPanelComposite,
+    extractCropStored,
+    extractSelectionMaskStored,
+    inpaintPrompt,
+    inpaintingFill,
+    insertResultLayerAboveActive,
+    insertStoredLayerAboveActive,
+    invalidateOutline,
+    lamaInpaint,
+    loadDrawLayerToCanvas,
+    makeDrawThumb,
+    markProcessModified,
+    markSettingsImmediate,
+    maskBlur,
+    maskMode,
+    noteActiveDrawLayerPainted,
+    onExitCropTool,
+    outlineCanvasFromBand,
+    paintActiveOutline,
+    paintLayerWithOutline,
+    paintUpperDrawLayers,
+    processZoom,
+    prompt,
+    queryClient,
+    rebuildDrawComposites,
+    removeBg,
+    renderCropOverlay,
+    renderDofOverlay,
+    renderDrawBBoxOverlay,
+    sampleDofDepth,
+    sampler,
+    scheduler,
+    sdInpaint,
+    setDofFocalBoth,
+    setMaskBlur,
+    setMaskMode,
+    showCropNotice,
+    stashActiveDrawLayer,
+    steps,
+    storedFromAlphaCanvas,
+    stylePromptTemplate,
+    syncDrawLayerUI,
+    templateValues,
+    traceCropPath,
+  } = deps;
+  const blurAngle = useProcessStore((s) => s.blurAngle);
+  const blurHIdx = useProcessStore((s) => s.blurHIdx);
+  const blurLinked = useProcessStore((s) => s.blurLinked);
+  const blurVIdx = useProcessStore((s) => s.blurVIdx);
+  const cropAnchor = useProcessStore((s) => s.cropAnchor);
+  const cropAspectKey = useProcessStore((s) => s.cropAspectKey);
+  const cropOpen = useProcessStore((s) => s.cropOpen);
+  const cropUsable = useProcessStore((s) => s.cropUsable);
+  const dofOpen = useProcessStore((s) => s.dofOpen);
+  const downloadName = useProcessStore((s) => s.downloadName);
+  const downloadOpen = useProcessStore((s) => s.downloadOpen);
+  const drawBrush = useProcessStore((s) => s.drawBrush);
+  const drawColor = useProcessStore((s) => s.drawColor);
+  const drawEraserTypeId = useProcessStore((s) => s.drawEraserTypeId);
+  const drawNatural = useProcessStore((s) => s.drawNatural);
+  const drawOpen = useProcessStore((s) => s.drawOpen);
+  const drawPenTypeId = useProcessStore((s) => s.drawPenTypeId);
+  const drawTool = useProcessStore((s) => s.drawTool);
+  const faceBoxes = useProcessStore((s) => s.faceBoxes);
+  const filterFunc = useProcessStore((s) => s.filterFunc);
+  const filterOpen = useProcessStore((s) => s.filterOpen);
+  const filterTone = useProcessStore((s) => s.filterTone);
+  const inpaintDenoise = useProcessStore((s) => s.inpaintDenoise);
+  const inpaintDenoisePopupOpen = useProcessStore((s) => s.inpaintDenoisePopupOpen);
+  const inpaintFunc = useProcessStore((s) => s.inpaintFunc);
+  const inpaintHasResult = useProcessStore((s) => s.inpaintHasResult);
+  const inpaintOpen = useProcessStore((s) => s.inpaintOpen);
+  const layerOpen = useProcessStore((s) => s.layerOpen);
+  const maskBlurPopupOpen = useProcessStore((s) => s.maskBlurPopupOpen);
+  const mosaicBlockIdx = useProcessStore((s) => s.mosaicBlockIdx);
+  const outpaintBand = useProcessStore((s) => s.outpaintBand);
+  const outpaintDir = useProcessStore((s) => s.outpaintDir);
+  const outpaintDirPopupOpen = useProcessStore((s) => s.outpaintDirPopupOpen);
+  const panelMask = useProcessStore((s) => s.panelMask);
+  const setAlphaPopupOpen = useProcessStore((s) => s.setAlphaPopupOpen);
+  const setAutoSelectOpen = useProcessStore((s) => s.setAutoSelectOpen);
+  const setBlendPopupOpen = useProcessStore((s) => s.setBlendPopupOpen);
+  const setBlurLinked = useProcessStore((s) => s.setBlurLinked);
+  const setBlurVIdx = useProcessStore((s) => s.setBlurVIdx);
+  const setColorPickerOpen = useProcessStore((s) => s.setColorPickerOpen);
+  const setCropAnchor = useProcessStore((s) => s.setCropAnchor);
+  const setCropAspectKey = useProcessStore((s) => s.setCropAspectKey);
+  const setCropClosed = useProcessStore((s) => s.setCropClosed);
+  const setCropOpen = useProcessStore((s) => s.setCropOpen);
+  const setCropUsable = useProcessStore((s) => s.setCropUsable);
+  const setDofBypass = useProcessStore((s) => s.setDofBypass);
+  const setDofOpen = useProcessStore((s) => s.setDofOpen);
+  const setDofPreviewDims = useProcessStore((s) => s.setDofPreviewDims);
+  const setDofPreviewVersion = useProcessStore((s) => s.setDofPreviewVersion);
+  const setDownloadName = useProcessStore((s) => s.setDownloadName);
+  const setDownloadOpen = useProcessStore((s) => s.setDownloadOpen);
+  const setDrawBrush = useProcessStore((s) => s.setDrawBrush);
+  const setDrawColor = useProcessStore((s) => s.setDrawColor);
+  const setDrawNatural = useProcessStore((s) => s.setDrawNatural);
+  const setDrawOpen = useProcessStore((s) => s.setDrawOpen);
+  const setDrawPainted = useProcessStore((s) => s.setDrawPainted);
+  const setDrawTool = useProcessStore((s) => s.setDrawTool);
+  const setExitConfirmOpen = useProcessStore((s) => s.setExitConfirmOpen);
+  const setEyedropperUi = useProcessStore((s) => s.setEyedropperUi);
+  const setFaceBoxes = useProcessStore((s) => s.setFaceBoxes);
+  const setFilterBypass = useProcessStore((s) => s.setFilterBypass);
+  const setFilterFunc = useProcessStore((s) => s.setFilterFunc);
+  const setFilterOpen = useProcessStore((s) => s.setFilterOpen);
+  const setFilterPreviewDims = useProcessStore((s) => s.setFilterPreviewDims);
+  const setFilterPreviewVersion = useProcessStore((s) => s.setFilterPreviewVersion);
+  const setFilterTone = useProcessStore((s) => s.setFilterTone);
+  const setHasDrawClipboard = useProcessStore((s) => s.setHasDrawClipboard);
+  const setInpaintDenoise = useProcessStore((s) => s.setInpaintDenoise);
+  const setInpaintDenoisePopupOpen = useProcessStore((s) => s.setInpaintDenoisePopupOpen);
+  const setInpaintFunc = useProcessStore((s) => s.setInpaintFunc);
+  const setInpaintHasResult = useProcessStore((s) => s.setInpaintHasResult);
+  const setInpaintOpen = useProcessStore((s) => s.setInpaintOpen);
+  const setLayerDragId = useProcessStore((s) => s.setLayerDragId);
+  const setLayerOpen = useProcessStore((s) => s.setLayerOpen);
+  const setLayerTypePopupOpen = useProcessStore((s) => s.setLayerTypePopupOpen);
+  const setMaskBlurChanging = useProcessStore((s) => s.setMaskBlurChanging);
+  const setMaskBlurPopupOpen = useProcessStore((s) => s.setMaskBlurPopupOpen);
+  const setOutlineColorPickerOpen = useProcessStore((s) => s.setOutlineColorPickerOpen);
+  const setOutlinePopupOpen = useProcessStore((s) => s.setOutlinePopupOpen);
+  const setOutpaintBand = useProcessStore((s) => s.setOutpaintBand);
+  const setOutpaintDir = useProcessStore((s) => s.setOutpaintDir);
+  const setOutpaintDirPopupOpen = useProcessStore((s) => s.setOutpaintDirPopupOpen);
+  const setOutpaintPreview = useProcessStore((s) => s.setOutpaintPreview);
+  const setPanelCapacity = useProcessStore((s) => s.setPanelCapacity);
+  const setPanelMask = useProcessStore((s) => s.setPanelMask);
+  const setPanelOrigin = useProcessStore((s) => s.setPanelOrigin);
+  const setToneOpen = useProcessStore((s) => s.setToneOpen);
+  const toneOpen = useProcessStore((s) => s.toneOpen);
+
+const mangaOpen = false;
+
+function onEnterDrawTool() {
+    // The draw tool always starts with the pen (the eraser
+    // never carries over into a fresh activation).
+    switchDrawTool("pen");
+  }
+
+function onEnterDownloadTool() {
+    // Default download name: "s-" + the source image's name
+    // (a job image's name is "{jobId}-{resultSeed}", a saved
+    // image's is its "{counter}-{seed}", an upload's is its
+    // file name — the extension is dropped here and re-added
+    // by the format buttons).
+    const base = editorImageName.replace(/\.[^.]+$/, "");
+    setDownloadName(base ? `s-${base}` : "s-image");
+  }
+
+function onExitProcessTool(tool: ProcessTool | null) {
+    if (tool === "crop") onExitCropTool();
+    if (tool === "layer") {
+      setBlendPopupOpen(false);
+      setOutlinePopupOpen(false);
+      setOutlineColorPickerOpen(false);
+      setAlphaPopupOpen(false);
+      setLayerTypePopupOpen(false);
+      ensurePanelCapacity(panelMask, true);
+      // Leaving the layer tool drops a bbox drag in flight
+      // (an armed one rolls back to its snapshot).
+      if (cropDragRef.current?.active) cancelCropDrag();
+      cropDragRef.current = null;
+    }
+    if (tool === "filter" || tool === "inpaint") {
+      // Leaving the filter / inpaint tool discards any
+      // in-progress session (focus depth's depth map /
+      // source / focal point, the tone/blur snapshot +
+      // preview, and an unconfirmed inpaint result).
+      closeFilterSession();
+    }
+  }
+
+function onEnterProcessTool(tool: ProcessTool | null) {
+    if (tool === "draw") onEnterDrawTool();
+    else if (tool === "download") onEnterDownloadTool();
+    else if (tool === "inpaint") startInpaint();
+    else if (tool === "layer") ensurePanelCapacity(panelMask, true);
+  }
+
+function selectProcessTool(tool: ProcessTool) {
+    if (tool === "manga") return; // sealed (keim 2026-12-19)
+    const open = {
+      draw: drawOpen,
+      tone: toneOpen,
+      filter: filterOpen,
+      inpaint: inpaintOpen,
+      layer: layerOpen,
+      crop: cropOpen,
+      download: downloadOpen,
+      manga: mangaOpen,
+    }[tool];
+    const next: ProcessTool | null = !open
+      ? tool
+      : tool === "draw"
+        ? null
+        : "draw";
+    const current: ProcessTool | null = drawOpen
+      ? "draw"
+      : toneOpen
+        ? "tone"
+        : filterOpen
+          ? "filter"
+          : inpaintOpen
+            ? "inpaint"
+            : layerOpen
+            ? "layer"
+            : cropOpen
+              ? "crop"
+              : downloadOpen
+                ? "download"
+                : mangaOpen
+                  ? "manga"
+                  : null;
+    if (current !== next) {
+      onExitProcessTool(current);
+      onEnterProcessTool(next);
+    }
+    setDrawOpen(next === "draw");
+    setToneOpen(next === "tone");
+    setFilterOpen(next === "filter");
+    setInpaintOpen(next === "inpaint");
+    setLayerOpen(next === "layer");
+    setCropOpen(next === "crop");
+    setDownloadOpen(next === "download");
+    setColorPickerOpen(false);
+    setBlendPopupOpen(false);
+    setOutlinePopupOpen(false);
+    setOutlineColorPickerOpen(false);
+    setAlphaPopupOpen(false);
+    setLayerTypePopupOpen(false);
+  }
+
+const drawPenType =
+    DRAW_PEN_TYPES.find((t) => t.id === drawPenTypeId) ??
+    (DRAW_PEN_TYPES[0] as DrawPenType);
+
+const drawEraserType =
+    DRAW_ERASER_TYPES.find((t) => t.id === drawEraserTypeId) ??
+    (DRAW_ERASER_TYPES[0] as DrawPenType);
+
+function switchDrawTool(next: "pen" | "line" | "eraser") {
+    if (next === drawTool) return;
+    // The line mode shares the pen's settings (keim
+    // 2026-12-07): type, color and brush size are the pen's,
+    // so both map onto the "pen" settings slot; only the
+    // eraser keeps its own.
+    const slotOf = (t: "pen" | "line" | "eraser") =>
+      t === "eraser" ? "eraser" : "pen";
+    drawModeSettingsRef.current[slotOf(drawTool)] = { brush: drawBrush };
+    setDrawBrush(drawModeSettingsRef.current[slotOf(next)].brush);
+    setDrawTool(next);
+  }
+
+function expandDrawBBox(
+    points: { x: number; y: number }[],
+    brush: number,
+  ) {
+    const r = (Number(brush) || 0) / 2;
+    const cur = drawBBoxRef.current;
+    let minX = cur?.minX ?? Infinity;
+    let minY = cur?.minY ?? Infinity;
+    let maxX = cur?.maxX ?? -Infinity;
+    let maxY = cur?.maxY ?? -Infinity;
+    for (const p of points) {
+      if (p.x - r < minX) minX = p.x - r;
+      if (p.y - r < minY) minY = p.y - r;
+      if (p.x + r > maxX) maxX = p.x + r;
+      if (p.y + r > maxY) maxY = p.y + r;
+    }
+    if (!Number.isFinite(minX)) return;
+    drawBBoxRef.current = { minX, minY, maxX, maxY };
+  }
+
+function redrawOutlineBand(id: number, data: DrawLayerData) {
+    const effect = data.outline;
+    const entry = drawOutlineCacheRef.current.get(id);
+    if (!effect || !entry?.sdf) {
+      invalidateOutline(id);
+      return;
+    }
+    const { canvas, x, y } = outlineCanvasFromBand(
+      entry.sdf,
+      entry.sdfW,
+      entry.sdfH,
+      entry.sdfX,
+      entry.sdfY,
+      effect,
+    );
+    entry.canvas = canvas;
+    entry.x = x;
+    entry.y = y;
+  }
+
+function updateOutlineEffect(patch: Partial<LayerOutlineEffect>) {
+    const id = drawActiveLayerRef.current;
+    const data = drawLayerDataRef.current.get(id);
+    if (!data) return;
+    const prev = data.outline;
+    data.outline = {
+      ...(prev ?? DEFAULT_OUTLINE_EFFECT),
+      ...patch,
+      enabled: patch.enabled ?? prev?.enabled ?? false,
+    };
+    markProcessModified();
+    if (
+      patch.threshold !== undefined &&
+      patch.threshold !== prev?.threshold
+    ) {
+      invalidateOutline(id);
+    } else if (
+      patch.width !== undefined ||
+      patch.color !== undefined ||
+      patch.position !== undefined
+    ) {
+      redrawOutlineBand(id, data);
+    }
+    drawThumbsRef.current.set(
+      id,
+      data.painted ? makeDrawThumb() : null,
+    );
+    syncDrawLayerUI();
+    rebuildDrawComposites();
+  }
+
+function rasterizeActiveCutout() {
+    const data = drawLayerDataRef.current.get(drawActiveLayerRef.current);
+    if (!data?.cutout) return;
+    data.cutout = null;
+    data.bbox = drawBBoxRef.current;
+    data.painted = drawHasPaint();
+  }
+
+function selectDrawLayer(id: number) {
+    if (id === drawActiveLayerRef.current) return;
+    if (drawDrawingRef.current) cancelDrawStrokeForPinch();
+    stashActiveDrawLayer();
+    drawActiveLayerRef.current = id;
+    loadDrawLayerToCanvas(id);
+    setDrawPainted(anyDrawLayerPainted());
+    syncDrawLayerUI();
+    rebuildDrawComposites();
+  }
+
+function cropCanvasToActiveLayer() {
+    if (drawDrawingRef.current) cancelDrawStrokeForPinch();
+    stashActiveDrawLayer();
+    const activeId = drawActiveLayerRef.current;
+    const active = drawLayerDataRef.current.get(activeId);
+    const canvas = drawCurrentRef.current;
+    if (!active || !canvas || !active.bbox) return;
+    const W = canvas.width;
+    const H = canvas.height;
+    const bb = active.bbox;
+    const rx = Math.max(0, Math.min(W - 1, Math.floor(bb.minX)));
+    const ry = Math.max(0, Math.min(H - 1, Math.floor(bb.minY)));
+    const rx2 = Math.max(rx + 1, Math.min(W, Math.ceil(bb.maxX) + 1));
+    const ry2 = Math.max(ry + 1, Math.min(H, Math.ceil(bb.maxY) + 1));
+    const w = rx2 - rx;
+    const h = ry2 - ry;
+    if (w <= 0 || h <= 0) return;
+    if (rx === 0 && ry === 0 && w === W && h === H) return;
+    // Every layer becomes a cutout layer (keim
+    // 2026-12-09): the bitmaps are kept whole and the
+    // resize is expressed as a translation in each
+    // layer's affine, so content outside the new
+    // frame is not destroyed.
+    const shift: AffineMatrix = { a: 1, b: 0, c: 0, d: 1, e: -rx, f: -ry };
+    for (const [id, data] of drawLayerDataRef.current) {
+      if (!data.stored && !data.cutout) {
+        data.bbox = null;
+        drawThumbsRef.current.set(id, null);
+        continue;
+      }
+      if (data.cutout) {
+        data.cutout = {
+          ...data.cutout,
+          affine: affineCompose(shift, data.cutout.affine),
+        };
+      } else if (data.stored) {
+        data.cutout = {
+          image: data.stored.image,
+          x: data.stored.x,
+          y: data.stored.y,
+          affine: shift,
+        };
+        data.stored = null;
+      }
+      if (data.bbox) {
+        data.bbox = {
+          minX: data.bbox.minX - rx,
+          minY: data.bbox.minY - ry,
+          maxX: data.bbox.maxX - rx,
+          maxY: data.bbox.maxY - ry,
+        };
+      }
+      invalidateOutline(id);
+      if (data.painted) {
+        const solo = document.createElement("canvas");
+        solo.width = w;
+        solo.height = h;
+        const soloCtx = solo.getContext("2d");
+        if (soloCtx) {
+          paintLayerWithOutline(
+            soloCtx,
+            id,
+            data,
+            () => drawInactiveLayerData(soloCtx, data),
+            1,
+          );
+          const tscale = Math.min(56 / w, 56 / h, 1);
+          const tc = document.createElement("canvas");
+          tc.width = Math.max(1, Math.round(w * tscale));
+          tc.height = Math.max(1, Math.round(h * tscale));
+          tc.getContext("2d")?.drawImage(solo, 0, 0, tc.width, tc.height);
+          drawThumbsRef.current.set(id, tc.toDataURL("image/png"));
+        }
+      } else {
+        drawThumbsRef.current.set(id, null);
+      }
+    }
+    drawBBoxRef.current =
+      drawLayerDataRef.current.get(activeId)?.bbox ?? null;
+    clearCropSelection();
+    markProcessModified();
+    drawReloadPendingRef.current = true;
+    panelOriginRef.current = { x: 0, y: 0 };
+    setPanelOrigin({ x: 0, y: 0 });
+    setPanelMask(null);
+    const cap = panelCapacityNeeded({ w, h });
+    panelCapacityRef.current = cap;
+    setPanelCapacity(cap);
+    setDrawNatural({ w, h });
+    processZoom.resetView();
+    setDrawPainted(anyDrawLayerPainted());
+    syncDrawLayerUI();
+  }
+
+function addDrawLayer() {
+    const order = drawLayerOrderRef.current;
+    if (order.length >= DRAW_LAYER_MAX) return;
+    if (drawDrawingRef.current) cancelDrawStrokeForPinch();
+    stashActiveDrawLayer();
+    const id = drawLayerSeqRef.current++;
+    const ai = order.indexOf(drawActiveLayerRef.current);
+    order.splice(ai + 1, 0, id);
+    drawLayerDataRef.current.set(id, {
+      stored: null,
+      cutout: null,
+      bbox: null,
+      painted: false,
+      visible: true,
+      blend: "source-over",
+      alpha: 100,
+      outline: null,
+      contentVersion: 0,
+    });
+    drawThumbsRef.current.set(id, null);
+    drawActiveLayerRef.current = id;
+    markProcessModified();
+    loadDrawLayerToCanvas(id);
+    setDrawPainted(anyDrawLayerPainted());
+    syncDrawLayerUI();
+    rebuildDrawComposites();
+  }
+
+function reorderDrawLayerTo(id: number, toIdx: number) {
+    const order = drawLayerOrderRef.current;
+    const from = order.indexOf(id);
+    if (from < 0) return;
+    const clamped = Math.max(0, Math.min(order.length - 1, toIdx));
+    if (from === clamped) return;
+    order.splice(from, 1);
+    order.splice(clamped, 0, id);
+    syncDrawLayerUI();
+    rebuildDrawComposites();
+  }
+
+function layerDragOrderIndex(
+    surface: "panel" | "rail",
+    clientY: number,
+  ): number {
+    const attr = surface === "panel" ? "data-layer-row" : "data-layer-rail-thumb";
+    const els = document.querySelectorAll(`[${attr}]`);
+    let disp = 0;
+    els.forEach((el) => {
+      if (Number(el.getAttribute(attr)) === layerDragRef.current?.id) return;
+      const r = el.getBoundingClientRect();
+      if (clientY > r.top + r.height / 2) disp++;
+    });
+    // disp is the drop slot in display order (0 = top) among
+    // the other layers; display slot p maps to order index
+    // count-1-p.
+    return drawLayerOrderRef.current.length - 1 - disp;
+  }
+
+function onLayerDragPointerDown(
+    e: ReactPointerEvent<HTMLElement>,
+    id: number,
+    surface: "panel" | "rail",
+  ) {
+    // Presses on a row's alpha slider keep their own drags;
+    // presses anywhere else on the row (the visibility
+    // buttons included) may arm a reorder drag — a drag
+    // that armed swallows the click that follows it (the
+    // buttons check layerDragSwallowRef themselves).
+    if (surface === "panel" && (e.target as HTMLElement).closest("input")) return;
+    const cand = {
+      id,
+      pointerId: e.pointerId,
+      surface,
+      startY: e.clientY,
+      armed: false,
+      el: e.currentTarget,
+      timer: undefined as number | undefined,
+    };
+    layerDragRef.current = cand;
+    cand.timer = window.setTimeout(() => {
+      if (layerDragRef.current !== cand) return;
+      if (surface === "rail") {
+        // Long-press on a rail thumbnail opens the layer tool.
+        // When it is already open the press is a no-op (the
+        // tool toggle would close it) and the following click
+        // still selects the layer.
+        layerDragRef.current = null;
+        if (!layerOpen) {
+          layerDragSwallowRef.current = true;
+          selectProcessTool("layer");
+        }
+      } else {
+        cand.armed = true;
+        setLayerDragId(id);
+        try {
+          cand.el.setPointerCapture(cand.pointerId);
+        } catch {
+          // Capture is best-effort; moves still target the row.
+        }
+      }
+    }, surface === "rail" ? 500 : 450);
+  }
+
+function onLayerDragPointerMove(e: ReactPointerEvent<HTMLElement>) {
+    const cand = layerDragRef.current;
+    if (!cand || cand.pointerId !== e.pointerId) return;
+    if (!cand.armed) {
+      if (
+        cand.surface === "rail" &&
+        Math.abs(e.clientY - cand.startY) > 10
+      ) {
+        window.clearTimeout(cand.timer);
+        cand.armed = true;
+        setLayerDragId(cand.id);
+        try {
+          (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+        } catch {
+          // Best-effort, as above.
+        }
+      } else {
+        return;
+      }
+    }
+    e.preventDefault();
+    reorderDrawLayerTo(
+      cand.id,
+      layerDragOrderIndex(cand.surface, e.clientY),
+    );
+  }
+
+function onLayerDragPointerEnd(e: ReactPointerEvent<HTMLElement>) {
+    const cand = layerDragRef.current;
+    if (!cand || cand.pointerId !== e.pointerId) return;
+    window.clearTimeout(cand.timer);
+    if (cand.armed) layerDragSwallowRef.current = true;
+    layerDragRef.current = null;
+    setLayerDragId(null);
+  }
+
+function deleteDrawLayer(id: number) {
+    const order = drawLayerOrderRef.current;
+    if (order.length <= 1) return;
+    const i = order.indexOf(id);
+    if (i < 0) return;
+    const wasActive = id === drawActiveLayerRef.current;
+    if (wasActive && drawDrawingRef.current) cancelDrawStrokeForPinch();
+    markProcessModified();
+    order.splice(i, 1);
+    drawLayerDataRef.current.delete(id);
+    drawThumbsRef.current.delete(id);
+    invalidateOutline(id);
+    if (wasActive) {
+      // Prefer the layer below; fall back to the one above.
+      const next =
+        order[i - 1] ?? order[i] ?? (order[order.length - 1] as number);
+      drawActiveLayerRef.current = next;
+      loadDrawLayerToCanvas(next);
+    }
+    setDrawPainted(anyDrawLayerPainted());
+    syncDrawLayerUI();
+    rebuildDrawComposites();
+  }
+
+function toggleDrawLayerVisible(id: number) {
+    const data = drawLayerDataRef.current.get(id);
+    if (!data) return;
+    markProcessModified();
+    data.visible = !data.visible;
+    syncDrawLayerUI();
+    rebuildDrawComposites();
+  }
+
+function setDrawLayerBlend(id: number, blend: string) {
+    const data = drawLayerDataRef.current.get(id);
+    if (!data) return;
+    data.blend = blend;
+    markProcessModified();
+    syncDrawLayerUI();
+    rebuildDrawComposites();
+  }
+
+function setDrawLayerAlpha(id: number, alpha: number) {
+    const data = drawLayerDataRef.current.get(id);
+    if (!data) return;
+    data.alpha = Math.max(0, Math.min(100, Math.round(alpha) || 0));
+    markProcessModified();
+    syncDrawLayerUI();
+    rebuildDrawComposites();
+  }
+
+function duplicateDrawLayer() {
+    const order = drawLayerOrderRef.current;
+    if (order.length >= DRAW_LAYER_MAX) return;
+    if (drawDrawingRef.current) cancelDrawStrokeForPinch();
+    markProcessModified();
+    stashActiveDrawLayer();
+    const srcId = drawActiveLayerRef.current;
+    const src = drawLayerDataRef.current.get(srcId);
+    if (!src) return;
+    let storedCopy: DrawStoredImage | null = null;
+    if (src.stored) {
+      const c = document.createElement("canvas");
+      c.width = src.stored.w;
+      c.height = src.stored.h;
+      const cctx = c.getContext("2d");
+      if (!cctx) return;
+      cctx.drawImage(src.stored.image, 0, 0);
+      storedCopy = { ...src.stored, image: c };
+    }
+    // A cutout copy stays a cutout: the bitmap is never mutated
+    // while parametric, so sharing it is safe; the affine is
+    // copied so the two layers transform independently.
+    const cutoutCopy: DrawCutout | null = src.cutout
+      ? {
+          image: src.cutout.image,
+          x: src.cutout.x,
+          y: src.cutout.y,
+          affine: { ...src.cutout.affine },
+        }
+      : null;
+    const id = drawLayerSeqRef.current++;
+    drawLayerDataRef.current.set(id, {
+      stored: storedCopy,
+      cutout: cutoutCopy,
+      bbox: src.bbox ? { ...src.bbox } : null,
+      painted: src.painted,
+      visible: src.visible,
+      blend: src.blend,
+      alpha: src.alpha,
+      outline: src.outline ? { ...src.outline } : null,
+      contentVersion: src.contentVersion,
+    });
+    const srcOutlineEntry = drawOutlineCacheRef.current.get(srcId);
+    if (srcOutlineEntry) {
+      drawOutlineCacheRef.current.set(id, { ...srcOutlineEntry });
+    }
+    drawThumbsRef.current.set(id, drawThumbsRef.current.get(srcId) ?? null);
+    const ai = order.indexOf(srcId);
+    order.splice(ai + 1, 0, id);
+    drawActiveLayerRef.current = id;
+    loadDrawLayerToCanvas(id);
+    setDrawPainted(anyDrawLayerPainted());
+    syncDrawLayerUI();
+    rebuildDrawComposites();
+  }
+
+function mergeDrawLayerDown() {
+    const order = drawLayerOrderRef.current;
+    const ai = order.indexOf(drawActiveLayerRef.current);
+    if (ai <= 0) return;
+    const canvas = drawCurrentRef.current;
+    if (!canvas) return;
+    if (drawDrawingRef.current) cancelDrawStrokeForPinch();
+    const activeId = order[ai] as number;
+    const belowId = order[ai - 1] as number;
+    const below = drawLayerDataRef.current.get(belowId);
+    const activeData = drawLayerDataRef.current.get(activeId);
+    if (!below || !activeData) return;
+    const activePainted = drawHasPaint();
+    const tmp = document.createElement("canvas");
+    tmp.width = canvas.width;
+    tmp.height = canvas.height;
+    const tctx = tmp.getContext("2d");
+    if (!tctx) return;
+    paintLayerWithOutline(
+      tctx,
+      belowId,
+      below,
+      () => drawInactiveLayerData(tctx, below),
+      1,
+    );
+    // Merge reflects the layer's blend mode and alpha
+    // (keim 2026-12-15).
+    paintLayerWithOutline(tctx, activeId, activeData, () => {
+      tctx.save();
+      tctx.globalAlpha = Math.max(0, Math.min(100, activeData.alpha)) / 100;
+      tctx.globalCompositeOperation =
+        activeData.blend as GlobalCompositeOperation;
+      tctx.drawImage(canvas, 0, 0);
+      tctx.restore();
+    });
+    // The baked outline extends the merged bbox by its
+    // width (outside / center positions).
+    const outlinePad = (d: DrawLayerData) =>
+      d.outline?.enabled
+        ? d.outline.position === "outside"
+          ? d.outline.width
+          : d.outline.position === "center"
+            ? d.outline.width / 2
+            : 0
+        : 0;
+    const padBox = (b: DrawBBox | null, pad: number): DrawBBox | null =>
+      b
+        ? {
+            minX: b.minX - pad,
+            minY: b.minY - pad,
+            maxX: b.maxX + pad,
+            maxY: b.maxY + pad,
+          }
+        : null;
+    let bbox: DrawBBox | null = null;
+    for (const b of [
+      padBox(below.bbox, outlinePad(below)),
+      padBox(drawBBoxRef.current, outlinePad(activeData)),
+    ]) {
+      if (!b) continue;
+      bbox = bbox
+        ? {
+            minX: Math.min(bbox.minX, b.minX),
+            minY: Math.min(bbox.minY, b.minY),
+            maxX: Math.max(bbox.maxX, b.maxX),
+            maxY: Math.max(bbox.maxY, b.maxY),
+          }
+        : { ...b };
+    }
+    below.stored = cropLayerImage(tmp, bbox);
+    below.cutout = null;
+    below.bbox = bbox;
+    below.painted = below.painted || activePainted;
+    below.outline = null;
+    below.contentVersion++;
+    invalidateOutline(belowId);
+    invalidateOutline(activeId);
+    order.splice(ai, 1);
+    drawLayerDataRef.current.delete(activeId);
+    drawThumbsRef.current.delete(activeId);
+    drawActiveLayerRef.current = belowId;
+    loadDrawLayerToCanvas(belowId);
+    drawThumbsRef.current.set(
+      belowId,
+      below.painted ? makeDrawThumb() : null,
+    );
+    setDrawPainted(anyDrawLayerPainted());
+    syncDrawLayerUI();
+    rebuildDrawComposites();
+  }
+
+function drawPointFromEvent(
+    e: { clientX: number; clientY: number },
+  ): { x: number; y: number; scale: number } | null {
+    const disp = drawCurrentRef.current;
+    if (!disp) return null;
+    const rect = disp.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    return {
+      x: ((e.clientX - rect.left) / rect.width) * disp.width,
+      y: ((e.clientY - rect.top) / rect.height) * disp.height,
+      scale: disp.width / rect.width,
+    };
+  }
+
+function dabPlacements(
+    ctx: CanvasRenderingContext2D,
+    placements: { x: number; y: number; angle: number }[],
+    style: { spec: DrawPenType; color: string; brush: number },
+    composite: "source-over" | "destination-out",
+  ) {
+    const spec = style.spec;
+    const geo = stampGeometry(spec, style.brush);
+    if (geo.total <= 0 || placements.length === 0) return;
+    const image =
+      composite === "destination-out"
+        ? getStampMask(spec)
+        : getTintedStamp(spec, style.color);
+    const d = geo.total * 2;
+    ctx.save();
+    ctx.globalAlpha = Math.max(0, Math.min(1, spec.alpha));
+    ctx.globalCompositeOperation = composite;
+    for (const p of placements) {
+      ctx.save();
+      ctx.translate(p.x, p.y);
+      if (p.angle) ctx.rotate(p.angle);
+      ctx.drawImage(image, -d / 2, -d / 2, d, d);
+      ctx.restore();
+    }
+    ctx.restore();
+  }
+
+function drawStampPlacements(
+    ctx: CanvasRenderingContext2D,
+    points: { x: number; y: number }[],
+    style: {
+      spec: DrawPenType;
+      color: string;
+      brush: number;
+      seed: number;
+    },
+  ) {
+    const placements = computeStampPlacements(
+      points,
+      Math.max(1, style.brush * style.spec.distanceRate),
+      style.seed,
+      style.spec.multiplePerlin,
+    );
+    dabPlacements(ctx, placements, style, "source-over");
+  }
+
+function applyEraserDabs() {
+    const canvas = drawCurrentRef.current;
+    const style = drawStrokeStyleRef.current;
+    if (!canvas || !style) return;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    const placements = computeStampPlacements(
+      drawPointsRef.current,
+      Math.max(1, style.brush * style.spec.distanceRate),
+      style.seed,
+      false,
+    );
+    const from = drawEraserAppliedRef.current;
+    if (placements.length <= from) return;
+    dabPlacements(ctx, placements.slice(from), style, "destination-out");
+    drawEraserAppliedRef.current = placements.length;
+  }
+
+function settleEraserStroke() {
+    applyEraserDabs();
+    drawPointsRef.current = [];
+    drawStrokeStyleRef.current = null;
+    drawEraserAppliedRef.current = 0;
+    noteActiveDrawLayerPainted();
+    markProcessModified();
+  }
+
+function renderDrawPreview() {
+    const disp = drawPreviewRef.current;
+    if (!disp) return;
+    const ctx = disp.getContext("2d");
+    if (!ctx) return;
+    ctx.clearRect(0, 0, disp.width, disp.height);
+    const style = drawStrokeStyleRef.current;
+    const points = drawPointsRef.current;
+    if (!style || points.length === 0) return;
+    drawStampPlacements(ctx, points, style);
+  }
+
+function updateCropUsable() {
+    if (cropMaskRef.current && cropPointsRef.current.length === 0) {
+      setCropUsable(true);
+      return;
+    }
+    // An unclosed polygon counts as NO selection (keim
+    // 2026-12-13).
+    if (!cropClosedRef.current || cropPointsRef.current.length < 3) {
+      setCropUsable(false);
+      return;
+    }
+    const bb = cropPolygonBBox(cropPointsRef.current);
+    setCropUsable(bb.maxX - bb.minX > 0 && bb.maxY - bb.minY > 0);
+  }
+
+function rectSelectionPoints(
+    a: { x: number; y: number },
+    b: { x: number; y: number },
+  ): { x: number; y: number }[] {
+    return [
+      { x: a.x, y: a.y },
+      { x: b.x, y: a.y },
+      { x: b.x, y: b.y },
+      { x: a.x, y: b.y },
+    ];
+  }
+
+function pointInCropPolygon(
+    point: { x: number; y: number },
+    pts: { x: number; y: number }[],
+  ): boolean {
+    // Boundary counts as inside (a press exactly on an
+    // edge still arms the selection move).
+    for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+      const a = pts[i] as { x: number; y: number };
+      const b = pts[j] as { x: number; y: number };
+      const dx = b.x - a.x;
+      const dy = b.y - a.y;
+      const len2 = dx * dx + dy * dy;
+      const t =
+        len2 === 0
+          ? 0
+          : Math.max(
+              0,
+              Math.min(
+                1,
+                ((point.x - a.x) * dx + (point.y - a.y) * dy) / len2,
+              ),
+            );
+      if (Math.hypot(point.x - (a.x + t * dx), point.y - (a.y + t * dy)) < 1e-6) {
+        return true;
+      }
+    }
+    let inside = false;
+    for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+      const a = pts[i] as { x: number; y: number };
+      const b = pts[j] as { x: number; y: number };
+      if (
+        (a.y > point.y) !== (b.y > point.y) &&
+        point.x < ((b.x - a.x) * (point.y - a.y)) / (b.y - a.y) + a.x
+      ) {
+        inside = !inside;
+      }
+    }
+    return inside;
+  }
+
+function applyCropAspectSelection(
+    key: string,
+    anchor: "topRight" | "center" | "bottomLeft",
+  ) {
+    const canvas = drawCurrentRef.current;
+    if (!canvas || canvas.width <= 0 || canvas.height <= 0) return;
+    const [ws, hs] = key.split(":");
+    const aw = parseAspectPart(ws ?? "");
+    const ah = parseAspectPart(hs ?? "");
+    if (!Number.isFinite(aw) || !Number.isFinite(ah) || aw <= 0 || ah <= 0) return;
+    const W = canvas.width;
+    const H = canvas.height;
+    let w = W;
+    let h = Math.floor((W * ah) / aw);
+    if (h > H) {
+      h = H;
+      w = Math.floor((H * aw) / ah);
+    }
+    if (w <= 0 || h <= 0) return;
+    let x0 = Math.floor((W - w) / 2);
+    let y0 = Math.floor((H - h) / 2);
+    if (anchor === "topRight") {
+      x0 = W - w;
+      y0 = 0;
+    } else if (anchor === "bottomLeft") {
+      x0 = 0;
+      y0 = H - h;
+    }
+    cropMaskRef.current = null;
+    cropRectDragRef.current = null;
+    cropPointsRef.current = rectSelectionPoints(
+      { x: x0, y: y0 },
+      { x: x0 + w, y: y0 + h },
+    );
+    cropClosedRef.current = true;
+    setCropClosed(true);
+    updateCropUsable();
+    renderCropOverlay();
+  }
+
+function chooseCropAspect(key: string) {
+    setCropAspectKey(key);
+    applyCropAspectSelection(key, cropAnchor);
+  }
+
+function chooseCropAnchor(anchor: "topRight" | "center" | "bottomLeft") {
+    setCropAnchor(anchor);
+    if (cropAspectKey) {
+      applyCropAspectSelection(cropAspectKey, anchor);
+    }
+  }
+
+function registerCropTap(point: { x: number; y: number; scale: number }) {
+    if (cropMaskRef.current) {
+      // A tap replaces a mask selection with a polygon one
+      // (the two are mutually exclusive); this tap becomes
+      // the first point below.
+      cropMaskRef.current = null;
+      setCropUsable(false);
+    }
+    if (cropClosedRef.current) {
+      // A tap with a closed selection starts over: the
+      // selection is cleared and this tap becomes the first
+      // point of a new selection.
+      cropPointsRef.current = [];
+      cropClosedRef.current = false;
+      setCropClosed(false);
+      setCropUsable(false);
+    }
+    const points = cropPointsRef.current;
+    const first = points[0];
+    // Tapping near the first point (within 24 display px) with
+    // 3+ points closes the polygon into the selection.
+    if (first && points.length >= 3) {
+      const displayDist =
+        Math.hypot(point.x - first.x, point.y - first.y) /
+        (point.scale || 1);
+      if (displayDist <= 24) {
+        cropClosedRef.current = true;
+        setCropClosed(true);
+        updateCropUsable();
+        renderCropOverlay();
+        return;
+      }
+    }
+    points.push({ x: point.x, y: point.y });
+    renderCropOverlay();
+  }
+
+function armCropDrag(drag: CropDragState): boolean {
+    const canvas = drawCurrentRef.current;
+    if (!canvas) return false;
+    if (!drag.affine0) {
+      const data = drawLayerDataRef.current.get(drawActiveLayerRef.current);
+      if (data && !data.cutout) {
+        const region = cropLayerImage(canvas, drag.bbox0);
+        if (region) {
+          data.cutout = {
+            image: region.image,
+            x: region.x,
+            y: region.y,
+            affine: affineIdentity(),
+          };
+          drag.affine0 = affineIdentity();
+          drag.affine = drag.affine0;
+          drag.quad0 = cutoutFrameQuad(data.cutout);
+          drag.quad = drag.quad0;
+        }
+      }
+    }
+    if (drag.affine0) {
+      drag.active = true;
+      return true;
+    }
+    const snap = document.createElement("canvas");
+    snap.width = canvas.width;
+    snap.height = canvas.height;
+    const sctx = snap.getContext("2d");
+    if (!sctx) return false;
+    sctx.drawImage(canvas, 0, 0);
+    drag.snapshot = snap;
+    drag.region = cropLayerImage(canvas, drag.bbox0);
+    if (!drag.region) return false;
+    drag.active = true;
+    return true;
+  }
+
+function drawRegionAffine(
+    ctx: CanvasRenderingContext2D,
+    region: DrawStoredImage,
+    m: AffineMatrix,
+  ) {
+    drawBitmapAffine(ctx, region.image, region.x, region.y, m);
+  }
+
+function detentMaxCoord(v: number, line: number, band: number): number {
+    return v > line + band ? v - band : v >= line ? line : v;
+  }
+
+function detentMinCoord(v: number, line: number, band: number): number {
+    return v < line - band ? v + band : v <= line ? line : v;
+  }
+
+function detentPointAxis(
+    v: number,
+    v0: number,
+    hiLine: number,
+    band: number,
+    loLine = 0,
+  ): number {
+    let r = v;
+    if (v0 <= hiLine) r = detentMaxCoord(r, hiLine, band);
+    if (v0 >= loLine) r = detentMinCoord(r, loLine, band);
+    return r;
+  }
+
+function cropDragQuad(
+    drag: CropDragState,
+    point: { x: number; y: number; scale?: number },
+  ): LayerQuad {
+    const q0 = drag.quad0;
+    const b = drag.bbox0;
+    // Detent lines are the PANEL FRAME bbox (keim
+    // 2026-12-19), not the source image bbox.
+    const detentBBox = drawNatural
+      ? panelMaskBBox(panelMask, drawNatural, panelOriginRef.current)
+      : {
+          minX: panelOriginRef.current.x,
+          minY: panelOriginRef.current.y,
+          maxX: panelOriginRef.current.x + (drawCurrentRef.current?.width ?? 0),
+          maxY: panelOriginRef.current.y + (drawCurrentRef.current?.height ?? 0),
+        };
+    if (drag.kind === "move") {
+      const rawX = point.x - drag.start.x;
+      const rawY = point.y - drag.start.y;
+      const canvas = drawCurrentRef.current;
+      if (!canvas) return translateQuad(q0, rawX, rawY);
+      const band = 20 * (point.scale ?? 1);
+      const fitTol = 4 * (point.scale ?? 1);
+      const tx = detentTranslation(rawX, b.minX, b.maxX, detentBBox.maxX, band, fitTol, detentBBox.minX);
+      const ty = detentTranslation(rawY, b.minY, b.maxY, detentBBox.maxY, band, fitTol, detentBBox.minY);
+      return translateQuad(q0, tx, ty);
+    }
+    // Scale-then-rotate frame math (keim 2026-12-19): the
+    // shared helper inverse-rotates the pointer delta into
+    // the layer's local axes. The image-edge detent for
+    // corner / edge drags (keim 2026-12-09) applies only
+    // while unrotated — a rotated edge has no single image
+    // edge to catch on — by mapping the dragged point /
+    // edge coordinate through the detent plateau first.
+    let px = point.x;
+    let py = point.y;
+    const axes = quadAxes(q0);
+    const unrotated =
+      axes != null &&
+      Math.abs(axes.u.x - 1) < 1e-6 &&
+      Math.abs(axes.u.y) < 1e-6 &&
+      Math.abs(axes.v.x) < 1e-6 &&
+      Math.abs(axes.v.y - 1) < 1e-6;
+    const canvas = drawCurrentRef.current;
+    if (unrotated && canvas && drag.kind !== "rotate") {
+      const band = 20 * (point.scale ?? 1);
+      const kind = drag.kind;
+      if (kind === "nw" || kind === "ne" || kind === "sw" || kind === "se") {
+        const corner =
+          kind === "nw"
+            ? q0[0]
+            : kind === "ne"
+              ? q0[1]
+              : kind === "se"
+                ? q0[2]
+                : q0[3];
+        const maxX = kind === "ne" || kind === "se";
+        const maxY = kind === "sw" || kind === "se";
+        // Judge by the corner's dragged position (grab
+        // offset preserved), map it, and shift the point
+        // by the same correction.
+        const cx = corner.x + (px - drag.start.x);
+        const cy = corner.y + (py - drag.start.y);
+        if (maxX ? corner.x <= detentBBox.maxX : corner.x >= detentBBox.minX) {
+          const mapped = maxX
+            ? detentMaxCoord(cx, detentBBox.maxX, band)
+            : detentMinCoord(cx, detentBBox.minX, band);
+          px += mapped - cx;
+        }
+        if (maxY ? corner.y <= detentBBox.maxY : corner.y >= detentBBox.minY) {
+          const mapped = maxY
+            ? detentMaxCoord(cy, detentBBox.maxY, band)
+            : detentMinCoord(cy, detentBBox.minY, band);
+          py += mapped - cy;
+        }
+      } else if (kind === "e" || kind === "w") {
+        const edgeX = kind === "e" ? q0[1].x : q0[0].x;
+        const dragged = edgeX + (px - drag.start.x);
+        if (kind === "e" && edgeX <= detentBBox.maxX) {
+          px += detentMaxCoord(dragged, detentBBox.maxX, band) - dragged;
+        } else if (kind === "w" && edgeX >= detentBBox.minX) {
+          px += detentMinCoord(dragged, detentBBox.minX, band) - dragged;
+        }
+      } else {
+        const edgeY = kind === "s" ? q0[2].y : q0[0].y;
+        const dragged = edgeY + (py - drag.start.y);
+        if (kind === "s" && edgeY <= detentBBox.maxY) {
+          py += detentMaxCoord(dragged, detentBBox.maxY, band) - dragged;
+        } else if (kind === "n" && edgeY >= detentBBox.minY) {
+          py += detentMinCoord(dragged, detentBBox.minY, band) - dragged;
+        }
+      }
+    }
+    return layerHandleDragQuad(q0, drag.kind, drag.start, {
+      x: px,
+      y: py,
+    });
+  }
+
+function applyCropDrag(
+    drag: CropDragState,
+    point: { x: number; y: number },
+  ) {
+    const canvas = drawCurrentRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    const quad = cropDragQuad(drag, point);
+    drag.quad = quad;
+    // The whole drag is one affine transform (quad0 -> quad).
+    const m = affineFromQuads(drag.quad0, quad);
+    if (!m) return;
+    ctx.globalCompositeOperation = "source-over";
+    ctx.globalAlpha = 1;
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    if (drag.affine0) {
+      // Cutout drag: compose the drag transform over the
+      // layer's start affine and re-render the bitmap through
+      // it — the source pixels are sampled fresh every move,
+      // so nothing degrades.
+      const data = drawLayerDataRef.current.get(drawActiveLayerRef.current);
+      if (!data?.cutout) return;
+      const live = affineCompose(m, drag.affine0);
+      drag.affine = live;
+      drawBitmapAffine(ctx, data.cutout.image, data.cutout.x, data.cutout.y, live);
+    } else {
+      const region = drag.region;
+      if (!region) return;
+      drawRegionAffine(ctx, region, m);
+    }
+    drawBBoxRef.current = quadBBox(quad);
+    renderDrawBBoxOverlay();
+    paintActiveOutline(m);
+  }
+
+function pickTopDrawLayerAt(point: { x: number; y: number }): number | null {
+    const canvas = drawCurrentRef.current;
+    if (!canvas) return null;
+    const px = Math.floor(point.x);
+    const py = Math.floor(point.y);
+    if (px < 0 || py < 0 || px >= canvas.width || py >= canvas.height) {
+      return null;
+    }
+    const alphaAt = (c: HTMLCanvasElement, x: number, y: number): number => {
+      if (x < 0 || y < 0 || x >= c.width || y >= c.height) return 0;
+      const cctx = c.getContext("2d");
+      if (!cctx) return 0;
+      return cctx.getImageData(x, y, 1, 1).data[3] ?? 0;
+    };
+    const order = drawLayerOrderRef.current;
+    for (let i = order.length - 1; i >= 0; i--) {
+      const id = order[i] as number;
+      const data = drawLayerDataRef.current.get(id);
+      if (!data || !data.visible) continue;
+      let a = 0;
+      if (id === drawActiveLayerRef.current) {
+        a = alphaAt(canvas, px, py);
+      } else if (data.cutout) {
+        // Sample the cutout's bitmap through the inverse
+        // affine: layer point -> base placement -> bitmap
+        // local coordinates.
+        const inv = affineInvert(data.cutout.affine);
+        if (inv) {
+          const bp = affineApply(inv, px, py);
+          a = alphaAt(
+            data.cutout.image,
+            Math.floor(bp.x - data.cutout.x),
+            Math.floor(bp.y - data.cutout.y),
+          );
+        }
+      } else if (data.stored) {
+        a = alphaAt(data.stored.image, px - data.stored.x, py - data.stored.y);
+      }
+      if (a > 0) return id;
+    }
+    return null;
+  }
+
+function cancelCropMoveDrag() {
+    const md = cropMoveDragRef.current;
+    cropMoveDragRef.current = null;
+    if (!md) return;
+    cropPointsRef.current = md.snapshotPoints;
+    renderCropOverlay();
+  }
+
+function cancelCropRectDrag() {
+    const rd = cropRectDragRef.current;
+    cropRectDragRef.current = null;
+    if (!rd) return;
+    cropPointsRef.current = rd.snapshotPoints;
+    cropClosedRef.current = rd.snapshotClosed;
+    setCropClosed(rd.snapshotClosed);
+    cropMaskRef.current = rd.snapshotMask;
+    if (rd.snapshotMask) setCropUsable(true);
+    else if (rd.snapshotClosed) updateCropUsable();
+    else setCropUsable(false);
+    renderCropOverlay();
+  }
+
+function onCropPointerDown(e: ReactPointerEvent<HTMLElement>) {
+    // The selection gestures are shared: crop tool, layer
+    // tool (transform branch), the filter tool while no
+    // filter function is selected (keim 2026-12-10), and
+    // the inpaint tool (keim 2026-12-13 — all selection
+    // operations, same as crop/filter). During a filter
+    // session the pointer belongs to the function (e.g.
+    // focus depth's focal drag), never to the selection.
+    if (!cropOpen && !layerOpen && !inpaintOpen && !(filterOpen && !filterFunc)) return;
+    cropPointersRef.current.add(e.pointerId);
+    // A second finger is a pinch, never a tap — and it
+    // cancels any drag in progress (restoring what it held).
+    if (cropPointersRef.current.size > 1) {
+      cropTapRef.current = null;
+      cropPointDragRef.current = null;
+      if (cropMoveDragRef.current?.active) cancelCropMoveDrag();
+      else cropMoveDragRef.current = null;
+      if (cropRectDragRef.current?.active) cancelCropRectDrag();
+      else cropRectDragRef.current = null;
+      if (cropDragRef.current?.active) cancelCropDrag();
+      else cropDragRef.current = null;
+      return;
+    }
+    const point = drawPointFromEvent(e);
+    if (!point) return;
+    e.preventDefault();
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // Synthetic or already-released pointer: taps still work.
+    }
+    if (layerOpen) {
+      // Layer tool: move / transform. A grab on the ACTIVE
+      // layer's frame handle comes first: handles sit on the
+      // frame outline, where the layer's own pixels are
+      // often transparent, and the pixel pick below must
+      // not steal a handle drag. Handles are the 9 points
+      // of the rotated frame (keim 2026-12-19).
+      const handleAt = (
+        quad: LayerQuad,
+      ): CropDragState["kind"] | null => {
+        const tol = DRAG_HIT_HALF_PX * (point.scale || 1);
+        const handles = layerFrameHandles(
+          quad,
+          ROT_HANDLE_DIST_PX * (point.scale || 1),
+        );
+        let best: (typeof handles)[number] | null = null;
+        let bestDist = Infinity;
+        for (const h of handles) {
+          if (
+            Math.abs(h.x - point.x) <= tol &&
+            Math.abs(h.y - point.y) <= tol
+          ) {
+            const d = Math.hypot(h.x - point.x, h.y - point.y);
+            if (d < bestDist) {
+              bestDist = d;
+              best = h;
+            }
+          }
+        }
+        return best ? best.kind : null;
+      };
+      const armScale = (
+        kind: CropDragState["kind"],
+        bbox: DrawBBox,
+        quad0: LayerQuad,
+      ) => {
+        const activeData = drawLayerDataRef.current.get(
+          drawActiveLayerRef.current,
+        );
+        const affine0 = activeData?.cutout
+          ? { ...activeData.cutout.affine }
+          : null;
+        const drag: CropDragState = {
+          pointerId: e.pointerId,
+          kind,
+          start: { x: point.x, y: point.y },
+          bbox0: { ...bbox },
+          snapshot: null,
+          region: null,
+          active: false,
+          quad0,
+          quad: quad0,
+          affine0,
+          affine: affine0,
+        };
+        if (armCropDrag(drag)) {
+          cropDragRef.current = drag;
+          return true;
+        }
+        return false;
+      };
+      const bboxBefore = drawBBoxRef.current;
+      const frameBefore = activeLayerFrameQuad();
+      if (bboxBefore && frameBefore) {
+        const kind = handleAt(frameBefore);
+        if (kind && armScale(kind, bboxBefore, frameBefore)) return;
+      }
+      // Otherwise the press activates the topmost layer at
+      // that pixel (the first layer, scanned from the top,
+      // whose pixel there is not transparent).
+      const picked = pickTopDrawLayerAt(point);
+      if (picked != null && picked !== drawActiveLayerRef.current) {
+        selectDrawLayer(picked);
+      }
+      // The (possibly newly) active layer's handles and
+      // interior drive the drag: a handle grab starts a scale
+      // drag at once; a press inside the frame becomes a move
+      // drag once it moves. No polygon points here.
+      const bbox = drawBBoxRef.current;
+      const frame = activeLayerFrameQuad();
+      if (bbox && frame) {
+        const kind = handleAt(frame);
+        if (kind && armScale(kind, bbox, frame)) return;
+        if (pointInQuad(frame, point)) {
+          const activeData = drawLayerDataRef.current.get(
+            drawActiveLayerRef.current,
+          );
+          const quad0 = frame;
+          const affine0 = activeData?.cutout
+            ? { ...activeData.cutout.affine }
+            : null;
+          cropDragRef.current = {
+            pointerId: e.pointerId,
+            kind: "move",
+            start: { x: point.x, y: point.y },
+            bbox0: { ...bbox },
+            snapshot: null,
+            region: null,
+            active: false,
+            quad0,
+            quad: quad0,
+            affine0,
+            affine: affine0,
+          };
+        }
+      }
+      return;
+    }
+    // Selection mode: a press near an existing point arms a
+    // point drag (a clean release is still a tap there); a
+    // press inside a closed selection arms a selection move;
+    // any other press arms a tap that turns into a rectangle
+    // selection once it moves.
+    // A mask selection is NOT discarded by the press itself
+    // (bug fix, keim report 2026-12-04): every pinch starts
+    // as a single-finger press, and discarding here ate the
+    // mask before the second finger landed. The mask is
+    // snapshotted into the rectangle candidate instead and
+    // is only replaced when the press settles — a tap
+    // (registerCropTap) or an activated rectangle drag —
+    // while a pinch / cancel restores it untouched.
+    const tol = DRAG_HIT_HALF_PX * (point.scale || 1);
+    let nearIdx = -1;
+    let nearDist = Infinity;
+    cropPointsRef.current.forEach((p, i) => {
+      const d = Math.hypot(p.x - point.x, p.y - point.y);
+      if (d <= tol && d < nearDist) {
+        nearDist = d;
+        nearIdx = i;
+      }
+    });
+    if (nearIdx >= 0) {
+      cropPointDragRef.current = {
+        pointerId: e.pointerId,
+        index: nearIdx,
+        start: { x: point.x, y: point.y },
+        grab: { ...(cropPointsRef.current[nearIdx] as { x: number; y: number }) },
+        active: false,
+      };
+    } else if (
+      cropClosedRef.current &&
+      cropPointsRef.current.length >= 3 &&
+      pointInCropPolygon(point, cropPointsRef.current)
+    ) {
+      // A press inside a closed selection (away from every
+      // point) arms a selection move: past the tap threshold
+      // the whole selection follows, shape unchanged.
+      cropMoveDragRef.current = {
+        pointerId: e.pointerId,
+        start: { x: point.x, y: point.y },
+        snapshotPoints: cropPointsRef.current.map((p) => ({ ...p })),
+        active: false,
+      };
+    } else {
+      cropRectDragRef.current = {
+        pointerId: e.pointerId,
+        start: { x: point.x, y: point.y },
+        snapshotPoints: [...cropPointsRef.current],
+        snapshotClosed: cropClosedRef.current,
+        snapshotMask: cropMaskRef.current,
+        active: false,
+      };
+    }
+    cropTapRef.current = { pointerId: e.pointerId, point };
+  }
+
+function onCropPointerMove(e: ReactPointerEvent<HTMLElement>) {
+    const point = drawPointFromEvent(e);
+    if (!point) return;
+    // Move mode: a bbox drag in progress.
+    const drag = cropDragRef.current;
+    if (drag && drag.pointerId === e.pointerId) {
+      if (!drag.active) {
+        // A move drag arms only past the tap threshold.
+        const moved =
+          Math.hypot(point.x - drag.start.x, point.y - drag.start.y) /
+          (point.scale || 1);
+        if (moved <= DRAG_ARM_PX) return;
+        if (!armCropDrag(drag)) {
+          cropDragRef.current = null;
+          return;
+        }
+      }
+      applyCropDrag(drag, point);
+      return;
+    }
+    // Selection mode: a point drag in progress.
+    const pd = cropPointDragRef.current;
+    if (pd && pd.pointerId === e.pointerId) {
+      if (!pd.active) {
+        const moved =
+          Math.hypot(point.x - pd.start.x, point.y - pd.start.y) /
+          (point.scale || 1);
+        if (moved <= DRAG_ARM_PX) return;
+        pd.active = true;
+        cropTapRef.current = null;
+        // Dragging a point reopens a closed selection's shape
+        // editing in place: it stays closed, its usable flag
+        // follows the new shape.
+        cropRectDragRef.current = null;
+      }
+      const pts = cropPointsRef.current;
+      if (pd.index < pts.length) {
+        const rawPt = {
+          x: point.x + (pd.grab.x - pd.start.x),
+          y: point.y + (pd.grab.y - pd.start.y),
+        };
+        // The dragged vertex itself catches on the image
+        // edges (keim, 2026-12-09), judged by the vertex.
+        const cvsP = drawCurrentRef.current;
+        if (cvsP) {
+          const band = 20 * (point.scale || 1);
+          rawPt.x = detentPointAxis(rawPt.x, pd.grab.x, panelOriginRef.current.x + (drawNatural?.w ?? cvsP.width), band, panelOriginRef.current.x);
+          rawPt.y = detentPointAxis(rawPt.y, pd.grab.y, panelOriginRef.current.y + (drawNatural?.h ?? cvsP.height), band, panelOriginRef.current.y);
+        }
+        pts[pd.index] = rawPt;
+        if (cropClosedRef.current) updateCropUsable();
+        renderCropOverlay();
+      }
+      return;
+    }
+    // Selection mode: a selection-move drag in progress (the
+    // whole closed selection translates with the pointer).
+    const md = cropMoveDragRef.current;
+    if (md && md.pointerId === e.pointerId) {
+      if (!md.active) {
+        const moved =
+          Math.hypot(point.x - md.start.x, point.y - md.start.y) /
+          (point.scale || 1);
+        if (moved <= DRAG_ARM_PX) return;
+        md.active = true;
+        cropTapRef.current = null;
+        cropRectDragRef.current = null;
+      }
+      let dx = point.x - md.start.x;
+      let dy = point.y - md.start.y;
+      // The whole selection catches on the image edges,
+      // judged by its bounding box — the same mapping as
+      // a layer move drag (keim, 2026-12-09).
+      const cvsM = drawCurrentRef.current;
+      if (cvsM && md.snapshotPoints.length > 0) {
+        const band = 20 * (point.scale || 1);
+        const fitTol = 4 * (point.scale || 1);
+        let minX = Infinity;
+        let minY = Infinity;
+        let maxX = -Infinity;
+        let maxY = -Infinity;
+        for (const p of md.snapshotPoints) {
+          if (p.x < minX) minX = p.x;
+          if (p.y < minY) minY = p.y;
+          if (p.x > maxX) maxX = p.x;
+          if (p.y > maxY) maxY = p.y;
+        }
+        dx = detentTranslation(dx, minX, maxX, panelOriginRef.current.x + (drawNatural?.w ?? cvsM.width), band, fitTol, panelOriginRef.current.x);
+        dy = detentTranslation(dy, minY, maxY, panelOriginRef.current.y + (drawNatural?.h ?? cvsM.height), band, fitTol, panelOriginRef.current.y);
+      }
+      cropPointsRef.current = md.snapshotPoints.map((p) => ({
+        x: p.x + dx,
+        y: p.y + dy,
+      }));
+      renderCropOverlay();
+      return;
+    }
+    // Selection mode: a rectangle drag in progress.
+    const rd = cropRectDragRef.current;
+    if (rd && rd.pointerId === e.pointerId) {
+      if (!rd.active) {
+        const moved =
+          Math.hypot(point.x - rd.start.x, point.y - rd.start.y) /
+          (point.scale || 1);
+        if (moved <= DRAG_ARM_PX) return;
+        rd.active = true;
+        cropTapRef.current = null;
+        // Starting the rectangle resets the points in place
+        // — and replaces a mask selection (the two are
+        // mutually exclusive; the mask survives in the
+        // snapshot until the drag settles).
+        cropMaskRef.current = null;
+        cropClosedRef.current = false;
+        setCropClosed(false);
+        setCropUsable(false);
+      }
+      cropPointsRef.current = rectSelectionPoints(rd.start, point);
+      renderCropOverlay();
+      return;
+    }
+    // A tap candidate dies on real movement (the cases above
+    // have already claimed every drag this press can become).
+    const tap = cropTapRef.current;
+    if (!tap || tap.pointerId !== e.pointerId) return;
+    if (
+      Math.hypot(point.x - tap.point.x, point.y - tap.point.y) /
+        (tap.point.scale || 1) >
+        12
+    ) {
+      cropTapRef.current = null;
+    }
+  }
+
+function onCropPointerUp(e: ReactPointerEvent<HTMLElement>) {
+    cropPointersRef.current.delete(e.pointerId);
+    const release = () => {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    };
+    // Move mode: settle a bbox drag.
+    const drag = cropDragRef.current;
+    if (drag && drag.pointerId === e.pointerId) {
+      cropDragRef.current = null;
+      release();
+      if (drag.active) {
+        markProcessModified();
+        // The transformed pixels and the live bbox are
+        // already in place; settle the layer bookkeeping.
+        // A cutout drag also writes its final affine back to
+        // the layer record (the layer stays parametric).
+        if (drag.affine0 && drag.affine) {
+          const data = drawLayerDataRef.current.get(
+            drawActiveLayerRef.current,
+          );
+          if (data?.cutout) data.cutout.affine = drag.affine;
+        }
+        noteActiveDrawLayerPainted();
+        renderDrawBBoxOverlay();
+      }
+      return;
+    }
+    // Selection mode: settle a point drag (the point already
+    // sits at its new position; a closed selection stays
+    // closed and usable follows its shape).
+    const pd = cropPointDragRef.current;
+    if (pd && pd.pointerId === e.pointerId) {
+      cropPointDragRef.current = null;
+      release();
+      if (pd.active) {
+        cropTapRef.current = null;
+        return;
+      }
+      // An unarmed point candidate was just a tap near that
+      // point: fall through to the tap registration.
+    }
+    // Selection mode: settle a selection-move drag (the
+    // points already sit at their moved positions; the
+    // selection stays closed and usable follows its shape).
+    const md = cropMoveDragRef.current;
+    if (md && md.pointerId === e.pointerId) {
+      cropMoveDragRef.current = null;
+      release();
+      if (md.active) {
+        cropTapRef.current = null;
+        updateCropUsable();
+        renderCropOverlay();
+        return;
+      }
+      // An unarmed move candidate was just a tap inside the
+      // selection: fall through to the tap registration.
+    }
+    // Selection mode: dropping a rectangle drag confirms the
+    // rectangle as the selection.
+    const rd = cropRectDragRef.current;
+    if (rd && rd.pointerId === e.pointerId) {
+      cropRectDragRef.current = null;
+      release();
+      if (rd.active) {
+        cropTapRef.current = null;
+        cropClosedRef.current = true;
+        setCropClosed(true);
+        updateCropUsable();
+        renderCropOverlay();
+        return;
+      }
+      // An unarmed rectangle candidate was just a tap: fall
+      // through to the tap registration.
+    }
+    const tap = cropTapRef.current;
+    cropTapRef.current = null;
+    release();
+    if (tap && tap.pointerId === e.pointerId) registerCropTap(tap.point);
+  }
+
+function onCropPointerCancel(e: ReactPointerEvent<HTMLElement>) {
+    cropPointersRef.current.delete(e.pointerId);
+    const drag = cropDragRef.current;
+    if (drag && drag.pointerId === e.pointerId) {
+      if (drag.active) cancelCropDrag();
+      else cropDragRef.current = null;
+    }
+    if (cropPointDragRef.current?.pointerId === e.pointerId) {
+      // A cancelled point drag leaves the point where the
+      // drag had taken it (only layer pixels roll back).
+      cropPointDragRef.current = null;
+    }
+    const md = cropMoveDragRef.current;
+    if (md && md.pointerId === e.pointerId) {
+      if (md.active) cancelCropMoveDrag();
+      else cropMoveDragRef.current = null;
+    }
+    const rd = cropRectDragRef.current;
+    if (rd && rd.pointerId === e.pointerId) {
+      if (rd.active) cancelCropRectDrag();
+      else cropRectDragRef.current = null;
+    }
+    if (cropTapRef.current?.pointerId === e.pointerId) {
+      cropTapRef.current = null;
+    }
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+  }
+
+const anyProcessToolOpen = () =>
+    drawOpen ||
+    toneOpen ||
+    filterOpen ||
+    layerOpen ||
+    cropOpen ||
+    inpaintOpen ||
+    downloadOpen;
+
+const clearProcessTapWait = () => {
+    if (processTapTimerRef.current != null) {
+      clearTimeout(processTapTimerRef.current);
+      processTapTimerRef.current = null;
+    }
+    processTapDoneRef.current = null;
+  };
+
+const finishProcessTap = () => {
+    clearProcessTapWait();
+    if (anyProcessToolOpen()) return;
+    // Same save guard as the back button (keim 2026-12-10):
+    // a modifying visit asks first instead of leaving.
+    if (processModifiedRef.current) {
+      setExitConfirmOpen(true);
+    } else {
+      window.history.back();
+    }
+  };
+
+function onProcessAreaClick(e: React.MouseEvent<HTMLDivElement>) {
+    const done = processTapDoneRef.current;
+    if (!done) return;
+    if (Date.now() - done.at > 1000) {
+      clearProcessTapWait();
+      return;
+    }
+    if (Math.hypot(e.clientX - done.x, e.clientY - done.y) > 24) return;
+    finishProcessTap();
+  }
+
+function onProcessAreaPointerDown(e: ReactPointerEvent<HTMLDivElement>) {
+    processZoom.handlers.onPointerDown(e);
+    // A new press supersedes any tap still waiting for its
+    // click.
+    clearProcessTapWait();
+    if (!anyProcessToolOpen() && e.isPrimary && e.button === 0 && processTapRef.current == null) {
+      processTapRef.current = {
+        pointerId: e.pointerId,
+        x: e.clientX,
+        y: e.clientY,
+      };
+    } else {
+      // A second pointer (pinch) or a press while a tool is
+      // open is never a tap.
+      processTapRef.current = null;
+    }
+    if (e.target !== e.currentTarget) return;
+    if (dofOpen) {
+      onDofPointerDown(e);
+      return;
+    }
+    if (cropOpen || layerOpen || inpaintOpen || (filterOpen && !filterFunc)) onCropPointerDown(e);
+    else onDrawPointerDown(e);
+  }
+
+function onProcessAreaPointerMove(e: ReactPointerEvent<HTMLDivElement>) {
+    processZoom.handlers.onPointerMove(e);
+    const tap = processTapRef.current;
+    if (
+      tap &&
+      e.pointerId === tap.pointerId &&
+      Math.hypot(e.clientX - tap.x, e.clientY - tap.y) > 12
+    ) {
+      processTapRef.current = null;
+    }
+    if (e.target !== e.currentTarget) return;
+    if (dofOpen) {
+      onDofPointerMove(e);
+      return;
+    }
+    if (cropOpen || layerOpen || inpaintOpen || (filterOpen && !filterFunc)) onCropPointerMove(e);
+    else onDrawPointerMove(e);
+  }
+
+function onProcessAreaPointerUp(e: ReactPointerEvent<HTMLDivElement>) {
+    processZoom.handlers.onPointerUp(e);
+    const tap = processTapRef.current;
+    if (tap && e.pointerId === tap.pointerId) {
+      processTapRef.current = null;
+      if (!anyProcessToolOpen()) {
+        // The tap completed; its click (handled by
+        // onProcessAreaClick) carries out the navigation.
+        // The timer is a fallback for environments where
+        // the click never arrives (a canceled pointer-down
+        // can suppress the compatibility mouse events).
+        processTapDoneRef.current = {
+          x: e.clientX,
+          y: e.clientY,
+          at: Date.now(),
+        };
+        if (processTapTimerRef.current != null) {
+          clearTimeout(processTapTimerRef.current);
+        }
+        processTapTimerRef.current = setTimeout(finishProcessTap, 350);
+      }
+    }
+    if (e.target !== e.currentTarget) return;
+    if (dofOpen) {
+      onDofPointerUp(e);
+      return;
+    }
+    if (cropOpen || layerOpen || inpaintOpen || (filterOpen && !filterFunc)) onCropPointerUp(e);
+    else onDrawPointerUp(e);
+  }
+
+function onProcessAreaPointerCancel(e: ReactPointerEvent<HTMLDivElement>) {
+    processZoom.handlers.onPointerCancel(e);
+    if (processTapRef.current?.pointerId === e.pointerId) {
+      processTapRef.current = null;
+    }
+    if (e.target !== e.currentTarget) return;
+    if (dofOpen) {
+      onDofPointerCancel();
+      return;
+    }
+    if (cropOpen || layerOpen || inpaintOpen || (filterOpen && !filterFunc)) onCropPointerCancel(e);
+    else onDrawPointerCancel(e);
+  }
+
+function eraseCropRegion() {
+    const canvas = drawCurrentRef.current;
+    const ctx = canvas?.getContext("2d");
+    if (!canvas || !ctx) return;
+    const maskSel = cropMaskRef.current;
+    if (maskSel && cropPointsRef.current.length === 0) {
+      // destination-out erases in proportion to the mask's
+      // alpha, so a soft mask erases softly.
+      ctx.globalCompositeOperation = "destination-out";
+      ctx.drawImage(maskSel.image, maskSel.x, maskSel.y);
+      ctx.globalCompositeOperation = "source-over";
+      noteActiveDrawLayerPainted();
+      return;
+    }
+    if (cropPointsRef.current.length < 3) return;
+    traceCropPath(ctx, cropPointsRef.current, 0, 0);
+    ctx.globalCompositeOperation = "destination-out";
+    ctx.fillStyle = "#000000";
+    ctx.fill();
+    ctx.globalCompositeOperation = "source-over";
+    noteActiveDrawLayerPainted();
+  }
+
+function doCropCut() {
+    if (!cropClosedRef.current) return;
+    const stored = extractCropStored();
+    if (!stored) return;
+    drawClipboardRef.current = {
+      stored,
+      sourceIdentity: drawSourceRef.current ?? "none",
+    };
+    setHasDrawClipboard(true);
+    // Erasing pixels from the active layer rasterizes it
+    // first if it is a cutout layer.
+    rasterizeActiveCutout();
+    eraseCropRegion();
+    markProcessModified();
+    clearCropSelection();
+  }
+
+function doCropCopy() {
+    if (!cropClosedRef.current) return;
+    const stored = extractCropStored();
+    if (!stored) return;
+    drawClipboardRef.current = {
+      stored,
+      sourceIdentity: drawSourceRef.current ?? "none",
+    };
+    setHasDrawClipboard(true);
+    clearCropSelection();
+  }
+
+function doMaskSeparate() {
+    if (!cropClosedRef.current) return;
+    if (drawLayerOrderRef.current.length >= DRAW_LAYER_MAX) return;
+    const stored = extractSelectionMaskStored();
+    if (!stored) return;
+    // The separated mask layer starts at 55% alpha (keim
+    // 2026-12-13) so the image stays visible through it.
+    if (!insertStoredLayerAboveActive(stored, 55)) return;
+    markProcessModified();
+    clearCropSelection();
+    selectProcessTool("layer");
+  }
+
+function doMaskMerge() {
+    const order = drawLayerOrderRef.current;
+    const idx = order.indexOf(drawActiveLayerRef.current);
+    if (idx <= 0) return;
+    const rendered = renderActiveLayerCanvas();
+    if (!rendered) return;
+    const white = document.createElement("canvas");
+    white.width = rendered.width;
+    white.height = rendered.height;
+    const wctx = white.getContext("2d");
+    if (!wctx) return;
+    wctx.drawImage(rendered, 0, 0);
+    wctx.globalCompositeOperation = "source-in";
+    wctx.fillStyle = "#ffffff";
+    wctx.fillRect(0, 0, white.width, white.height);
+    wctx.globalCompositeOperation = "source-over";
+    const stored = storedFromAlphaCanvas(white);
+    if (!stored) return;
+    deleteDrawLayer(drawActiveLayerRef.current);
+    cropPointsRef.current = [];
+    cropMaskRef.current = stored;
+    cropClosedRef.current = true;
+    setCropClosed(true);
+    setCropUsable(true);
+    selectProcessTool("crop");
+    renderCropOverlay();
+  }
+
+function doCropPaste(): boolean {
+    const clip = drawClipboardRef.current;
+    if (!clip) return false;
+    const order = drawLayerOrderRef.current;
+    if (order.length >= DRAW_LAYER_MAX) return false;
+    if (drawDrawingRef.current) cancelDrawStrokeForPinch();
+    stashActiveDrawLayer();
+    const image = document.createElement("canvas");
+    image.width = clip.stored.w;
+    image.height = clip.stored.h;
+    const ictx = image.getContext("2d");
+    if (!ictx) return false;
+    ictx.drawImage(clip.stored.image, 0, 0);
+    // Paste creates a CUTOUT layer holding the clipboard
+    // bitmap whole (keim 2026-12-12): pasting from another
+    // image can overflow the frame, and a raster layer
+    // would clip the overflow away on stash. Position: the
+    // original spot when the clipboard came from THIS
+    // image; centered on the current canvas when it came
+    // from a different image (keim, 2026-12-04).
+    const canvas = drawCurrentRef.current;
+    const sameImage =
+      clip.sourceIdentity === (drawSourceRef.current ?? "none");
+    const cutout: DrawCutout = {
+      image,
+      x:
+        sameImage || !canvas
+          ? clip.stored.x
+          : panelOriginRef.current.x +
+            Math.round(((drawNatural?.w ?? canvas.width) - clip.stored.w) / 2),
+      y:
+        sameImage || !canvas
+          ? clip.stored.y
+          : Math.round((canvas.height - clip.stored.h) / 2),
+      affine: affineIdentity(),
+    };
+    if (!insertCutoutLayerAboveActive(cutout)) return false;
+    markProcessModified();
+    return true;
+  }
+
+const AUTO_SELECT_MODELS: { id: string; label: string }[] = [
+    { id: "birefnet-general", label: "最高品質" },
+    { id: "birefnet-general-lite", label: "高品質高速" },
+    { id: "u2net", label: "標準" },
+    { id: "isnet-general-use", label: "標準" },
+    { id: "silueta", label: "軽量高速" },
+    { id: "u2net_human_seg", label: "人物特化" },
+    { id: "isnet-anime", label: "アニメ特化" },
+  ];
+
+function doAutoSelect(model: string) {
+    const src = drawCurrentRef.current;
+    if (!src || removeBg.isPending) return;
+    setAutoSelectOpen(false);
+    // Send a downscaled JPEG copy, not the full-size PNG
+    // (same fix as estimateDepth, 2026-12-02): the PNG of a
+    // photo is several MB of base64 and the phone-to-host
+    // tunnel leg dominated the wait. Every rembg model
+    // internally works at 1024 px or less (u2net family
+    // 320, birefnet/isnet 1024), so capping the send at
+    // 1024 px on the long edge loses nothing; JPEG goes
+    // over a white background because the layer canvas can
+    // carry alpha. The returned mask is stretched back to
+    // the full source size on arrival.
+    const sendScale = Math.min(1, 1024 / Math.max(src.width, src.height));
+    const send = document.createElement("canvas");
+    send.width = Math.max(1, Math.round(src.width * sendScale));
+    send.height = Math.max(1, Math.round(src.height * sendScale));
+    const sendCtx = send.getContext("2d");
+    if (!sendCtx) return;
+    sendCtx.fillStyle = "#ffffff";
+    sendCtx.fillRect(0, 0, send.width, send.height);
+    sendCtx.drawImage(src, 0, 0, send.width, send.height);
+    const url = send.toDataURL("image/jpeg", 0.85);
+    removeBg.mutate({
+      imageBase64: url.slice(url.indexOf(",") + 1),
+      model,
+    });
+  }
+
+function moveDofFocalTo(e: { clientX: number; clientY: number }) {
+    const point = drawPointFromEvent(e);
+    const disp = drawCurrentRef.current;
+    if (!point || !disp) return;
+    if (point.x < 0 || point.y < 0 || point.x >= disp.width || point.y >= disp.height) return;
+    setDofFocalBoth({
+      x: point.x,
+      y: point.y,
+      depth: sampleDofDepth(point.x, point.y),
+    });
+    renderDofOverlay();
+  }
+
+function onDofPointerDown(e: ReactPointerEvent<HTMLElement>) {
+    if (!dofOpen || !e.isPrimary) return;
+    if (dofDragRef.current) {
+      // A second finger arrived: this is a pinch, not a drag.
+      dofDragRef.current = null;
+      return;
+    }
+    dofDragRef.current = { pointerId: e.pointerId };
+    moveDofFocalTo(e);
+  }
+
+function onDofPointerMove(e: ReactPointerEvent<HTMLElement>) {
+    const drag = dofDragRef.current;
+    if (!dofOpen || !drag || drag.pointerId !== e.pointerId || !e.isPrimary) return;
+    moveDofFocalTo(e);
+  }
+
+function onDofPointerUp(e: ReactPointerEvent<HTMLElement>) {
+    const drag = dofDragRef.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    dofDragRef.current = null;
+    moveDofFocalTo(e);
+    updateDofPreview();
+  }
+
+function onDofPointerCancel() {
+    dofDragRef.current = null;
+  }
+
+function updateDofPreview() {
+    const src = dofSourceRef.current;
+    if (!src || !dofDepthRef.current || !dofFocalRef.current) return;
+
+    // Preview resolution (keim, 2026-12-02): full size up
+    // to a 2048 px long edge, capped there for larger
+    // images. (It started as a 512 px display-resolution
+    // copy; the full-size experiment felt fine on the real
+    // device, so the cap was widened to 2048.) The
+    // recompute TIMING is the pointer-up one (focal target,
+    // strength slider, session start).
+    const scale = Math.min(1, 2048 / Math.max(src.width, src.height));
+    const result = buildDofResultCanvas(scale);
+    if (!result) return;
+    // Depth is computed on the whole layer; the preview is
+    // masked by the selection (keim 2026-12-10).
+    applySelectionMask(result, src.width, src.height);
+    dofPreviewResultRef.current = result;
+    setDofPreviewDims({ w: result.width, h: result.height });
+    setDofPreviewVersion((v) => v + 1);
+  }
+
+function renderActiveLayerCanvas(): HTMLCanvasElement | null {
+    const cur = drawCurrentRef.current;
+    if (!cur) return null;
+    if (drawDrawingRef.current) cancelDrawStrokeForPinch();
+    stashActiveDrawLayer();
+    const data = drawLayerDataRef.current.get(drawActiveLayerRef.current);
+    if (!data) return null;
+    const out = document.createElement("canvas");
+    out.width = cur.width;
+    out.height = cur.height;
+    const ctx = out.getContext("2d");
+    if (!ctx) return null;
+    drawInactiveLayerData(ctx, data);
+    return out;
+  }
+
+function insertCutoutLayerAboveActive(cutout: DrawCutout): boolean {
+    if (drawDrawingRef.current) cancelDrawStrokeForPinch();
+    stashActiveDrawLayer();
+    const order = drawLayerOrderRef.current;
+    const activeIdx = order.indexOf(drawActiveLayerRef.current);
+    const id = drawLayerSeqRef.current++;
+    drawLayerDataRef.current.set(id, {
+      stored: null,
+      cutout,
+      bbox: {
+        minX: cutout.x,
+        minY: cutout.y,
+        maxX: cutout.x + cutout.image.width,
+        maxY: cutout.y + cutout.image.height,
+      },
+      painted: true,
+      visible: true,
+      blend: "source-over",
+      alpha: 100,
+      outline: null,
+      contentVersion: 0,
+    });
+    order.splice(activeIdx + 1, 0, id);
+    drawActiveLayerRef.current = id;
+    loadDrawLayerToCanvas(id);
+    drawThumbsRef.current.set(id, makeDrawThumb());
+    setDrawPainted(anyDrawLayerPainted());
+    syncDrawLayerUI();
+    rebuildDrawComposites();
+    return true;
+  }
+
+function closeFilterSession() {
+    closeDof();
+    if (inpaintResultRef.current) discardDrawPreview();
+    inpaintResultRef.current = null;
+    setInpaintHasResult(false);
+    setOutpaintPreview(null);
+    filterSourceRef.current = null;
+    filterPreviewResultRef.current = null;
+    setFilterPreviewDims(null);
+    setFilterFunc(null);
+    setFilterBypass(false);
+    setInpaintDenoisePopupOpen(false);
+  }
+
+function buildToneResultCanvas(
+    src: HTMLCanvasElement,
+    scale: number,
+    tv: {
+      brightness: number;
+      saturation: number;
+      contrast: number;
+      temperature: number;
+    },
+  ): HTMLCanvasElement | null {
+    const w = Math.max(1, Math.round(src.width * scale));
+    const h = Math.max(1, Math.round(src.height * scale));
+    const out = document.createElement("canvas");
+    out.width = w;
+    out.height = h;
+    const ctx = out.getContext("2d");
+    if (!ctx) return null;
+    ctx.drawImage(src, 0, 0, w, h);
+    if (
+      tv.brightness === 0 &&
+      tv.saturation === 0 &&
+      tv.contrast === 0 &&
+      tv.temperature === 0
+    ) {
+      return out;
+    }
+    const img = ctx.getImageData(0, 0, w, h);
+    const d = img.data;
+    const fb = 1 + tv.brightness / 100;
+    const fc = 1 + tv.contrast / 100;
+    const s = 1 + tv.saturation / 100;
+    const gains = temperatureGains(tv.temperature);
+    const m00 = 0.213 + 0.787 * s;
+    const m01 = 0.715 - 0.715 * s;
+    const m02 = 0.072 - 0.072 * s;
+    const m10 = 0.213 - 0.213 * s;
+    const m11 = 0.715 + 0.285 * s;
+    const m12 = 0.072 - 0.072 * s;
+    const m20 = 0.213 - 0.213 * s;
+    const m21 = 0.715 - 0.715 * s;
+    const m22 = 0.072 + 0.928 * s;
+    for (let i = 0; i < d.length; i += 4) {
+      let r = (d[i] ?? 0) * fb;
+      let g = (d[i + 1] ?? 0) * fb;
+      let b = (d[i + 2] ?? 0) * fb;
+      r = (r - 127.5) * fc + 127.5;
+      g = (g - 127.5) * fc + 127.5;
+      b = (b - 127.5) * fc + 127.5;
+      const nr = r * m00 + g * m01 + b * m02;
+      const ng = r * m10 + g * m11 + b * m12;
+      const nb = r * m20 + g * m21 + b * m22;
+      d[i] = nr * gains.r;
+      d[i + 1] = ng * gains.g;
+      d[i + 2] = nb * gains.b;
+    }
+    ctx.putImageData(img, 0, 0);
+    return out;
+  }
+
+function boxBlurAxis(
+    ctx: CanvasRenderingContext2D,
+    w: number,
+    h: number,
+    kernel: number,
+    horizontal: boolean,
+  ) {
+    const k = Math.round(kernel);
+    if (k <= 1) return;
+    const img = ctx.getImageData(0, 0, w, h);
+    const srcData = img.data;
+    const out = new Uint8ClampedArray(srcData.length);
+    const half = Math.floor(k / 2);
+    const lines = horizontal ? h : w;
+    const len = horizontal ? w : h;
+    const idx = (line: number, pos: number) =>
+      (horizontal ? line * w + pos : pos * w + line) * 4;
+    for (let line = 0; line < lines; line++) {
+      let sr = 0;
+      let sg = 0;
+      let sb = 0;
+      let sa = 0;
+      for (let j = -half; j < k - half; j++) {
+        const p = Math.min(len - 1, Math.max(0, j));
+        const i = idx(line, p);
+        const a = srcData[i + 3] ?? 0;
+        sr += (srcData[i] ?? 0) * a;
+        sg += (srcData[i + 1] ?? 0) * a;
+        sb += (srcData[i + 2] ?? 0) * a;
+        sa += a;
+      }
+      for (let pos = 0; pos < len; pos++) {
+        const i = idx(line, pos);
+        if (sa > 0) {
+          out[i] = sr / sa;
+          out[i + 1] = sg / sa;
+          out[i + 2] = sb / sa;
+        }
+        out[i + 3] = sa / k;
+        const dropI = idx(line, Math.min(len - 1, Math.max(0, pos - half)));
+        const addI = idx(
+          line,
+          Math.min(len - 1, Math.max(0, pos - half + k)),
+        );
+        const da = srcData[dropI + 3] ?? 0;
+        sr -= (srcData[dropI] ?? 0) * da;
+        sg -= (srcData[dropI + 1] ?? 0) * da;
+        sb -= (srcData[dropI + 2] ?? 0) * da;
+        sa -= da;
+        const aa = srcData[addI + 3] ?? 0;
+        sr += (srcData[addI] ?? 0) * aa;
+        sg += (srcData[addI + 1] ?? 0) * aa;
+        sb += (srcData[addI + 2] ?? 0) * aa;
+        sa += aa;
+      }
+    }
+    img.data.set(out);
+    ctx.putImageData(img, 0, 0);
+  }
+
+function buildBlurResultCanvas(
+    src: HTMLCanvasElement,
+    scale: number,
+    angleDeg: number,
+    lenH: number,
+    lenV: number,
+  ): HTMLCanvasElement | null {
+    const sw = Math.max(1, Math.round(src.width * scale));
+    const sh = Math.max(1, Math.round(src.height * scale));
+    const kh = lenH * scale;
+    const kv = lenV * scale;
+    const base = document.createElement("canvas");
+    base.width = sw;
+    base.height = sh;
+    const bctx = base.getContext("2d");
+    if (!bctx) return null;
+    bctx.drawImage(src, 0, 0, sw, sh);
+    if (Math.round(kh) <= 1 && Math.round(kv) <= 1) return base;
+    const pad = Math.ceil(Math.max(kh, kv) / 2) + 2;
+    const pw = sw + pad * 2;
+    const ph = sh + pad * 2;
+    const padded = document.createElement("canvas");
+    padded.width = pw;
+    padded.height = ph;
+    const pctx = padded.getContext("2d");
+    if (!pctx) return null;
+    pctx.drawImage(base, pad, pad);
+    // Edge strips and corners, stretched into the pad.
+    pctx.drawImage(base, 0, 0, sw, 1, pad, 0, sw, pad);
+    pctx.drawImage(base, 0, sh - 1, sw, 1, pad, pad + sh, sw, pad);
+    pctx.drawImage(base, 0, 0, 1, sh, 0, pad, pad, sh);
+    pctx.drawImage(base, sw - 1, 0, 1, sh, pad + sw, pad, pad, sh);
+    pctx.drawImage(base, 0, 0, 1, 1, 0, 0, pad, pad);
+    pctx.drawImage(base, sw - 1, 0, 1, 1, pad + sw, 0, pad, pad);
+    pctx.drawImage(base, 0, sh - 1, 1, 1, 0, pad + sh, pad, pad);
+    pctx.drawImage(base, sw - 1, sh - 1, 1, 1, pad + sw, pad + sh, pad, pad);
+    const theta = (angleDeg * Math.PI) / 180;
+    const cos = Math.abs(Math.cos(theta));
+    const sin = Math.abs(Math.sin(theta));
+    const rw = Math.max(1, Math.ceil(pw * cos + ph * sin));
+    const rh = Math.max(1, Math.ceil(pw * sin + ph * cos));
+    const rot = document.createElement("canvas");
+    rot.width = rw;
+    rot.height = rh;
+    const rctx = rot.getContext("2d");
+    if (!rctx) return null;
+    rctx.translate(rw / 2, rh / 2);
+    rctx.rotate(theta);
+    rctx.drawImage(padded, -pw / 2, -ph / 2);
+    boxBlurAxis(rctx, rw, rh, kh, true);
+    boxBlurAxis(rctx, rw, rh, kv, false);
+    const unrot = document.createElement("canvas");
+    unrot.width = pw;
+    unrot.height = ph;
+    const uctx = unrot.getContext("2d");
+    if (!uctx) return null;
+    uctx.translate(pw / 2, ph / 2);
+    uctx.rotate(-theta);
+    uctx.drawImage(rot, -rw / 2, -rh / 2);
+    const out = document.createElement("canvas");
+    out.width = sw;
+    out.height = sh;
+    const octx = out.getContext("2d");
+    if (!octx) return null;
+    octx.drawImage(unrot, pad, pad, sw, sh, 0, 0, sw, sh);
+    return out;
+  }
+
+function buildMosaicResultCanvas(
+    src: HTMLCanvasElement,
+    scale: number,
+    blockPx: number,
+  ): HTMLCanvasElement | null {
+    const w = Math.max(1, Math.round(src.width * scale));
+    const h = Math.max(1, Math.round(src.height * scale));
+    const block = Math.max(1, Math.round(blockPx * scale));
+    const work = document.createElement("canvas");
+    work.width = w;
+    work.height = h;
+    const wctx = work.getContext("2d");
+    if (!wctx) return null;
+    wctx.drawImage(src, 0, 0, w, h);
+    let img: ImageData;
+    try {
+      img = wctx.getImageData(0, 0, w, h);
+    } catch {
+      return null;
+    }
+    const px = img.data;
+    const colSum = new Float64Array(w * 4);
+    for (let by = 0; by < h; by += block) {
+      colSum.fill(0);
+      const yEnd = Math.min(h, by + block);
+      for (let y = by; y < yEnd; y++) {
+        let i = y * w * 4;
+        for (let x = 0; x < w; x++, i += 4) {
+          const a = px[i + 3]!;
+          const o = x * 4;
+          colSum[o] = colSum[o]! + px[i]! * a;
+          colSum[o + 1] = colSum[o + 1]! + px[i + 1]! * a;
+          colSum[o + 2] = colSum[o + 2]! + px[i + 2]! * a;
+          colSum[o + 3] = colSum[o + 3]! + a;
+        }
+      }
+      for (let bx = 0; bx < w; bx += block) {
+        const xEnd = Math.min(w, bx + block);
+        let sr = 0;
+        let sg = 0;
+        let sb = 0;
+        let sa = 0;
+        for (let x = bx; x < xEnd; x++) {
+          const o = x * 4;
+          sr += colSum[o]!;
+          sg += colSum[o + 1]!;
+          sb += colSum[o + 2]!;
+          sa += colSum[o + 3]!;
+        }
+        const count = (xEnd - bx) * (yEnd - by);
+        const A = Math.round(sa / count);
+        let R = 0;
+        let G = 0;
+        let B = 0;
+        if (sa > 0) {
+          R = Math.round(sr / sa);
+          G = Math.round(sg / sa);
+          B = Math.round(sb / sa);
+        }
+        for (let y = by; y < yEnd; y++) {
+          let i = (y * w + bx) * 4;
+          for (let x = bx; x < xEnd; x++, i += 4) {
+            px[i] = R;
+            px[i + 1] = G;
+            px[i + 2] = B;
+            px[i + 3] = A;
+          }
+        }
+      }
+    }
+    wctx.putImageData(img, 0, 0);
+    return work;
+  }
+
+function hasUsableSelection(): boolean {
+    if (cropMaskRef.current && cropPointsRef.current.length === 0) {
+      return true;
+    }
+    if (!cropClosedRef.current || cropPointsRef.current.length < 3) {
+      return false;
+    }
+    const bb = cropPolygonBBox(cropPointsRef.current);
+    return bb.maxX - bb.minX > 0 && bb.maxY - bb.minY > 0;
+  }
+
+function ensureFilterSelection() {
+    if (hasUsableSelection()) return;
+    const cur = drawCurrentRef.current;
+    if (!cur) return;
+    cropMaskRef.current = null;
+    cropPointsRef.current = rectSelectionPoints(
+      { x: panelOriginRef.current.x, y: panelOriginRef.current.y },
+      {
+        x: panelOriginRef.current.x + (drawNatural?.w ?? cur.width),
+        y: panelOriginRef.current.y + (drawNatural?.h ?? cur.height),
+      },
+    );
+    cropClosedRef.current = true;
+    setCropClosed(true);
+    updateCropUsable();
+    renderCropOverlay();
+  }
+
+function buildSelectionFilterCanvas(
+    fn: "tone" | "blur" | "mosaic",
+    scale: number,
+    toneValues?: {
+      brightness: number;
+      saturation: number;
+      contrast: number;
+      temperature: number;
+    },
+    blurParams?: { hIdx: number; vIdx: number; angle: number },
+    mosaicIdx?: number,
+  ): HTMLCanvasElement | null {
+    const src = filterSourceRef.current;
+    if (!src) return null;
+    const stored = extractSelectionMaskStored();
+    if (!stored) return null;
+    const expand =
+      fn === "tone"
+        ? 0
+        : fn === "blur"
+          ? Math.max(
+              BLUR_PX_LIST[blurParams?.hIdx ?? blurHIdx] ?? 0,
+              BLUR_PX_LIST[blurParams?.vIdx ?? blurVIdx] ?? 0,
+            )
+          : (MOSAIC_BLOCK_LIST[mosaicIdx ?? mosaicBlockIdx] ?? 16);
+    const rx = Math.max(0, Math.floor(stored.x - expand));
+    const ry = Math.max(0, Math.floor(stored.y - expand));
+    const rx2 = Math.min(
+      src.width,
+      Math.ceil(stored.x + stored.w + expand),
+    );
+    const ry2 = Math.min(
+      src.height,
+      Math.ceil(stored.y + stored.h + expand),
+    );
+    if (rx2 <= rx || ry2 <= ry) return null;
+    const crop = document.createElement("canvas");
+    crop.width = rx2 - rx;
+    crop.height = ry2 - ry;
+    const cctx = crop.getContext("2d");
+    if (!cctx) return null;
+    cctx.drawImage(
+      src,
+      rx,
+      ry,
+      crop.width,
+      crop.height,
+      0,
+      0,
+      crop.width,
+      crop.height,
+    );
+    const filtered =
+      fn === "tone"
+        ? buildToneResultCanvas(crop, scale, toneValues ?? filterTone)
+        : fn === "blur"
+          ? buildBlurResultCanvas(
+              crop,
+              scale,
+              blurParams?.angle ?? blurAngle,
+              BLUR_PX_LIST[blurParams?.hIdx ?? blurHIdx] ?? 0,
+              BLUR_PX_LIST[blurParams?.vIdx ?? blurVIdx] ?? 0,
+            )
+          : buildMosaicResultCanvas(
+              crop,
+              scale,
+              MOSAIC_BLOCK_LIST[mosaicIdx ?? mosaicBlockIdx] ?? 16,
+            );
+    if (!filtered) return null;
+    const out = document.createElement("canvas");
+    out.width = Math.max(1, Math.round(src.width * scale));
+    out.height = Math.max(1, Math.round(src.height * scale));
+    const octx = out.getContext("2d");
+    if (!octx) return null;
+    octx.drawImage(
+      filtered,
+      Math.round(rx * scale),
+      Math.round(ry * scale),
+    );
+    if (!applySelectionMask(out, src.width, src.height)) return null;
+    return out;
+  }
+
+function updateFilterPreview(
+    fn: "tone" | "blur" | "mosaic",
+    tv?: {
+      brightness: number;
+      saturation: number;
+      contrast: number;
+      temperature: number;
+    },
+  ) {
+    const src = filterSourceRef.current;
+    if (!src) return;
+    let result: HTMLCanvasElement | null;
+    if (fn === "tone") {
+      const scale = Math.min(1, 1024 / Math.max(src.width, src.height));
+      result = buildSelectionFilterCanvas("tone", scale, tv);
+    } else if (fn === "blur") {
+      publishBlurPreview(blurHIdx, blurVIdx, blurAngle);
+      return;
+    } else {
+      publishMosaicPreview(mosaicBlockIdx);
+      return;
+    }
+    if (!result) return;
+    filterPreviewResultRef.current = result;
+    setFilterPreviewDims({ w: result.width, h: result.height });
+    setFilterPreviewVersion((v) => v + 1);
+  }
+
+function publishBlurPreview(hIdx: number, vIdx: number, angle: number) {
+    const src = filterSourceRef.current;
+    if (!src) return;
+    const scale = Math.min(1, 2048 / Math.max(src.width, src.height));
+    const result = buildSelectionFilterCanvas("blur", scale, undefined, {
+      hIdx,
+      vIdx,
+      angle,
+    });
+    if (!result) return;
+    filterPreviewResultRef.current = result;
+    setFilterPreviewDims({ w: result.width, h: result.height });
+    setFilterPreviewVersion((v) => v + 1);
+  }
+
+function publishMosaicPreview(idx: number) {
+    const src = filterSourceRef.current;
+    if (!src) return;
+    const scale = Math.min(1, 2048 / Math.max(src.width, src.height));
+    const result = buildSelectionFilterCanvas(
+      "mosaic",
+      scale,
+      undefined,
+      undefined,
+      idx,
+    );
+    if (!result) return;
+    filterPreviewResultRef.current = result;
+    setFilterPreviewDims({ w: result.width, h: result.height });
+    setFilterPreviewVersion((v) => v + 1);
+  }
+
+function resetFilterTone() {
+    const zero = { brightness: 0, saturation: 0, contrast: 0, temperature: 0 };
+    setFilterTone(zero);
+    updateFilterPreview("tone", zero);
+  }
+
+function toggleBlurLink() {
+    const next = !blurLinked;
+    setBlurLinked(next);
+    if (next) {
+      setBlurVIdx(blurHIdx);
+      publishBlurPreview(blurHIdx, blurHIdx, blurAngle);
+    }
+  }
+
+function selectFilterFunc(fn: "tone" | "blur" | "mosaic") {
+    if (filterFunc === fn) {
+      closeFilterSession();
+      return;
+    }
+    closeFilterSession();
+    ensureFilterSelection();
+    const src = renderActiveLayerCanvas();
+    if (!src) return;
+    filterSourceRef.current = src;
+    setFilterFunc(fn);
+    updateFilterPreview(fn);
+  }
+
+function confirmFilter(fn: "tone" | "blur" | "mosaic") {
+    const src = filterSourceRef.current;
+    if (!src) return;
+    if (drawLayerOrderRef.current.length >= DRAW_LAYER_MAX) {
+      showCropNotice("レイヤーが上限に達しています");
+      return;
+    }
+    const out = buildSelectionFilterCanvas(fn, 1);
+    if (!out || !insertResultLayerAboveActive(out)) {
+      showCropNotice("フィルターの結果が空でした");
+      return;
+    }
+    // The result is a selection-masked patch layer; the
+    // source layer stays visible underneath (keim
+    // 2026-12-10 — the old hide-on-confirm rule is gone).
+    markProcessModified();
+    closeFilterSession();
+    selectProcessTool("layer");
+  }
+
+function startDof() {
+    const cur = drawCurrentRef.current;
+    if (!cur || estimateDepth.isPending) return;
+    if (drawLayerOrderRef.current.length >= DRAW_LAYER_MAX) return;
+    ensureFilterSelection();
+    // Selecting focus depth discards any tone/blur session.
+    filterSourceRef.current = null;
+    filterPreviewResultRef.current = null;
+    setFilterPreviewDims(null);
+    setFilterFunc(null);
+    // The depth is estimated on — and the blur applied to —
+    // the ACTIVE layer only.
+    const flat = renderActiveLayerCanvas();
+    if (!flat) return;
+    dofSourceRef.current = flat;
+    // What is SENT is a downscaled JPEG copy, not the PNG:
+    // a full-size photo PNG is several MB of base64 and the
+    // phone-to-host tunnel leg made the initial call take
+    // over a minute (measured 2026-12-02: the backend itself
+    // needs ~8 s cold including the model load and ~0.1 s
+    // warm at 1500x700). The estimator internally works at
+    // ~1106 px on the long edge, so capping the send at
+    // 1024 px loses nothing; JPEG over a white background
+    // (the flattened stack can carry alpha) keeps the
+    // payload in the hundreds of KB. The returned depth map
+    // is stretched back to the full source size on arrival.
+    const sendScale = Math.min(1, 1024 / Math.max(flat.width, flat.height));
+    const send = document.createElement("canvas");
+    send.width = Math.max(1, Math.round(flat.width * sendScale));
+    send.height = Math.max(1, Math.round(flat.height * sendScale));
+    const sendCtx = send.getContext("2d");
+    if (!sendCtx) return;
+    sendCtx.fillStyle = "#ffffff";
+    sendCtx.fillRect(0, 0, send.width, send.height);
+    sendCtx.drawImage(flat, 0, 0, send.width, send.height);
+    const url = send.toDataURL("image/jpeg", 0.85);
+    estimateDepth.mutate({
+      imageBase64: url.slice(url.indexOf(",") + 1),
+    });
+  }
+
+function closeDof() {
+    dofDepthRef.current = null;
+    dofSourceRef.current = null;
+    dofPreviewResultRef.current = null;
+    dofDragRef.current = null;
+    setDofPreviewDims(null);
+    setDofFocalBoth(null);
+    setDofBypass(false);
+    setDofOpen(false);
+  }
+
+function confirmDof() {
+    const src = dofSourceRef.current;
+    const depthCanvas = dofDepthRef.current;
+    const focal = dofFocalRef.current;
+    if (!src || !depthCanvas || !focal || dofOpen === false) return;
+    const order = drawLayerOrderRef.current;
+    if (order.length >= DRAW_LAYER_MAX) {
+      showCropNotice("レイヤーが上限に達しています");
+      return;
+    }
+    // Full-resolution composite (the preview uses the same
+    // builder at a reduced scale), masked by the selection.
+    // The result becomes a new layer directly above the
+    // active one.
+    const out = buildDofResultCanvas(1);
+    if (!out) return;
+    applySelectionMask(out, src.width, src.height);
+    if (!insertResultLayerAboveActive(out)) {
+      showCropNotice("焦点深度の結果が空でした");
+      return;
+    }
+    markProcessModified();
+    closeFilterSession();
+    selectProcessTool("layer");
+  }
+
+function renderCompositeThroughActive(): HTMLCanvasElement | null {
+    const cur = drawCurrentRef.current;
+    if (!cur) return null;
+    const order = drawLayerOrderRef.current;
+    const ai = order.indexOf(drawActiveLayerRef.current);
+    if (ai < 0) return null;
+    const out = document.createElement("canvas");
+    out.width = cur.width;
+    out.height = cur.height;
+    const ctx = out.getContext("2d");
+    if (!ctx) return null;
+    for (let i = 0; i <= ai; i++) {
+      const id = order[i] as number;
+      const d = drawLayerDataRef.current.get(id);
+      if (!d || !d.visible) continue;
+      paintLayerWithOutline(ctx, id, d, () => {
+        ctx.globalAlpha = Math.max(0, Math.min(100, d.alpha)) / 100;
+        ctx.globalCompositeOperation =
+          d.blend as GlobalCompositeOperation;
+        if (i === ai) ctx.drawImage(cur, 0, 0);
+        else drawInactiveLayerData(ctx, d);
+        ctx.globalAlpha = 1;
+        ctx.globalCompositeOperation = "source-over";
+      });
+    }
+    return out;
+  }
+
+function buildSelectionMaskCanvas(
+    rect: { x: number; y: number; w: number; h: number },
+    sw: number,
+    sh: number,
+  ): HTMLCanvasElement | null {
+    const stored = extractSelectionMaskStored();
+    if (!stored) return null;
+    const out = document.createElement("canvas");
+    out.width = sw;
+    out.height = sh;
+    const ctx = out.getContext("2d");
+    if (!ctx) return null;
+    ctx.fillStyle = "#000000";
+    ctx.fillRect(0, 0, sw, sh);
+    const kx = sw / rect.w;
+    const ky = sh / rect.h;
+    ctx.drawImage(
+      stored.image,
+      (stored.x - rect.x) * kx,
+      (stored.y - rect.y) * ky,
+      stored.w * kx,
+      stored.h * ky,
+    );
+    return out;
+  }
+
+function confirmEraser() {
+    if (lamaInpaint.isPending) return;
+    if (drawLayerOrderRef.current.length >= DRAW_LAYER_MAX) {
+      showCropNotice("レイヤーが上限に達しています");
+      return;
+    }
+    const cur = drawCurrentRef.current;
+    const target = renderCompositeThroughActive();
+    if (!cur || !target) return;
+    const scale = Math.min(1, 2048 / Math.max(cur.width, cur.height));
+    const sw = Math.max(1, Math.round(cur.width * scale));
+    const sh = Math.max(1, Math.round(cur.height * scale));
+    const sendImage = document.createElement("canvas");
+    sendImage.width = sw;
+    sendImage.height = sh;
+    const ictx = sendImage.getContext("2d");
+    if (!ictx) return;
+    ictx.fillStyle = "#ffffff";
+    ictx.fillRect(0, 0, sw, sh);
+    ictx.drawImage(target, 0, 0, sw, sh);
+    const imageUrl = sendImage.toDataURL("image/jpeg", 0.85);
+    const sendMask = buildSelectionMaskCanvas(
+      { x: 0, y: 0, w: cur.width, h: cur.height },
+      sw,
+      sh,
+    );
+    if (!sendMask) return;
+    const maskUrl = sendMask.toDataURL("image/png");
+    lamaInpaint.mutate({
+      imageBase64: imageUrl.slice(imageUrl.indexOf(",") + 1),
+      maskBase64: maskUrl.slice(maskUrl.indexOf(",") + 1),
+    });
+  }
+
+function startInpaint() {
+    closeFilterSession();
+    // No auto-selection in inpaint (keim 2026-12-13): with
+    // no selection it stays unselected; an unclosed polygon
+    // is reset, a closed polygon / mask selection carries
+    // over as-is.
+    if (!hasUsableSelection() && cropPointsRef.current.length > 0) {
+      cropPointsRef.current = [];
+      cropClosedRef.current = false;
+      setCropClosed(false);
+      updateCropUsable();
+      renderCropOverlay();
+    }
+    // The inpaint prompt is remembered independently of the
+    // main prompt (keim 2026-12-11); it is not reset here.
+    // Panel shows, popup stays hidden until a function is
+    // selected (keim 2026-12-14).
+    setInpaintFunc(null);
+    setFilterFunc("inpaint");
+    normalizeProcessPreview();
+  }
+
+function inpaintGenSize(cropW: number, cropH: number) {
+    const round64 = (v: number) => Math.max(64, Math.round(v / 64) * 64);
+    const long = Math.max(cropW, cropH);
+    let scale = 1;
+    if (long < 768) scale = Math.min(768 / long, 3);
+    else if (long > 1472) scale = 1472 / long;
+    let w = cropW * scale;
+    let h = cropH * scale;
+    const short = Math.min(w, h);
+    if (short < 384) {
+      const up = 384 / short;
+      w *= up;
+      h *= up;
+    }
+    return { genWidth: round64(w), genHeight: round64(h) };
+  }
+
+function normalizeProcessPreview() {
+    requestAnimationFrame(() => {
+      rebuildDrawComposites();
+      paintUpperDrawLayers();
+      renderCropOverlay();
+      renderDrawBBoxOverlay();
+    });
+  }
+
+function selectInpaintFunc(f: InpaintFunc) {
+    if (inpaintResultRef.current) discardDrawPreview();
+    inpaintResultRef.current = null;
+    inpaintRunRef.current = null;
+    setInpaintHasResult(false);
+    setOutpaintPreview(null);
+    setInpaintDenoisePopupOpen(false);
+    setOutpaintDirPopupOpen(false);
+    setFaceBoxes([]);
+    setMaskBlurPopupOpen(false);
+    setMaskBlurChanging(false);
+    setInpaintFunc((prev: any) => (prev === f ? null : f));
+    normalizeProcessPreview();
+  }
+
+function runOutpaint() {
+    if (sdInpaint.isPending) return;
+    if (drawLayerOrderRef.current.length >= DRAW_LAYER_MAX) {
+      showCropNotice("レイヤーが上限に達しています");
+      return;
+    }
+    const cur = drawCurrentRef.current;
+    if (!cur) return;
+    const composite = renderCompositeThroughActive();
+    if (!composite) return;
+    const band = outpaintBand;
+    const blur = Number(maskBlur) || 0;
+    const dx = outpaintDir === "left" ? band : 0;
+    const dy = outpaintDir === "up" ? band : 0;
+    const W = cur.width + (outpaintDir === "left" || outpaintDir === "right" ? band : 0);
+    const H = cur.height + (outpaintDir === "up" || outpaintDir === "down" ? band : 0);
+    const canvas = document.createElement("canvas");
+    canvas.width = W;
+    canvas.height = H;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, W, H);
+    ctx.drawImage(composite, dx, dy);
+    // Edge stretch into the band.
+    if (outpaintDir === "up") {
+      ctx.drawImage(composite, 0, 0, cur.width, 1, 0, 0, cur.width, band);
+    } else if (outpaintDir === "down") {
+      ctx.drawImage(composite, 0, cur.height - 1, cur.width, 1, 0, cur.height, cur.width, band);
+    } else if (outpaintDir === "left") {
+      ctx.drawImage(composite, 0, 0, 1, cur.height, 0, 0, band, cur.height);
+    } else {
+      ctx.drawImage(composite, cur.width - 1, 0, 1, cur.height, cur.width, 0, band, cur.height);
+    }
+    const mask = document.createElement("canvas");
+    mask.width = W;
+    mask.height = H;
+    const mctx = mask.getContext("2d");
+    if (!mctx) return;
+    mctx.fillStyle = "#000000";
+    mctx.fillRect(0, 0, W, H);
+    mctx.fillStyle = "#ffffff";
+    const bite = blur * 2;
+    if (outpaintDir === "up") mctx.fillRect(0, 0, W, band + bite);
+    else if (outpaintDir === "down") mctx.fillRect(0, cur.height - bite, W, band + bite);
+    else if (outpaintDir === "left") mctx.fillRect(0, 0, band + bite, H);
+    else mctx.fillRect(cur.width - bite, 0, band + bite, H);
+    const round64 = (v: number) => Math.max(64, Math.round(v / 64) * 64);
+    const vertical = outpaintDir === "up" || outpaintDir === "down";
+    inpaintRunRef.current = {
+      rect: { x: 0, y: 0, w: W, h: H },
+      invert: false,
+      blur,
+      outpaint: { dx, dy, w: W, h: H },
+    };
+    const imageUrl = canvas.toDataURL("image/jpeg", 0.9);
+    const maskUrl = mask.toDataURL("image/png");
+    sdInpaint.mutate({
+      imageBase64: imageUrl.slice(imageUrl.indexOf(",") + 1),
+      maskBase64: maskUrl.slice(maskUrl.indexOf(",") + 1),
+      prompt: resolveRandomChoices(
+        appendStyleTemplate(
+          substituteTemplateParams(inpaintPrompt ?? prompt, templateValues),
+          substituteTemplateParams(stylePromptTemplate, templateValues),
+        ),
+      ),
+      negativePrompt: composedNegative,
+      maskBlur: blur,
+      invert: 0,
+      inpaintingFill,
+      inpaintFullRes: true,
+      inpaintFullResPadding: 32,
+      genWidth: vertical ? round64(cur.width) : 512,
+      genHeight: vertical ? 512 : round64(cur.height),
+      steps: Number(steps) || 20,
+      cfg: Number(cfg) || 7,
+      sampler,
+      scheduler,
+      checkpoint: activeTemplate.model,
+      denoisingStrength: Number.isNaN(Number(inpaintDenoise))
+        ? 0.5
+        : Number(inpaintDenoise),
+    });
+  }
+
+function expandWorkingSizeForOutpaint(
+    out: { dx: number; dy: number; w: number; h: number },
+  ): boolean {
+    if (drawDrawingRef.current) cancelDrawStrokeForPinch();
+    stashActiveDrawLayer();
+    const shift: AffineMatrix = {
+      a: 1, b: 0, c: 0, d: 1, e: out.dx, f: out.dy,
+    };
+    for (const data of drawLayerDataRef.current.values()) {
+      if (data.cutout) {
+        data.cutout = {
+          ...data.cutout,
+          affine: affineCompose(shift, data.cutout.affine),
+        };
+      } else if (data.stored) {
+        data.cutout = {
+          image: data.stored.image,
+          x: data.stored.x,
+          y: data.stored.y,
+          affine: shift,
+        };
+        data.stored = null;
+      }
+      if (data.bbox) {
+        data.bbox = {
+          minX: data.bbox.minX + out.dx,
+          minY: data.bbox.minY + out.dy,
+          maxX: data.bbox.maxX + out.dx,
+          maxY: data.bbox.maxY + out.dy,
+        };
+      }
+    }
+    drawOutlineCacheRef.current.clear();
+    cropPointsRef.current = cropPointsRef.current.map((pt) => ({
+      x: pt.x + out.dx,
+      y: pt.y + out.dy,
+    }));
+    if (cropMaskRef.current) {
+      cropMaskRef.current = {
+        ...cropMaskRef.current,
+        x: cropMaskRef.current.x + out.dx,
+        y: cropMaskRef.current.y + out.dy,
+      };
+    }
+    drawReloadPendingRef.current = true;
+    setDrawNatural({ w: out.w, h: out.h });
+    processZoom.resetView();
+    return true;
+  }
+
+function runFaceDetect() {
+    if (detectFaces.isPending) return;
+    const cur = drawCurrentRef.current;
+    if (!cur) return;
+    const composite = renderCompositeThroughActive();
+    if (!composite) return;
+    const scale = Math.min(1, 1024 / Math.max(cur.width, cur.height));
+    const sw = Math.max(1, Math.round(cur.width * scale));
+    const sh = Math.max(1, Math.round(cur.height * scale));
+    const send = document.createElement("canvas");
+    send.width = sw;
+    send.height = sh;
+    const sctx = send.getContext("2d");
+    if (!sctx) return;
+    sctx.fillStyle = "#ffffff";
+    sctx.fillRect(0, 0, sw, sh);
+    sctx.drawImage(composite, 0, 0, sw, sh);
+    const url = send.toDataURL("image/jpeg", 0.85);
+    detectFaces.mutate({
+      imageBase64: url.slice(url.indexOf(",") + 1),
+    });
+  }
+
+function runFaceInpaint() {
+    const cur = drawCurrentRef.current;
+    if (!cur) return;
+    const selected = faceBoxes.filter((b) => b.selected);
+    if (selected.length === 0) return;
+    const mask = document.createElement("canvas");
+    mask.width = cur.width;
+    mask.height = cur.height;
+    const mctx = mask.getContext("2d");
+    if (!mctx) return;
+    mctx.fillStyle = "#ffffff";
+    for (const b of selected) {
+      mctx.beginPath();
+      mctx.ellipse(b.x + b.w / 2, b.y + b.h / 2, b.w / 2, b.h / 2, 0, 0, Math.PI * 2);
+      mctx.fill();
+    }
+    cropMaskRef.current = { image: mask, x: 0, y: 0, w: cur.width, h: cur.height };
+    cropPointsRef.current = [];
+    cropClosedRef.current = true;
+    setCropClosed(true);
+    updateCropUsable();
+    runInpaint();
+  }
+
+function runInpaint() {
+    if (sdInpaint.isPending) return;
+    if (drawLayerOrderRef.current.length >= DRAW_LAYER_MAX) {
+      showCropNotice("レイヤーが上限に達しています");
+      return;
+    }
+    const cur = drawCurrentRef.current;
+    if (!cur) return;
+    let composite = renderCompositeThroughActive();
+    if (!composite) return;
+    // Eraser inpaint (keim 2026-12-14): the base includes
+    // the layer produced by 消去 (its preview result).
+    if (inpaintFunc === "eraser" && inpaintResultRef.current) {
+      const merged = document.createElement("canvas");
+      merged.width = composite.width;
+      merged.height = composite.height;
+      const mctx = merged.getContext("2d");
+      if (!mctx) return;
+      mctx.drawImage(composite, 0, 0);
+      mctx.drawImage(inpaintResultRef.current, 0, 0);
+      composite = merged;
+    }
+    const stored = extractSelectionMaskStored();
+    if (!stored) return;
+    const invert = maskMode === "not masked";
+    const blur = Number(maskBlur) || 0;
+    // Crop margin is 3x the blur, at least 32px (keim
+    // 2026-12-11 / 2026-12-14).
+    const margin = Math.max(blur * 3, 32);
+    const rect = invert
+      ? { x: 0, y: 0, w: cur.width, h: cur.height }
+      : (() => {
+          const x = Math.max(0, Math.floor(stored.x - margin));
+          const y = Math.max(0, Math.floor(stored.y - margin));
+          const x2 = Math.min(
+            cur.width,
+            Math.ceil(stored.x + stored.w + margin),
+          );
+          const y2 = Math.min(
+            cur.height,
+            Math.ceil(stored.y + stored.h + margin),
+          );
+          return { x, y, w: x2 - x, h: y2 - y };
+        })();
+    if (rect.w <= 0 || rect.h <= 0) return;
+    const scale = Math.min(1, 2048 / Math.max(rect.w, rect.h));
+    const sw = Math.max(1, Math.round(rect.w * scale));
+    const sh = Math.max(1, Math.round(rect.h * scale));
+    const sendImage = document.createElement("canvas");
+    sendImage.width = sw;
+    sendImage.height = sh;
+    const ictx = sendImage.getContext("2d");
+    if (!ictx) return;
+    ictx.fillStyle = "#ffffff";
+    ictx.fillRect(0, 0, sw, sh);
+    ictx.drawImage(
+      composite,
+      rect.x,
+      rect.y,
+      rect.w,
+      rect.h,
+      0,
+      0,
+      sw,
+      sh,
+    );
+    const imageUrl = sendImage.toDataURL("image/jpeg", 0.85);
+    const sendMask = buildSelectionMaskCanvas(rect, sw, sh);
+    if (!sendMask) return;
+    const maskUrl = sendMask.toDataURL("image/png");
+    inpaintRunRef.current = { rect, invert, blur };
+    sdInpaint.mutate({
+      imageBase64: imageUrl.slice(imageUrl.indexOf(",") + 1),
+      maskBase64: maskUrl.slice(maskUrl.indexOf(",") + 1),
+      // Inpaint does not use the positive template; the
+      // art-style template is appended after the inpaint
+      // prompt (keim 2026-12-12). %...% parameters and {...}
+      // random choices are valid in both the inpaint prompt
+      // and the art-style template.
+      prompt: resolveRandomChoices(
+        appendStyleTemplate(
+          substituteTemplateParams(inpaintPrompt ?? prompt, templateValues),
+          substituteTemplateParams(stylePromptTemplate, templateValues),
+        ),
+      ),
+      negativePrompt: composedNegative,
+      maskBlur: blur,
+      invert: invert ? 1 : 0,
+      inpaintingFill,
+      // The payload is already the mask-neighborhood crop;
+      // generation size follows the crop (keim 2026-12-14).
+      inpaintFullRes: false,
+      inpaintFullResPadding: 32,
+      ...inpaintGenSize(rect.w, rect.h),
+      steps: Number(steps) || 20,
+      cfg: Number(cfg) || 7,
+      sampler,
+      scheduler,
+      checkpoint: activeTemplate.model,
+      denoisingStrength: Number.isNaN(Number(inpaintDenoise))
+        ? 0.5
+        : Number(inpaintDenoise),
+    });
+  }
+
+function confirmInpaint() {
+    const out = inpaintResultRef.current;
+    if (!out) return;
+    const run = inpaintRunRef.current;
+    if (run?.outpaint) {
+      expandWorkingSizeForOutpaint(run.outpaint);
+      if (
+        !insertStoredLayerAboveActive({
+          image: out,
+          x: 0,
+          y: 0,
+          w: run.outpaint.w,
+          h: run.outpaint.h,
+        })
+      ) {
+        showCropNotice("レイヤーが上限に達しています");
+        return;
+      }
+    } else if (!insertResultLayerAboveActive(out)) {
+      showCropNotice("レイヤーが上限に達しています");
+      return;
+    }
+    markProcessModified();
+    // 確定 creates the layer and hides the popup; the panel
+    // stays (keim 2026-12-14).
+    if (inpaintResultRef.current) discardDrawPreview();
+    inpaintResultRef.current = null;
+    inpaintRunRef.current = null;
+    setInpaintHasResult(false);
+    setOutpaintPreview(null);
+    setInpaintFunc(null);
+    setFilterFunc("inpaint");
+  }
+
+function commitDrawStroke() {
+    const canvas = drawCurrentRef.current;
+    const style = drawStrokeStyleRef.current;
+    const points = drawPointsRef.current;
+    let committed = false;
+    if (canvas && style && points.length > 0) {
+      // A stroke whose brush never touches the image (it ran
+      // entirely in the margin) is discarded: it must not mark
+      // the layer painted or grow its bounding box. The stamp
+      // reaches stampGeometry's total radius from the path.
+      const geo = stampGeometry(style.spec, style.brush);
+      const r = geo.total;
+      let minX = Infinity;
+      let minY = Infinity;
+      let maxX = -Infinity;
+      let maxY = -Infinity;
+      for (const p of points) {
+        if (p.x < minX) minX = p.x;
+        if (p.y < minY) minY = p.y;
+        if (p.x > maxX) maxX = p.x;
+        if (p.y > maxY) maxY = p.y;
+      }
+      const touches =
+        maxX + r >= 0 &&
+        minX - r <= canvas.width &&
+        maxY + r >= 0 &&
+        minY - r <= canvas.height;
+      if (touches) {
+        const ctx = canvas.getContext("2d");
+        if (ctx) {
+          drawStampPlacements(ctx, points, style);
+          expandDrawBBox(points, geo.total * 2);
+          committed = true;
+        }
+      }
+    }
+    discardDrawPreview();
+    if (committed) {
+      noteActiveDrawLayerPainted();
+      markProcessModified();
+    }
+  }
+
+function sampledColorHex(
+    flat: HTMLCanvasElement,
+    clientX: number,
+    clientY: number,
+  ): string | null {
+    const point = drawPointFromEvent({ clientX, clientY });
+    if (!point) return null;
+    // Never sample outside the image.
+    if (
+      point.x < 0 ||
+      point.y < 0 ||
+      point.x >= flat.width ||
+      point.y >= flat.height
+    ) {
+      return null;
+    }
+    const ctx = flat.getContext("2d");
+    if (!ctx) return null;
+    const sx = Math.min(flat.width - 1, Math.max(0, Math.round(point.x)));
+    const sy = Math.min(flat.height - 1, Math.max(0, Math.round(point.y)));
+    const d = ctx.getImageData(sx, sy, 1, 1).data;
+    return (
+      "#" +
+      [d[0] ?? 0, d[1] ?? 0, d[2] ?? 0]
+        .map((v) => v.toString(16).padStart(2, "0"))
+        .join("")
+    );
+  }
+
+function activateEyedropper(clientX: number, clientY: number) {
+    cancelDrawStrokeForPinch();
+    const disp = drawCurrentRef.current;
+    if (!disp || disp.width <= 0 || disp.height <= 0) return;
+    const flat = document.createElement("canvas");
+    flat.width = disp.width;
+    flat.height = disp.height;
+    const fctx = flat.getContext("2d");
+    if (!fctx) return;
+    compositeDrawLayers(fctx, flat.width, flat.height);
+    const hex = sampledColorHex(flat, clientX, clientY);
+    if (!hex) return;
+    eyedropperRef.current = { active: true, flat, color: hex };
+    setDrawColor(hex);
+    switchDrawTool("pen");
+    setEyedropperUi({ x: clientX, y: clientY, color: hex });
+  }
+
+function onDrawPointerDown(e: ReactPointerEvent<HTMLElement>) {
+    if (!drawOpen) return;
+    // Only the primary pointer starts a stroke. On the zoom
+    // area the zoom handler runs BEFORE this one: the second
+    // finger's pointer-down registers the pinch, whose start
+    // callback cancels the first finger's stroke — after
+    // which the "already drawing" guard below no longer
+    // holds, and without the primary check that same event
+    // would start a new stroke for the second finger, with
+    // both fingers' moves feeding it (a line drawn between
+    // the fingers). Over the canvas the draw handler runs
+    // first, which is why the bug only showed in the margin.
+    if (!e.isPrimary) return;
+    // A second finger is the start of a pinch, never a stroke.
+    if (drawDrawingRef.current) return;
+    const point = drawPointFromEvent(e);
+    if (!point) return;
+    // A pen / eraser stroke is a pixel edit: a cutout layer
+    // rasterizes at this moment (its canvas already shows the
+    // rendered appearance, so nothing visibly changes).
+    rasterizeActiveCutout();
+    e.preventDefault();
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // A synthetic or already-released pointer: painting still
+      // works without capture.
+    }
+    drawDrawingRef.current = true;
+    drawLastPointRef.current = point;
+    if (drawTool === "eraser") {
+      // The eraser applies its dabs immediately: snapshot the
+      // layer so a pinch can roll this stroke back. The tool
+      // settings are fixed at stroke start.
+      const src = drawCurrentRef.current;
+      if (src) {
+        if (!drawSnapshotRef.current) {
+          drawSnapshotRef.current = document.createElement("canvas");
+        }
+        const snap = drawSnapshotRef.current;
+        snap.width = src.width;
+        snap.height = src.height;
+        snap.getContext("2d")?.drawImage(src, 0, 0);
+      }
+      drawPointsRef.current = [{ x: point.x, y: point.y }];
+      drawStrokeStyleRef.current = {
+        color: drawColor,
+        spec: drawEraserType,
+        brush: drawBrush,
+        scale: point.scale,
+        seed: (Math.random() * 0xffffffff) >>> 0,
+      };
+      drawEraserAppliedRef.current = 0;
+      applyEraserDabs();
+    } else {
+      // Pen: accumulate the path on the preview canvas; the
+      // layer itself is touched only on pointer-up. The tool
+      // settings are fixed at stroke start.
+      drawPointsRef.current = [{ x: point.x, y: point.y }];
+      drawStrokeStyleRef.current = {
+        color: drawColor,
+        spec: drawPenType,
+        brush: drawBrush,
+        scale: point.scale,
+        seed: (Math.random() * 0xffffffff) >>> 0,
+      };
+      renderDrawPreview();
+    }
+    // Arm the long-press eyedropper. If it fires, the stroke in
+    // progress is abandoned (pinch-cancel path) and the color
+    // under the finger is adopted instead of painting. Outside
+    // the image there is nothing to sample, so the timer is
+    // only armed for points inside it.
+    const bounds = drawCurrentRef.current;
+    if (
+      !bounds ||
+      point.x < 0 ||
+      point.y < 0 ||
+      point.x >= bounds.width ||
+      point.y >= bounds.height
+    ) {
+      return;
+    }
+    const lp = drawLongPressRef.current;
+    clearDrawLongPress();
+    lp.x = e.clientX;
+    lp.y = e.clientY;
+    lp.fired = false;
+    lp.timer = setTimeout(() => {
+      lp.timer = null;
+      lp.fired = true;
+      activateEyedropper(lp.x, lp.y);
+    }, 500);
+  }
+
+function onDrawPointerMove(e: ReactPointerEvent<HTMLElement>) {
+    // Eyedropper drag (keim 2026-12-07): keep sampling at the
+    // drag point; the donut follows with the adopted color.
+    if (eyedropperRef.current.active) {
+      if (!e.isPrimary) return;
+      const flat = eyedropperRef.current.flat;
+      const hex = flat
+        ? sampledColorHex(flat, e.clientX, e.clientY)
+        : null;
+      if (hex) {
+        eyedropperRef.current.color = hex;
+        setDrawColor(hex);
+      }
+      setEyedropperUi({
+        x: e.clientX,
+        y: e.clientY,
+        color: eyedropperRef.current.color,
+      });
+      return;
+    }
+    if (!drawDrawingRef.current) return;
+    // A stroke belongs to the primary pointer; moves from any
+    // other pointer (the second finger of a pinch) never feed
+    // it.
+    if (!e.isPrimary) return;
+    // Moving more than a few px is a stroke, not a long-press.
+    const lp = drawLongPressRef.current;
+    if (
+      lp.timer != null &&
+      Math.hypot(e.clientX - lp.x, e.clientY - lp.y) > 10
+    ) {
+      clearDrawLongPress();
+    }
+    // Append this event's coalesced points (an empty list —
+    // synthetic events — falls back to the event itself). The
+    // pen re-renders the whole path on the preview canvas; the
+    // eraser applies the newly placed dabs to the layer.
+    const native = e.nativeEvent;
+    const coalesced =
+      typeof native.getCoalescedEvents === "function"
+        ? native.getCoalescedEvents()
+        : [];
+    const sources = coalesced.length > 0 ? coalesced : [native];
+    let appended = false;
+    for (const srcEvent of sources) {
+      const p = drawPointFromEvent(srcEvent);
+      if (!p) continue;
+      if (drawTool === "line") {
+        // A line is start -> current: keep only the first
+        // point and the latest one (keim 2026-12-07).
+        const start = drawPointsRef.current[0];
+        drawPointsRef.current = start ? [start, { x: p.x, y: p.y }] : [{ x: p.x, y: p.y }];
+      } else {
+        drawPointsRef.current.push({ x: p.x, y: p.y });
+      }
+      if (drawStrokeStyleRef.current) {
+        drawStrokeStyleRef.current.scale = p.scale;
+      }
+      drawLastPointRef.current = p;
+      appended = true;
+    }
+    if (appended) {
+      if (drawTool === "eraser") {
+        applyEraserDabs();
+      } else {
+        renderDrawPreview();
+      }
+    }
+  }
+
+function onDrawPointerUp(e: ReactPointerEvent<HTMLElement>) {
+    if (eyedropperRef.current.active) endEyedropper();
+    clearDrawLongPress();
+    drawLongPressRef.current.fired = false;
+    const wasDrawing = drawDrawingRef.current;
+    drawDrawingRef.current = false;
+    drawLastPointRef.current = null;
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+    if (!wasDrawing) return;
+    if (drawTool === "eraser") {
+      settleEraserStroke();
+    } else {
+      commitDrawStroke();
+    }
+  }
+
+function onDrawPointerCancel(e: ReactPointerEvent<HTMLElement>) {
+    if (eyedropperRef.current.active) endEyedropper();
+    clearDrawLongPress();
+    drawLongPressRef.current.fired = false;
+    const wasDrawing = drawDrawingRef.current;
+    drawDrawingRef.current = false;
+    drawLastPointRef.current = null;
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+    if (!wasDrawing) return;
+    if (drawTool === "eraser") {
+      // Unchanged: a cancel settles an eraser stroke like an up.
+      settleEraserStroke();
+    } else {
+      // A cancelled pen stroke is discarded, never committed.
+      discardDrawPreview();
+    }
+  }
+
+function downloadProcessImage(format: "png" | "jpg") {
+    const flat = exportPanelComposite();
+    if (!flat) return;
+    const out = document.createElement("canvas");
+    out.width = flat.width;
+    out.height = flat.height;
+    const ctx = out.getContext("2d");
+    if (!ctx) return;
+    if (format === "jpg") {
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(0, 0, out.width, out.height);
+    }
+    ctx.drawImage(flat, 0, 0);
+    const base =
+      downloadName
+        .trim()
+        .replace(/[/\\]/g, "_")
+        .replace(/\.(png|jpe?g)$/i, "") || "s-image";
+    out.toBlob(
+      (blob) => {
+        if (!blob) return;
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = `${base}.${format}`;
+        a.rel = "noopener";
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        window.setTimeout(() => URL.revokeObjectURL(url), 60000);
+        void blob
+          .arrayBuffer()
+          .then((buf) =>
+            api.recordDownload({
+              dataBase64: bytesToBase64(new Uint8Array(buf)),
+              fileName: `${base}.${format}`,
+            }),
+          )
+          .then(() =>
+            queryClient.invalidateQueries({ queryKey: ["downloaded"] }),
+          )
+          .catch(() => undefined);
+      },
+      format === "jpg" ? "image/jpeg" : "image/png",
+      format === "jpg" ? 0.95 : undefined,
+    );
+  }
+
+const cropRatioButton = (item: { key: string; sub?: string }) => {
+    const selected = cropAspectKey === item.key;
+    return (
+      <button
+        key={item.key}
+        type="button"
+        aria-pressed={selected}
+        onClick={() => chooseCropAspect(item.key)}
+        className="flex flex-col items-center justify-center px-0.5 py-1"
+        style={
+          selected
+            ? { backgroundColor: "var(--accent)", color: "var(--accent-text)" }
+            : { backgroundColor: "var(--surface)" }
+        }
+      >
+        <span className="font-mono text-xs leading-tight">{item.key}</span>
+        {item.sub ? <span className="text-[8px] leading-tight opacity-70">{item.sub}</span> : null}
+      </button>
+    );
+  };
+
+const cropAnchorButton = (
+    anchor: "topRight" | "center" | "bottomLeft",
+    label: string,
+  ) => {
+    const selected = cropAnchor === anchor;
+    return (
+      <button
+        key={anchor}
+        type="button"
+        aria-pressed={selected}
+        onClick={() => chooseCropAnchor(anchor)}
+        className="px-0.5 py-1 text-xs font-semibold"
+        style={
+          selected
+            ? { backgroundColor: "var(--accent)", color: "var(--accent-text)" }
+            : { backgroundColor: "var(--surface)" }
+        }
+      >
+        {label}
+      </button>
+    );
+  };
+
+const renderInpaintPopupLower = () => {
+    const cellCls =
+      "flex flex-col items-center justify-center gap-0.5 px-1 py-0";
+    const labelCls = "text-[10px] font-semibold leading-none";
+    const valueCls = "text-xs font-semibold leading-tight whitespace-nowrap";
+    const blank = <span aria-hidden="true" />;
+    const confirmBtn = (
+      <button
+        type="button"
+        aria-label="インペイントを確定"
+        disabled={!inpaintHasResult}
+        onClick={() => confirmInpaint()}
+        className="flex items-center justify-center px-1 py-0 text-xs font-semibold disabled:opacity-50"
+        style={{
+          minHeight: "2rem",
+          margin: "0.25rem",
+          borderRadius: "var(--radius)",
+          background: "var(--accent2)",
+          color: "var(--on-accent2)",
+        }}
+      >
+        確定
+      </button>
+    );
+    const dirIcons: Record<string, ReactNode> = {
+      up: <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg>,
+      down: <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 5v14"/><path d="m19 12-7 7-7-7"/></svg>,
+      left: <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M19 12H5"/><path d="m12 19-7-7 7-7"/></svg>,
+      right: <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg>,
+    };
+    let cells: ReactNode[] = [];
+    if (inpaintFunc === "inpaint") {
+      cells = [
+        <button
+          key="sel"
+          type="button"
+          aria-label="選択範囲の切り替え"
+          aria-pressed={maskMode === "not masked"}
+          onClick={() => {
+            markSettingsImmediate();
+            setMaskMode((prev: any) =>
+              prev === "masked" ? "not masked" : "masked",
+            );
+          }}
+          className={cellCls}
+          style={{ minHeight: "2.5rem" }}
+        >
+          <span className={labelCls}>選択範囲</span>
+          <span className={`${valueCls} ${MONO}`}>
+            {maskMode === "not masked" ? "outside" : "inside"}
+          </span>
+        </button>,
+        blank, blank, blank,
+      ];
+    } else if (inpaintFunc === "outpaint") {
+      const dirLabels = { up: "上", down: "下", left: "左", right: "右" } as const;
+      cells = [
+        <button
+          key="dir"
+          type="button"
+          aria-label="伸張方向"
+          aria-expanded={outpaintDirPopupOpen}
+          onClick={() => setOutpaintDirPopupOpen((v) => !v)}
+          className={cellCls}
+          style={{ minHeight: "2.5rem" }}
+        >
+          <span className={labelCls}>伸張方向</span>
+          <span aria-label={dirLabels[outpaintDir]}>
+            {dirIcons[outpaintDir]}
+          </span>
+        </button>,
+        <button
+          key="band"
+          type="button"
+          aria-label="伸張幅"
+          onClick={() =>
+            setOutpaintBand((v) => (v === 32 ? 64 : v === 64 ? 128 : 32))
+          }
+          className={cellCls}
+          style={{ minHeight: "2.5rem" }}
+        >
+          <span className={labelCls}>伸張幅</span>
+          <span className={`${valueCls} ${MONO}`}>{outpaintBand}px</span>
+        </button>,
+        blank, blank,
+      ];
+    } else if (inpaintFunc === "face") {
+      cells = [
+        <button
+          key="face"
+          type="button"
+          aria-label="範囲生成"
+          disabled={detectFaces.isPending || !activePainted || !activeVisible}
+          onClick={() => runFaceDetect()}
+          className={`${cellCls} disabled:opacity-50`}
+          style={{ minHeight: "2.5rem" }}
+        >
+          <span className={labelCls}>
+            {detectFaces.isPending ? "検出中" : "範囲生成"}
+          </span>
+        </button>,
+        blank, blank, blank,
+      ];
+    } else if (inpaintFunc === "eraser") {
+      cells = [
+        <button
+          key="erase"
+          type="button"
+          aria-label="消去"
+          disabled={lamaInpaint.isPending || !activePainted || !activeVisible || !cropUsable}
+          onClick={() => {
+            eraserPreviewRef.current = true;
+            confirmEraser();
+          }}
+          className="flex items-center justify-center px-1 py-0 text-xs font-semibold disabled:opacity-50"
+          style={{
+            minHeight: "2rem",
+            margin: "0.25rem",
+            borderRadius: "var(--radius)",
+            backgroundColor: "#000000",
+            color: "#ffffff",
+          }}
+        >
+          <span className="text-xs font-semibold leading-none">
+            {lamaInpaint.isPending ? "消去中" : "消去"}
+          </span>
+        </button>,
+        blank, blank, blank,
+      ];
+    }
+    return (
+      <div className="relative shrink-0">
+        {inpaintFunc === "outpaint" && outpaintDirPopupOpen && (
+          <div
+            className="absolute inset-x-0 z-40 grid border-t border-[var(--border)] bg-[var(--surface)]"
+            role="group"
+            aria-label="伸張方向の選択"
+            style={{
+              bottom: "100%",
+              gridTemplateColumns: "1fr 1fr 1fr 1fr",
+            }}
+          >
+            {(["up", "down", "left", "right"] as const).map((d) => (
+              <button
+                key={d}
+                type="button"
+                aria-label={`アウトペイント方向 ${{ up: "上", down: "下", left: "左", right: "右" }[d]}`}
+                aria-pressed={outpaintDir === d}
+                onClick={() => {
+                  setOutpaintDir(d);
+                  setOutpaintDirPopupOpen(false);
+                }}
+                className={cellCls}
+                style={{
+                  minHeight: "2.5rem",
+                  backgroundColor:
+                    outpaintDir === d ? "var(--surface-alt)" : undefined,
+                  fontWeight: outpaintDir === d ? 700 : 400,
+                }}
+              >
+                {dirIcons[d]}
+                <span className="text-[10px] font-semibold leading-none">
+                  {{ up: "上", down: "下", left: "左", right: "右" }[d]}
+                </span>
+              </button>
+            ))}
+          </div>
+        )}
+        <div
+          className="relative grid border-t border-[var(--border)] bg-[var(--surface)]"
+          role="group"
+          aria-label="Inpaintパラメータ"
+          style={{ gridTemplateColumns: "1fr 1fr 1fr 1fr 1fr" }}
+        >
+          {cells}
+          {confirmBtn}
+        </div>
+      </div>
+    );
+  };
+
+const renderInpaintBlurDenoiseCells = () => {
+    const cellCls =
+      "flex flex-col items-center justify-center gap-0.5 px-1 py-0";
+    const labelCls = "text-[10px] font-semibold leading-none";
+    const valueCls = "text-xs font-semibold leading-tight whitespace-nowrap";
+    return (
+      <>
+        {maskBlurPopupOpen && (
+          <div
+            className="absolute inset-x-2 z-40 grid grid-cols-4 border border-[var(--border)] bg-[var(--surface)] py-1"
+            role="group"
+            aria-label="ブラーの選択"
+            style={{ bottom: "calc(100% + 0.25rem)" }}
+          >
+            {MASK_BLUR_SIZES.map((v) => {
+              const selected = (Number(maskBlur) || 0) === v;
+              return (
+                <button
+                  key={v}
+                  type="button"
+                  aria-label={`ブラー ${v}`}
+                  aria-pressed={selected}
+                  onClick={() => {
+                    markSettingsImmediate();
+                    setMaskBlur(String(v));
+                    setMaskBlurPopupOpen(false);
+                    setMaskBlurChanging(false);
+                  }}
+                  className="flex w-full items-center justify-center px-1 py-0 text-center"
+                  style={{
+                    minHeight: "2.5rem",
+                    fontWeight: selected ? 700 : 400,
+                    backgroundColor: selected
+                      ? "var(--surface-alt)"
+                      : undefined,
+                  }}
+                >
+                  <span className="text-xs">{v}</span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+        {inpaintDenoisePopupOpen && (
+          <div
+            className="absolute inset-x-2 z-40 border border-[var(--border)] bg-[var(--surface)] px-3 py-2"
+            role="dialog"
+            aria-label="インペイント デノイズ設定"
+            style={{ bottom: "calc(100% + 0.25rem)" }}
+          >
+            <label
+              htmlFor="inpaint-denoise-slider"
+              className="flex items-center justify-between text-sm"
+            >
+              <span>denoise（inpaint）</span>
+              <span className={MONO}>{inpaintDenoise}</span>
+            </label>
+            <div className="relative">
+              {DENOISE_TICKS.map((tick) => {
+                const frac =
+                  denoiseStepIndex(String(tick)) /
+                  (DENOISE_STEPS.length - 1);
+                return (
+                  <span
+                    key={tick}
+                    aria-hidden="true"
+                    data-denoise-tick={tick}
+                    className="pointer-events-none absolute top-1/2"
+                    style={{
+                      left: `calc(8px + (100% - 16px) * ${frac})`,
+                      width: 2,
+                      height: 12,
+                      backgroundColor: "#c9c9c9",
+                      transform: "translate(-50%, -50%)",
+                    }}
+                  />
+                );
+              })}
+              <input
+                id="inpaint-denoise-slider"
+                aria-label="インペイント デノイズ値"
+                type="range"
+                min={0}
+                max={DENOISE_STEPS.length - 1}
+                step={1}
+                value={denoiseStepIndex(inpaintDenoise)}
+                onChange={(e) =>
+                  setInpaintDenoise(
+                    String(DENOISE_STEPS[Number(e.target.value)] ?? 0.5),
+                  )
+                }
+                className="relative w-full"
+              />
+            </div>
+          </div>
+        )}
+        <button
+          type="button"
+          aria-label="ブラー"
+          aria-pressed={maskBlurPopupOpen}
+          onClick={() => {
+            setInpaintDenoisePopupOpen(false);
+            setMaskBlurChanging(!maskBlurPopupOpen);
+            setMaskBlurPopupOpen((v) => !v);
+          }}
+          className={cellCls}
+          style={{ minHeight: "2.5rem" }}
+        >
+          <span className={labelCls}>ブラー</span>
+          <span className={valueCls}>{maskBlur}</span>
+        </button>
+        <button
+          type="button"
+          aria-label="デノイズ"
+          aria-pressed={inpaintDenoisePopupOpen}
+          onClick={() => {
+            setMaskBlurPopupOpen(false);
+            setMaskBlurChanging(false);
+            setInpaintDenoisePopupOpen((v) => !v);
+          }}
+          className={cellCls}
+          style={{ minHeight: "2.5rem" }}
+        >
+          <span className={labelCls}>デノイズ</span>
+          <span className={`${valueCls} ${MONO}`}>{inpaintDenoise}</span>
+        </button>
+      </>
+    );
+  };
+
+const renderInpaintToolPanel = () => {
+    const tools: { id: InpaintFunc; label: string; icon: ReactNode }[] = [
+      {
+        id: "inpaint",
+        label: "インペイント",
+        icon: (
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m15 4 5 5L8 21H3v-5Z"/><path d="m13 6 5 5"/></svg>
+        ),
+      },
+      {
+        id: "outpaint",
+        label: "アウトペイント",
+        icon: (
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M15 3h6v6"/><path d="m21 3-7 7"/><path d="M9 21H3v-6"/><path d="m3 21 7-7"/></svg>
+        ),
+      },
+      {
+        id: "face",
+        label: "顔認識",
+        icon: (
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/><circle cx="12" cy="10" r="3"/><path d="M7 21c.6-2.4 2.6-4 5-4s4.4 1.6 5 4"/></svg>
+        ),
+      },
+      {
+        id: "eraser",
+        label: "消しゴム",
+        icon: (
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m7 21-4.3-4.3c-1-1-1-2.5 0-3.4l9.6-9.6c1-1 2.5-1 3.4 0l5.6 5.6c1 1 1 2.5 0 3.4L13 21"/><path d="M22 21H7"/><path d="m5 11 9 9"/></svg>
+        ),
+      },
+    ];
+    return (
+      <div
+        className="grid shrink-0 border-t border-[var(--border)] bg-[var(--surface)]"
+        role="group"
+        aria-label="AIパネル"
+        style={{ gridTemplateColumns: "1fr 1fr 1fr 1fr" }}
+      >
+        {tools.map((t) => {
+          const on = inpaintFunc === t.id;
+          return (
+            <button
+              key={t.id}
+              type="button"
+              aria-label={`${t.label}機能`}
+              aria-pressed={on}
+              onClick={() => selectInpaintFunc(t.id)}
+              className="flex flex-col items-center justify-center gap-0.5 px-1 py-0"
+              style={{
+                minHeight: "3.25rem",
+                backgroundColor: on ? "var(--surface-alt)" : undefined,
+                fontWeight: on ? 700 : 400,
+              }}
+            >
+              {t.icon}
+              <span className="text-[10px] font-semibold leading-none">
+                {t.label}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+    );
+  };
+  return {
+    AUTO_SELECT_MODELS,
+    addDrawLayer,
+    closeFilterSession,
+    confirmDof,
+    confirmFilter,
+    cropAnchorButton,
+    cropCanvasToActiveLayer,
+    cropRatioButton,
+    deleteDrawLayer,
+    doAutoSelect,
+    doCropCopy,
+    doCropCut,
+    doCropPaste,
+    doMaskMerge,
+    doMaskSeparate,
+    downloadProcessImage,
+    drawEraserType,
+    drawPenType,
+    duplicateDrawLayer,
+    mergeDrawLayerDown,
+    onCropPointerCancel,
+    onCropPointerDown,
+    onCropPointerMove,
+    onCropPointerUp,
+    onDofPointerCancel,
+    onDofPointerDown,
+    onDofPointerMove,
+    onDofPointerUp,
+    onDrawPointerCancel,
+    onDrawPointerDown,
+    onDrawPointerMove,
+    onDrawPointerUp,
+    onLayerDragPointerDown,
+    onLayerDragPointerEnd,
+    onLayerDragPointerMove,
+    onProcessAreaClick,
+    onProcessAreaPointerCancel,
+    onProcessAreaPointerDown,
+    onProcessAreaPointerMove,
+    onProcessAreaPointerUp,
+    renderInpaintBlurDenoiseCells,
+    renderInpaintPopupLower,
+    renderInpaintToolPanel,
+    resetFilterTone,
+    runFaceInpaint,
+    runInpaint,
+    runOutpaint,
+    selectDrawLayer,
+    selectFilterFunc,
+    selectProcessTool,
+    setDrawLayerAlpha,
+    setDrawLayerBlend,
+    startDof,
+    switchDrawTool,
+    toggleBlurLink,
+    toggleDrawLayerVisible,
+    updateDofPreview,
+    updateFilterPreview,
+    updateOutlineEffect,
+    closeDof,
+    chooseCropAnchor,
+    chooseCropAspect,
+    rasterizeActiveCutout,
+    eraseCropRegion,
+    insertCutoutLayerAboveActive,
+    renderActiveLayerCanvas,
+    cancelCropMoveDrag,
+    cancelCropRectDrag,
+    armCropDrag,
+    pickTopDrawLayerAt,
+    registerCropTap,
+    pointInCropPolygon,
+    applyCropDrag,
+    detentPointAxis,
+    moveDofFocalTo,
+    settleEraserStroke,
+    renderDrawPreview,
+    activateEyedropper,
+    commitDrawStroke,
+    reorderDrawLayerTo,
+    layerDragOrderIndex,
+    finishProcessTap,
+    confirmInpaint,
+    runFaceDetect,
+    confirmEraser,
+    selectInpaintFunc,
+    inpaintGenSize,
+    ensureFilterSelection,
+    mangaOpen,
+    onExitProcessTool,
+    onEnterProcessTool,
+    publishBlurPreview,
+    publishMosaicPreview,
+    redrawOutlineBand,
+    buildSelectionFilterCanvas,
+    applyEraserDabs,
+    sampledColorHex,
+    clearProcessTapWait,
+    anyProcessToolOpen,
+    renderCompositeThroughActive,
+    buildSelectionMaskCanvas,
+    applyCropAspectSelection,
+    cropDragQuad,
+    drawRegionAffine,
+    drawStampPlacements,
+    expandDrawBBox,
+    expandWorkingSizeForOutpaint,
+    onEnterDrawTool,
+    onEnterDownloadTool,
+    startInpaint,
+    drawPointFromEvent,
+    updateCropUsable,
+    rectSelectionPoints,
+    detentMaxCoord,
+    detentMinCoord,
+    normalizeProcessPreview,
+    hasUsableSelection,
+    buildToneResultCanvas,
+    buildBlurResultCanvas,
+    buildMosaicResultCanvas,
+    dabPlacements,
+    boxBlurAxis,
+  };
+}
