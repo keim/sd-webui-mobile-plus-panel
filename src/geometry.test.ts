@@ -1,0 +1,95 @@
+// Unit tests for layer geometry (src/geometry.ts), added
+// with the phase-1 extraction from App.tsx (keim 2026-12-21).
+import { describe, expect, it } from "vitest";
+import {
+  affineApply,
+  affineCompose,
+  affineFromQuads,
+  affineIdentity,
+  affineInvert,
+  panelCapacityNeeded,
+  panelLogicalSize,
+  panelMaskBBox,
+  pointInQuad,
+  quadBBox,
+  quadFromBBox,
+  rotateQuad,
+  scaleQuad,
+  translateQuad,
+} from "./geometry";
+
+describe("quad basics", () => {
+  it("quadFromBBox / quadBBox round-trip", () => {
+    const b = { minX: 10, minY: 20, maxX: 110, maxY: 70 };
+    expect(quadBBox(quadFromBBox(b))).toEqual(b);
+  });
+  it("translateQuad shifts every corner", () => {
+    const q = quadFromBBox({ minX: 0, minY: 0, maxX: 10, maxY: 10 });
+    expect(quadBBox(translateQuad(q, 5, -3))).toEqual({
+      minX: 5, minY: -3, maxX: 15, maxY: 7,
+    });
+  });
+  it("scaleQuad scales around the anchor", () => {
+    const q = quadFromBBox({ minX: 0, minY: 0, maxX: 10, maxY: 20 });
+    expect(quadBBox(scaleQuad(q, { x: 0, y: 0 }, 2, 0.5))).toEqual({
+      minX: 0, minY: 0, maxX: 20, maxY: 10,
+    });
+  });
+  it("rotateQuad by 90 degrees swaps extents", () => {
+    const q = quadFromBBox({ minX: 0, minY: 0, maxX: 20, maxY: 10 });
+    const bb = quadBBox(rotateQuad(q, { x: 10, y: 5 }, Math.PI / 2));
+    expect(bb.maxX - bb.minX).toBeCloseTo(10);
+    expect(bb.maxY - bb.minY).toBeCloseTo(20);
+  });
+  it("pointInQuad inside / outside", () => {
+    const q = quadFromBBox({ minX: 0, minY: 0, maxX: 100, maxY: 50 });
+    expect(pointInQuad(q, { x: 50, y: 25 })).toBe(true);
+    expect(pointInQuad(q, { x: 150, y: 25 })).toBe(false);
+    expect(pointInQuad(q, { x: 50, y: -1 })).toBe(false);
+  });
+});
+
+describe("affine", () => {
+  it("identity leaves points unchanged", () => {
+    expect(affineApply(affineIdentity(), 3, 4)).toEqual({ x: 3, y: 4 });
+  });
+  it("compose then invert round-trips", () => {
+    const m = affineCompose(
+      { a: 2, b: 0, c: 0, d: 2, e: 10, f: 20 },
+      { a: 0, b: 1, c: -1, d: 0, e: 0, f: 0 },
+    );
+    const inv = affineInvert(m);
+    expect(inv).not.toBeNull();
+    const q = affineApply(m, 7, -2);
+    const p = affineApply(inv!, q.x, q.y);
+    expect(p.x).toBeCloseTo(7);
+    expect(p.y).toBeCloseTo(-2);
+  });
+  it("affineFromQuads maps source corners to destination", () => {
+    const src = quadFromBBox({ minX: 0, minY: 0, maxX: 10, maxY: 10 });
+    const dst = translateQuad(src, 100, 50);
+    const m = affineFromQuads(src, dst);
+    expect(m).not.toBeNull();
+    expect(affineApply(m!, 0, 0)).toEqual({ x: 100, y: 50 });
+    expect(affineApply(m!, 10, 10)).toEqual({ x: 110, y: 60 });
+  });
+});
+
+describe("panel mask / capacity", () => {
+  it("panelMaskBBox falls back to origin + size", () => {
+    expect(panelMaskBBox(null, { w: 800, h: 600 }, { x: 5, y: 7 })).toEqual({
+      minX: 5, minY: 7, maxX: 805, maxY: 607,
+    });
+  });
+  it("panelLogicalSize floors at 512", () => {
+    expect(panelLogicalSize(null, { w: 100, h: 2000 })).toEqual({
+      w: 512, h: 2000,
+    });
+  });
+  it("panelCapacityNeeded rounds up to 512 units", () => {
+    expect(panelCapacityNeeded({ w: 513, h: 512 })).toEqual({
+      w: 1024, h: 512,
+    });
+    expect(panelCapacityNeeded({ w: 10, h: 10 })).toEqual({ w: 512, h: 512 });
+  });
+});
