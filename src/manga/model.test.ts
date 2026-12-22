@@ -18,6 +18,8 @@ import {
   markLayerPixelEdited,
   panelAtPoint,
   referencedAssetIds,
+  splitPanel,
+  splitPanelInPage,
   removePanel,
   translatePanel,
   withTextParams,
@@ -246,5 +248,49 @@ describe("DirtyTracker", () => {
     expect(t.ids().sort()).toEqual(["a", "b"]);
     t.clear("a");
     expect(t.has("a")).toBe(false);
+  });
+});
+
+describe("splitPanel (keim 2026-12-22)", () => {
+  const rect = { minX: 100, minY: 200, maxX: 500, maxY: 800 };
+  it("vertical split halves left/right with independent layers", () => {
+    const ids = seqIds();
+    const panel = createPanel(rect, ids);
+    const layer = createServerImageLayer(
+      { kind: "job", id: 7 }, null, 400, 600,
+      { a: 1, b: 0, c: 0, d: 1, e: 100, f: 200 }, ids,
+    );
+    const [a, b] = splitPanel({ ...panel, layers: [layer] }, "vertical", ids);
+    expect(frameBBox(a.frame)).toEqual({ minX: 100, minY: 200, maxX: 300, maxY: 800 });
+    expect(frameBBox(b.frame)).toEqual({ minX: 300, minY: 200, maxX: 500, maxY: 800 });
+    expect(a.id).toBe(panel.id);
+    expect(b.id).not.toBe(panel.id);
+    expect(a.layers).toHaveLength(1);
+    expect(b.layers).toHaveLength(1);
+    expect(a.layers[0]?.id).not.toBe(layer.id);
+    expect(b.layers[0]?.id).not.toBe(a.layers[0]?.id);
+    // Page coordinates unchanged: picture continues across cut.
+    const la = a.layers[0];
+    if (la?.kind === "image") expect(la.affine.e).toBe(100);
+  });
+  it("horizontal split halves top/bottom", () => {
+    const ids = seqIds();
+    const panel = createPanel(rect, ids);
+    const [a, b] = splitPanel(panel, "horizontal", ids);
+    expect(frameBBox(a.frame)).toEqual({ minX: 100, minY: 200, maxX: 500, maxY: 500 });
+    expect(frameBBox(b.frame)).toEqual({ minX: 100, minY: 500, maxX: 500, maxY: 800 });
+  });
+  it("splitPanelInPage inserts halves in place", () => {
+    const ids = seqIds();
+    const doc = createDocument("t", ids, 0);
+    const page = doc.pages[0]!;
+    const p1 = createPanel(rect, ids);
+    const p2 = createPanel({ minX: 0, minY: 900, maxX: 100, maxY: 1000 }, ids);
+    const withPanels = { ...page, panels: [p1, p2] };
+    const next = splitPanelInPage(withPanels, p1.id, "vertical", ids);
+    expect(next.panels).toHaveLength(3);
+    expect(next.panels[0]?.id).toBe(p1.id);
+    expect(next.panels[2]?.id).toBe(p2.id);
+    expect(splitPanelInPage(withPanels, "missing", "vertical", ids)).toBe(withPanels);
   });
 });

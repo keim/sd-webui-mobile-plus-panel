@@ -597,6 +597,66 @@ export function duplicatePanel(
   return translatePanel(copy, dx, dy);
 }
 
+// --- panel split (keim 2026-12-22) -----------------------------------
+// Split the current panel into two halves. "vertical" cuts
+// with a vertical line (left / right halves, edge midpoints
+// of the top and bottom edges joined); "horizontal" cuts
+// with a horizontal line (top / bottom halves). Works on a
+// general quad by interpolating the edge midpoints, so a
+// slanted frame splits along its own shape. Layers are
+// duplicated independently into both halves at unchanged
+// page coordinates — each half's frame clips its composite,
+// so the picture continues across the cut. Local-asset
+// independence (blob copy) is the caller's job: pass a
+// layer duplicator that remaps asset ids.
+export type PanelSplitDirection = "vertical" | "horizontal";
+
+export function splitPanel(
+  panel: PanelGroup,
+  direction: PanelSplitDirection,
+  idGen: IdGen = defaultIdGen,
+  duplicate: (layer: Layer) => Layer = (l) => duplicateLayer(l, idGen),
+): [PanelGroup, PanelGroup] {
+  const [tl, tr, br, bl] = panel.frame.points;
+  const mid = (a: QuadPoint, b: QuadPoint): QuadPoint => ({
+    x: Math.round((a.x + b.x) / 2),
+    y: Math.round((a.y + b.y) / 2),
+  });
+  const pointsA: LayerQuad =
+    direction === "vertical"
+      ? [tl, mid(tl, tr), mid(bl, br), bl]
+      : [tl, tr, mid(tr, br), mid(tl, bl)];
+  const pointsB: LayerQuad =
+    direction === "vertical"
+      ? [mid(tl, tr), tr, br, mid(bl, br)]
+      : [mid(tl, bl), mid(tr, br), br, bl];
+  const half = (points: LayerQuad, keepId: boolean): PanelGroup => ({
+    id: keepId ? panel.id : idGen("panel"),
+    frame: { points, style: panel.frame.style },
+    layers: panel.layers.map(duplicate),
+    contentVersion: panel.contentVersion + 1,
+  });
+  return [half(pointsA, true), half(pointsB, false)];
+}
+
+// Replace a panel with its two split halves, in place, so
+// paint order against neighbouring panels is preserved.
+export function splitPanelInPage(
+  page: MangaPage,
+  panelId: string,
+  direction: PanelSplitDirection,
+  idGen: IdGen = defaultIdGen,
+  duplicate?: (layer: Layer) => Layer,
+): MangaPage {
+  const index = page.panels.findIndex((p) => p.id === panelId);
+  if (index < 0) return page;
+  const [a, b] = splitPanel(page.panels[index] as PanelGroup, direction, idGen, duplicate);
+  return {
+    ...page,
+    panels: [...page.panels.slice(0, index), a, b, ...page.panels.slice(index + 1)],
+  };
+}
+
 // --- page / document edits (immutable) -------------------------------
 
 export function canAddLayer(panel: PanelGroup): boolean {

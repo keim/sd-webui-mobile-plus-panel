@@ -18,20 +18,26 @@ import {
 } from "../geometry";
 import {
   addPanel,
+  canAddLayer,
+  coverAffine,
   createDocument,
-  createDocumentFromServerImage,
+  createLocalImageLayer,
   createPanel,
+  createServerImageLayer,
+  duplicateLayer,
   duplicatePanel,
   frameBBox,
   removePanel,
   replacePage,
   replacePanel,
+  splitPanelInPage,
   translatePanel,
   withFramePoints,
   type Layer,
   type MangaDocument,
   type MangaPage,
   type PanelGroup,
+  type PanelSplitDirection,
   type ServerImageRef,
 } from "./model";
 import {
@@ -265,7 +271,12 @@ export function MangaPane(props: {
   const [doc, setDoc] = useState<MangaDocument | null>(null);
   const [selectedPanelId, setSelectedPanelId] = useState<string | null>(null);
   const [pageIndex, setPageIndex] = useState(0);
-  const [importOpen, setImportOpen] = useState(false);
+  // Bottom capsule tool (keim 2026-12-22): same exclusive
+  // toggle format as the process pane's bottom capsule.
+  const [tool, setTool] = useState<
+    "newPanel" | "split" | "image" | "json" | "save" | null
+  >(null);
+  const [downloadName, setDownloadName] = useState("");
   const [importText, setImportText] = useState("");
   const [importMessage, setImportMessage] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
@@ -457,31 +468,6 @@ export function MangaPane(props: {
     setSelectedPanelId(null);
   };
 
-  const newDocumentFromCurrentImage = async () => {
-    const current = props.currentImage;
-    if (!current) return;
-    if (!confirmReplaceTemporary()) return;
-    let naturalWidth = 768;
-    let naturalHeight = 768;
-    if (current.imageUrl) {
-      const img = await loadImage(current.imageUrl);
-      if (img && img.naturalWidth > 0) {
-        naturalWidth = img.naturalWidth;
-        naturalHeight = img.naturalHeight;
-      }
-    }
-    const next = createDocumentFromServerImage(
-      current.name || "無題の漫画",
-      current.ref,
-      current.imageUrl,
-      naturalWidth,
-      naturalHeight,
-    );
-    setPageIndex(0);
-    setDoc(next);
-    setSelectedPanelId(next.pages[0]?.panels[0]?.id ?? null);
-  };
-
   const addNewPanel = () => {
     if (!page) return;
     const n = page.panels.length;
@@ -507,6 +493,136 @@ export function MangaPane(props: {
     if (!page || !selectedPanel) return;
     updatePage(removePanel(page, selectedPanel.id));
     setSelectedPanelId(null);
+  };
+
+  // Capsule tool selection, process-pane format: selecting
+  // opens its popup, selecting again closes it. 新規コマ
+  // also adds a panel on the opening tap (approved plan);
+  // its popup carries add-more / duplicate / delete.
+  const selectTool = (next: typeof tool) => {
+    if (tool === next) {
+      setTool(null);
+      return;
+    }
+    if (next === "newPanel") {
+      if (!page) {
+        const fresh = createDocument("無題の漫画");
+        const panel = createPanel({
+          minX: 144, minY: 144,
+          maxX: fresh.pages[0]!.width - 144, maxY: 640,
+        });
+        setDoc(replacePage(fresh, addPanel(fresh.pages[0]!, panel)));
+        setPageIndex(0);
+        setSelectedPanelId(panel.id);
+      } else {
+        addNewPanel();
+      }
+    }
+    if (next === "save" && doc && !downloadName) {
+      setDownloadName(
+        `${(doc.title || "manga").trim()}-p${pageIndex + 1}`,
+      );
+    }
+    setTool(next);
+  };
+
+  // Panel split (keim 2026-12-22): current panel halved,
+  // layers duplicated independently into both halves. Local
+  // asset blobs are copied to fresh asset ids so editing one
+  // half never touches the other; server references are
+  // duplicated as references (affine edits stay independent,
+  // a pixel edit transitions only that half to a local asset).
+  const splitSelectedPanel = async (direction: PanelSplitDirection) => {
+    if (!page || !selectedPanel) return;
+    const assetCopies = new Map<string, string>();
+    for (const layer of selectedPanel.layers) {
+      if (layer.kind === "image" && layer.source.type === "local") {
+        const blob = await getAssetLocal(layer.source.assetId).catch(() => null);
+        if (blob) {
+          const copyId = `${layer.source.assetId}-split-${Date.now().toString(36)}-${assetCopies.size}`;
+          await putAssetLocal(copyId, blob).catch(() => {});
+          assetCopies.set(layer.source.assetId, copyId);
+        }
+      }
+    }
+    let copyIndex = 0;
+    const duplicate = (layer: Layer): Layer => {
+      const copy = duplicateLayer(layer);
+      copyIndex += 1;
+      // Second half's local assets point at the copied blobs.
+      if (
+        copyIndex > selectedPanel.layers.length &&
+        copy.kind === "image" &&
+        copy.source.type === "local"
+      ) {
+        const copied = assetCopies.get(copy.source.assetId);
+        if (copied) copy.source = { ...copy.source, assetId: copied };
+      }
+      return copy;
+    };
+    updatePage(splitPanelInPage(page, selectedPanel.id, direction, undefined, duplicate));
+    setTool(null);
+  };
+
+  // Image placement (approved plan): into the selected panel
+  // as a new top layer, or a fresh panel when none selected.
+  const placeImageLayer = (layer: Layer) => {
+    if (!page) return;
+    if (selectedPanel && canAddLayer(selectedPanel)) {
+      updatePage(replacePanel(page, {
+        ...selectedPanel,
+        layers: [...selectedPanel.layers, layer],
+        contentVersion: selectedPanel.contentVersion + 1,
+      }));
+    } else if (selectedPanel) {
+      setImportMessage("レイヤー上限（10枚）に達しています。");
+      return;
+    } else {
+      const panel = createPanel({
+        minX: 48, minY: 48, maxX: page.width - 48, maxY: page.height - 48,
+      });
+      updatePage(addPanel(page, { ...panel, layers: [layer] }));
+      setSelectedPanelId(panel.id);
+    }
+    setTool(null);
+  };
+
+  const targetRect = () =>
+    selectedPanel
+      ? frameBBox(selectedPanel.frame)
+      : { minX: 48, minY: 48, maxX: (page?.width ?? 1088) - 48, maxY: (page?.height ?? 1472) - 48 };
+
+  const placeCurrentImage = async () => {
+    const current = props.currentImage;
+    if (!current || !page) return;
+    let naturalWidth = 768;
+    let naturalHeight = 768;
+    if (current.imageUrl) {
+      const img = await loadImage(current.imageUrl);
+      if (img && img.naturalWidth > 0) {
+        naturalWidth = img.naturalWidth;
+        naturalHeight = img.naturalHeight;
+      }
+    }
+    placeImageLayer(createServerImageLayer(
+      current.ref, current.imageUrl, naturalWidth, naturalHeight,
+      coverAffine(naturalWidth, naturalHeight, targetRect()),
+    ));
+  };
+
+  const placeImageFile = async (file: File) => {
+    if (!page) return;
+    const url = URL.createObjectURL(file);
+    const img = await loadImage(url);
+    const naturalWidth = img?.naturalWidth || 768;
+    const naturalHeight = img?.naturalHeight || 768;
+    const assetId = `asset-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+    await putAssetLocal(assetId, file).catch(() => {});
+    placeImageLayer(createLocalImageLayer(
+      assetId, naturalWidth, naturalHeight,
+      coverAffine(naturalWidth, naturalHeight, targetRect()),
+      undefined, file.name || "画像",
+    ));
   };
 
   // Display scale (display px per page px) for the common
@@ -784,7 +900,7 @@ export function MangaPane(props: {
       setDoc(imported);
       setPageIndex(0);
       setSelectedPanelId(null);
-      setImportOpen(false);
+      setTool(null);
       setImportText("");
       setImportMessage(
         warnings.length > 0
@@ -810,8 +926,10 @@ export function MangaPane(props: {
       );
       if (!blob) return;
       const base =
-        (doc.title || "manga").trim().replace(/[/\\]/g, "_") +
-        `-p${pageIndex + 1}`;
+        (downloadName.trim() ||
+          `${(doc.title || "manga").trim()}-p${pageIndex + 1}`)
+          .replace(/[/\\]/g, "_")
+          .replace(/\.(png|jpe?g)$/i, "");
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
@@ -1059,57 +1177,15 @@ export function MangaPane(props: {
           </button>
         </div>
       )}
+      {importMessage && (
+        <div role="status" data-manga-import-message="true" className="px-2 pb-2 text-sm text-[var(--text)]">
+          {importMessage}
+        </div>
+      )}
 
+      {/* Undo row (kept above the capsule, approved plan):
+          undo / redo / page navigation / dirty state. */}
       <div className="flex flex-wrap items-center gap-2 px-2 py-2">
-        <button
-          type="button"
-          aria-label="アーカイブへ保存"
-          disabled={!doc || saveState === "saving"}
-          onClick={() => void saveToArchive()}
-          className={toolbarButton}
-          style={{ height: "2.75rem", minHeight: "2.75rem" }}
-        >
-          {saveState === "saving" ? "保存中…" : "アーカイブ保存"}
-        </button>
-        <span
-          data-manga-dirty="true"
-          className="shrink-0 text-xs text-[var(--dim)]"
-        >
-          {!doc
-            ? ""
-            : currentDirty
-              ? "未送信（ローカル保持）"
-              : "アーカイブ保存済み"}
-        </span>
-        <button
-          type="button"
-          aria-label="生成JSONを取り込む"
-          onClick={() => setImportOpen((v) => !v)}
-          className={toolbarButton}
-          style={{ height: "2.75rem", minHeight: "2.75rem" }}
-        >
-          JSON取り込み
-        </button>
-        <button
-          type="button"
-          aria-label="ページをPNGで書き出し"
-          disabled={!doc || exporting}
-          onClick={() => void exportPage("png")}
-          className={toolbarButton}
-          style={{ height: "2.75rem", minHeight: "2.75rem" }}
-        >
-          PNG書き出し
-        </button>
-        <button
-          type="button"
-          aria-label="ページをJPGで書き出し"
-          disabled={!doc || exporting}
-          onClick={() => void exportPage("jpg")}
-          className={toolbarButton}
-          style={{ height: "2.75rem", minHeight: "2.75rem" }}
-        >
-          JPG書き出し
-        </button>
         <button
           type="button"
           aria-label="元に戻す"
@@ -1157,118 +1233,270 @@ export function MangaPane(props: {
             </button>
           </>
         )}
+        <span
+          data-manga-dirty="true"
+          className="shrink-0 text-xs text-[var(--dim)]"
+        >
+          {!doc
+            ? ""
+            : currentDirty
+              ? "未送信（ローカル保持）"
+              : "アーカイブ保存済み"}
+        </span>
+        <span data-manga-panel-count="true" className="ml-auto text-xs text-[var(--dim)]">
+          {page ? `${page.panels.length}コマ` : ""}
+        </span>
       </div>
-      {importOpen && (
-        <div className="grid gap-2 px-2 pb-2">
-          <textarea
-            aria-label="生成JSON入力"
-            value={importText}
-            onChange={(e) => setImportText(e.target.value)}
-            rows={6}
-            placeholder="生成JSON v1を貼り付け"
-            className="w-full border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-xs text-[var(--text)]"
-          />
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              aria-label="生成JSONを取り込み実行"
-              disabled={!importText.trim()}
-              onClick={doImport}
-              className={toolbarButton}
-              style={{ height: "2.75rem", minHeight: "2.75rem" }}
-            >
-              取り込む
-            </button>
-            <label className={toolbarButton} style={{ height: "2.75rem", minHeight: "2.75rem" }}>
-              ファイル選択
+
+      {/* Bottom capsule (keim 2026-12-22): 1 row x 7 columns,
+          same format as the process pane's bottom capsule —
+          floating pill, 3rem round icon buttons, exclusive
+          toggle, popups above it in the process popup format
+          (full-width bar at bottom 4.25rem). Columns:
+          新規コマ / コマ分割 / 画像読み込み / 空白 /
+          json読み込み / ファイル保存 / コマ編集. */}
+      <div className="relative" style={{ height: "4.25rem" }}>
+        {tool === "newPanel" && (
+          <div
+            className="absolute inset-x-0 z-20 grid border-t bg-[var(--surface)]"
+            role="group"
+            aria-label="新規コマパネル"
+            style={{ bottom: "4.25rem", gridTemplateColumns: "1fr 1fr 1fr" }}
+          >
+            <button type="button" aria-label="コマを追加" disabled={!page}
+              onClick={addNewPanel}
+              className="flex items-center justify-center px-1 py-0 text-xs font-semibold disabled:opacity-40"
+              style={{ minHeight: "3.25rem" }}>コマ追加</button>
+            <button type="button" aria-label="コマを複写" disabled={!selectedPanel}
+              onClick={duplicateSelectedPanel}
+              className="flex items-center justify-center px-1 py-0 text-xs font-semibold disabled:opacity-40"
+              style={{ minHeight: "3.25rem" }}>複写</button>
+            <button type="button" aria-label="コマを削除" disabled={!selectedPanel}
+              onClick={deleteSelectedPanel}
+              className="flex items-center justify-center px-1 py-0 text-xs font-semibold disabled:opacity-40"
+              style={{ minHeight: "3.25rem" }}>削除</button>
+          </div>
+        )}
+        {tool === "split" && (
+          <div
+            className="absolute inset-x-0 z-20 grid border-t bg-[var(--surface)]"
+            role="group"
+            aria-label="コマ分割パネル"
+            style={{ bottom: "4.25rem", gridTemplateColumns: "1fr 1fr" }}
+          >
+            <button type="button" aria-label="コマを縦分割" disabled={!selectedPanel}
+              onClick={() => void splitSelectedPanel("vertical")}
+              className="flex items-center justify-center px-1 py-0 text-xs font-semibold disabled:opacity-40"
+              style={{ minHeight: "3.25rem" }}>縦分割</button>
+            <button type="button" aria-label="コマを横分割" disabled={!selectedPanel}
+              onClick={() => void splitSelectedPanel("horizontal")}
+              className="flex items-center justify-center px-1 py-0 text-xs font-semibold disabled:opacity-40"
+              style={{ minHeight: "3.25rem" }}>横分割</button>
+          </div>
+        )}
+        {tool === "image" && (
+          <div
+            className="absolute inset-x-0 z-20 grid border-t bg-[var(--surface)]"
+            role="group"
+            aria-label="画像読み込みパネル"
+            style={{ bottom: "4.25rem", gridTemplateColumns: "1fr 1fr" }}
+          >
+            <button type="button" aria-label="現在の画像を配置"
+              disabled={!props.currentImage || !page}
+              onClick={() => void placeCurrentImage()}
+              className="flex items-center justify-center px-1 py-0 text-xs font-semibold disabled:opacity-40"
+              style={{ minHeight: "3.25rem" }}>現在の画像を配置</button>
+            <label className="flex items-center justify-center px-1 py-0 text-xs font-semibold"
+              style={{ minHeight: "3.25rem" }}>
+              ファイルから配置
               <input
                 type="file"
-                accept="application/json,.json"
-                aria-label="生成JSONファイル選択"
+                accept="image/*"
+                aria-label="画像ファイル選択"
                 className="hidden"
                 onChange={(e) => {
                   const f = e.target.files?.[0];
-                  if (f) void f.text().then(setImportText);
+                  if (f) void placeImageFile(f);
                 }}
               />
             </label>
           </div>
-        </div>
-      )}
-      {importMessage && (
-        <div role="status" data-manga-import-message="true" className="px-2 pb-2 text-sm text-[var(--text)]">
-          {importMessage}
-        </div>
-      )}
-
-      <div className="flex items-center gap-2 px-2 py-2">
-        <button
-          type="button"
-          aria-label="新規ドキュメント（空）"
-          onClick={newEmptyDocument}
-          className={toolbarButton}
-          style={{ height: "2.75rem", minHeight: "2.75rem" }}
-        >
-          新規（空）
-        </button>
-        <button
-          type="button"
-          aria-label="現在の画像から新規"
-          disabled={!props.currentImage}
-          onClick={() => void newDocumentFromCurrentImage()}
-          className={toolbarButton}
-          style={{ height: "2.75rem", minHeight: "2.75rem" }}
-        >
-          現在の画像から
-        </button>
-        <button
-          type="button"
-          aria-label="コマを追加"
-          disabled={!page}
-          onClick={addNewPanel}
-          className={toolbarButton}
-          style={{ height: "2.75rem", minHeight: "2.75rem" }}
-        >
-          コマ追加
-        </button>
-        <button
-          type="button"
-          aria-label="コマ編集"
-          disabled={!selectedPanel || !doc}
-          onClick={() => {
-            if (doc && selectedPanel) {
-              flushPendingSave();
-              props.onEditPanel(doc, selectedPanel);
-            }
+        )}
+        {tool === "json" && (
+          <div
+            className="absolute inset-x-0 z-20 grid gap-2 border-t bg-[var(--surface)] px-2 py-2"
+            role="group"
+            aria-label="json読み込みパネル"
+            style={{ bottom: "4.25rem" }}
+          >
+            <textarea
+              aria-label="生成JSON入力"
+              value={importText}
+              onChange={(e) => setImportText(e.target.value)}
+              rows={6}
+              placeholder="生成JSON v1を貼り付け"
+              className="w-full border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-xs text-[var(--text)]"
+            />
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                aria-label="生成JSONを取り込み実行"
+                disabled={!importText.trim()}
+                onClick={doImport}
+                className={toolbarButton}
+                style={{ height: "2.75rem", minHeight: "2.75rem" }}
+              >
+                取り込む
+              </button>
+              <label className={toolbarButton} style={{ height: "2.75rem", minHeight: "2.75rem" }}>
+                ファイル選択
+                <input
+                  type="file"
+                  accept="application/json,.json"
+                  aria-label="生成JSONファイル選択"
+                  className="hidden"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (f) void f.text().then(setImportText);
+                  }}
+                />
+              </label>
+            </div>
+          </div>
+        )}
+        {tool === "save" && (
+          <div
+            className="absolute inset-x-0 z-20 grid border-t bg-[var(--surface)]"
+            role="group"
+            aria-label="ファイル保存パネル"
+            style={{
+              bottom: "4.25rem",
+              gridTemplateColumns: "3fr 1fr 1fr 1.4fr",
+            }}
+          >
+            <input
+              type="text"
+              aria-label="ダウンロード名"
+              value={downloadName}
+              onChange={(e) => setDownloadName(e.target.value)}
+              className="min-w-0 border border-[var(--border)] bg-[var(--surface)] px-2 text-sm rounded-[var(--radius)]"
+              style={{ minHeight: "2.25rem", margin: "0.5rem 0.25rem 0.5rem 0.5rem" }}
+            />
+            <button
+              type="button"
+              aria-label="ページをPNGで書き出し"
+              disabled={!doc || exporting}
+              onClick={() => void exportPage("png")}
+              className="flex items-center justify-center px-1 py-0 text-xs font-semibold disabled:opacity-40"
+              style={{ minHeight: "3.25rem" }}
+            >
+              PNG
+            </button>
+            <button
+              type="button"
+              aria-label="ページをJPGで書き出し"
+              disabled={!doc || exporting}
+              onClick={() => void exportPage("jpg")}
+              className="flex items-center justify-center px-1 py-0 text-xs font-semibold disabled:opacity-40"
+              style={{ minHeight: "3.25rem" }}
+            >
+              JPG
+            </button>
+            <button
+              type="button"
+              aria-label="アーカイブへ保存"
+              disabled={!doc || saveState === "saving"}
+              onClick={() => void saveToArchive()}
+              className="flex items-center justify-center px-1 py-0 text-xs font-semibold disabled:opacity-40"
+              style={{ minHeight: "3.25rem" }}
+            >
+              {saveState === "saving" ? "保存中…" : "アーカイブ"}
+            </button>
+          </div>
+        )}
+        <div
+          role="group"
+          aria-label="漫画メニュー"
+          className="absolute left-1/2 z-10 flex -translate-x-1/2 items-center gap-1 rounded-full border border-[var(--border)] bg-[var(--surface)] px-1 shadow-lg"
+          style={{
+            bottom: "calc(0.5rem + env(safe-area-inset-bottom))",
+            height: "3.375rem",
           }}
-          className={toolbarButton}
-          style={{ height: "2.75rem", minHeight: "2.75rem" }}
         >
-          コマ編集
-        </button>
-        <button
-          type="button"
-          aria-label="コマを複写"
-          disabled={!selectedPanel}
-          onClick={duplicateSelectedPanel}
-          className={toolbarButton}
-          style={{ height: "2.75rem", minHeight: "2.75rem" }}
-        >
-          複写
-        </button>
-        <button
-          type="button"
-          aria-label="コマを削除"
-          disabled={!selectedPanel}
-          onClick={deleteSelectedPanel}
-          className={toolbarButton}
-          style={{ height: "2.75rem", minHeight: "2.75rem" }}
-        >
-          削除
-        </button>
-        <span data-manga-panel-count="true" className="ml-auto text-xs text-[var(--dim)]">
-          {page ? `${page.panels.length}コマ` : ""}
-        </span>
+          {(
+            [
+              ["newPanel", "新規コマ", "M4 4h16v16H4zM12 9v6M9 12h6"],
+              ["split", "コマ分割", "M4 4h16v16H4zM12 4v16"],
+              ["image", "画像読み込み", "M4 5h16v14H4zM4 16l5-5 3 3 3-3 5 5M9 9h.01"],
+            ] as const
+          ).map(([key, label, d]) => (
+            <button
+              key={key}
+              type="button"
+              aria-label={label}
+              aria-pressed={tool === key}
+              onClick={() => selectTool(key)}
+              className="flex items-center justify-center rounded-full disabled:opacity-50"
+              style={{
+                width: "3rem",
+                height: "3rem",
+                ...(tool === key
+                  ? { backgroundColor: "var(--accent)", color: "var(--accent-text)" }
+                  : {}),
+              }}
+            >
+              <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d={d} />
+              </svg>
+            </button>
+          ))}
+          <div aria-hidden="true" style={{ width: "3rem", height: "3rem" }} />
+          {(
+            [
+              ["json", "json読み込み", "M8 4c-2 0-3 1-3 3v3c0 1-1 2-2 2 1 0 2 1 2 2v3c0 2 1 3 3 3M16 4c2 0 3 1 3 3v3c0 1 1 2 2 2-1 0-2 1-2 2v3c0 2-1 3-3 3"],
+              ["save", "ファイル保存", "M12 4v11M7 11l5 5 5-5M4 20h16"],
+            ] as const
+          ).map(([key, label, d]) => (
+            <button
+              key={key}
+              type="button"
+              aria-label={label}
+              aria-pressed={tool === key}
+              onClick={() => selectTool(key)}
+              className="flex items-center justify-center rounded-full disabled:opacity-50"
+              style={{
+                width: "3rem",
+                height: "3rem",
+                ...(tool === key
+                  ? { backgroundColor: "var(--accent)", color: "var(--accent-text)" }
+                  : {}),
+              }}
+            >
+              <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d={d} />
+              </svg>
+            </button>
+          ))}
+          <button
+            type="button"
+            aria-label="コマ編集"
+            aria-pressed={false}
+            disabled={!selectedPanel || !doc}
+            onClick={() => {
+              if (doc && selectedPanel) {
+                flushPendingSave();
+                props.onEditPanel(doc, selectedPanel);
+              }
+            }}
+            className="flex items-center justify-center rounded-full disabled:opacity-50"
+            style={{ width: "3rem", height: "3rem" }}
+          >
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z" />
+              <path d="m15 5 4 4" />
+            </svg>
+          </button>
+        </div>
       </div>
     </section>
   );
