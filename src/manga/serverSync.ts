@@ -1,9 +1,8 @@
-// Explicit server save / load for manga documents (phase 4,
-// keim 2026-12-21). Nothing here runs automatically: the manga
-// pane calls these only from explicit user actions (save
-// button / server list / open / delete), so editing makes no
-// server requests and bandwidth stays off the mobile link
-// until the user asks.
+// Explicit archive save / load for the temporary manga page
+// (keim 2026-12-22: server save is unified into the archive;
+// the manga-document server store is gone). Nothing here runs
+// automatically: only explicit user actions call these, so
+// editing makes no server requests.
 //
 // Upload shape judgment: dirty local assets ride as base64 in
 // the existing action JSON (+33% bytes) instead of a separate
@@ -51,16 +50,12 @@ export type ServerSaveResult = {
 };
 
 export type ServerSaveOptions = {
-  // "page" writes the standalone archive page folder
-  // (files/pages/<id>/page.json); default is the document
-  // folder (files/manga/<id>/struct.json).
-  target?: "document" | "page";
   displayBase64?: string;
   thumbBase64?: string;
   composites?: { panelId: string; dataBase64: string }[];
 };
 
-export async function saveDocumentToServer(
+export async function savePageToArchive(
   doc: MangaDocument,
   alreadyUploaded: string[],
   options: ServerSaveOptions = {},
@@ -103,9 +98,7 @@ export async function saveDocumentToServer(
       thumbBase64 ??= dataBase64;
     }
   }
-  const saveAction =
-    options.target === "page" ? api.saveArchivePage : api.saveMangaDocument;
-  let res = await saveAction({
+  let res = await api.saveArchivePage({
     document: doc,
     assets,
     composites,
@@ -139,7 +132,7 @@ export async function saveDocumentToServer(
         dataBase64: await blobToBase64(blob),
       });
     }
-    res = await saveAction({
+    res = await api.saveArchivePage({
       document: doc,
       assets,
       composites,
@@ -158,20 +151,6 @@ export async function saveDocumentToServer(
     uploadedAssetIds: localAssetIds,
     copied: res.copied ?? [],
     uploaded: res.uploaded ?? [],
-  };
-}
-
-export async function loadDocumentFromServer(id: string): Promise<{
-  doc: MangaDocument;
-  composites: { panelId: string; url: string; version: number }[];
-}> {
-  const res = await api.loadMangaDocument({ id });
-  if (!res.ok || !res.document) {
-    throw new Error(res.error ?? "ドキュメントを開けませんでした。");
-  }
-  return {
-    doc: migrateDocument(res.document as MangaDocument),
-    composites: res.composites ?? [],
   };
 }
 

@@ -268,13 +268,6 @@ export interface SaveImageResponse {
   pageId?: string;
 }
 
-export interface MangaDocumentListItem {
-  id: string;
-  title: string;
-  updatedAt: number | string | null;
-  thumbUrl: string | null;
-}
-
 export interface Actions {
   getWordDictionary: {
     request: Record<string, never>;
@@ -606,48 +599,6 @@ export interface Actions {
         sizeKB: number;
       }[];
     };
-  };
-  // Manga server save (phase 4): explicit save only. Assets
-  // ride as base64 in the action JSON (dirty local assets
-  // only; server-reference layers are copied server-side).
-  saveMangaDocument: {
-    request: {
-      document: unknown;
-      assets: { panelId: string; layerId: string; dataBase64: string }[];
-      composites?: { panelId: string; dataBase64: string }[];
-      thumbBase64?: string;
-      displayBase64?: string;
-    };
-    response: {
-      ok: boolean;
-      error?: string;
-      docId?: string;
-      savedAt?: string;
-      copied?: string[];
-      uploaded?: string[];
-      missing?: {
-        panelId: string;
-        layerId: string;
-        ref: { kind: string; id: number } | null;
-      }[];
-    };
-  };
-  listMangaDocuments: {
-    request: Record<string, never>;
-    response: { items: MangaDocumentListItem[] };
-  };
-  loadMangaDocument: {
-    request: { id: string };
-    response: {
-      ok: boolean;
-      error?: string;
-      document?: unknown;
-      composites?: { panelId: string; url: string; version: number }[];
-    };
-  };
-  deleteMangaDocument: {
-    request: { id: string };
-    response: { ok: boolean; error?: string; deleted?: number };
   };
   startCivitaiImport: {
     request: { versionId: number };

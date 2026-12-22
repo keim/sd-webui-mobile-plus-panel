@@ -1,11 +1,13 @@
-// Browser-local manga storage (phase 0, keim 2026-12-21).
+// Browser-local manga storage (phase 0, keim 2026-12-21;
+// single temporary page, keim 2026-12-22).
 //
-// The local copy is the working truth: the document (struct
-// equivalent) and local-asset layer bitmaps live in IndexedDB,
-// and nothing is sent to the server while editing. The server
-// folder is a snapshot written only on explicit save at pane
-// exit (phase 4); `dirty` here means "local is newer than the
-// last explicit server save" and drives the unsaved indicator.
+// The local copy is the working truth, but only ONE temporary
+// page is kept locally: saving replaces whatever page held the
+// slot before. The store shape stays document-shaped so a
+// future local manga-document store can reuse it. Nothing is
+// sent to the server while editing; the archive page folder is
+// a snapshot written only on explicit archive save, and
+// `dirty` means "local is newer than that snapshot".
 import { migrateDocument, type MangaDocument } from "./model";
 
 const DB_NAME = "mobile-plus-manga";
@@ -111,10 +113,18 @@ export async function saveDocumentLocal(
     savedAt: Date.now(),
     uploadedAssetIds: existing?.uploadedAssetIds,
   };
+  // Single temporary slot: drop every other locally stored
+  // page/document before writing this one.
+  const all = await listDocumentsLocal().catch(() => []);
+  for (const other of all) {
+    if (other.doc.id !== doc.id) {
+      await tx(DOC_STORE, "readwrite", (s) => s.delete(other.doc.id));
+    }
+  }
   await tx(DOC_STORE, "readwrite", (s) => s.put(record));
 }
 
-// After a successful explicit server save: clear the unsent
+// After a successful explicit archive save: clear the unsent
 // flag and remember which local assets the server now holds.
 export async function markDocumentServerSaved(
   id: string,
@@ -147,6 +157,19 @@ export async function listDocumentsLocal(): Promise<StoredDocument[]> {
   return all
     .map((r) => ({ ...r, doc: migrateDocument(r.doc) }))
     .sort((a, b) => b.doc.updatedAt - a.doc.updatedAt);
+}
+
+// The one temporary local page (most recent wins; older
+// records from the multi-document era are pruned on load).
+export async function loadTemporaryDocumentLocal(): Promise<StoredDocument | null> {
+  const all = await listDocumentsLocal().catch(() => []);
+  const [first, ...rest] = all;
+  for (const other of rest) {
+    await tx(DOC_STORE, "readwrite", (s) => s.delete(other.doc.id)).catch(
+      () => {},
+    );
+  }
+  return first ?? null;
 }
 
 export async function deleteDocumentLocal(id: string): Promise<void> {

@@ -78,7 +78,7 @@ import {
 } from "./manga/localStore";
 import {
   loadArchivePageFromServer,
-  saveDocumentToServer,
+  savePageToArchive,
 } from "./manga/serverSync";
 import { useProcessLogic } from "./process/logic";
 import {
@@ -1699,18 +1699,17 @@ export function App() {
     docId: string,
     panelId: string,
     layer: ImageLayer,
-    storage?: "page" | "document",
   ): Promise<HTMLCanvasElement | null> {
     let url: string | null = null;
     let objectUrl: string | null = null;
     if (layer.source.type === "server") {
       url = layer.source.imageUrl;
     } else if (layer.source.type === "file") {
-      // Lazy fetch from the server document folder, only when
+      // Lazy fetch from the archive page folder, only when
       // the panel is expanded for editing.
       url =
         layer.source.imageUrl ??
-        `files/${storage === "page" ? "pages" : "manga"}/${docId}/${panelId}/${layer.source.file}` +
+        `files/pages/${docId}/${panelId}/${layer.source.file}` +
           `?v=${layer.contentVersion}`;
     } else {
       const blob = await getAssetLocal(layer.source.assetId).catch(() => null);
@@ -1746,7 +1745,7 @@ export function App() {
     const expandLayers = panel.layers;
     const canvases = await Promise.all(
       expandLayers.map((l) =>
-        l.kind === "image" ? loadMangaLayerCanvas(doc.id, panel.id, l, doc.storage) : Promise.resolve(null),
+        l.kind === "image" ? loadMangaLayerCanvas(doc.id, panel.id, l) : Promise.resolve(null),
       ),
     );
     const order: number[] = [];
@@ -7147,9 +7146,8 @@ export function App() {
       const compositePng = composite
         ? (composite.toDataURL("image/png").split(",")[1] ?? undefined)
         : undefined;
-      await saveDocumentLocal(doc, false).catch(() => {});
-      await saveDocumentToServer(doc, [], {
-        target: "page",
+      // Archive only: the temporary local page is not touched.
+      await savePageToArchive(doc, [], {
         displayBase64: jpeg(1280, 0.82),
         thumbBase64: jpeg(128, 0.8),
         composites: compositePng
@@ -9036,8 +9034,8 @@ export function App() {
   });
 
   // Open an archive page in the manga pane (keim 2026-12-22,
-  // provisional): load page.json as a one-page document into
-  // the local store, then switch panes with it selected.
+  // provisional): load page.json into the single temporary
+  // local slot, then switch panes with it selected.
   const openArchivePage = async (pageId: string) => {
     try {
       const { doc } = await loadArchivePageFromServer(pageId);

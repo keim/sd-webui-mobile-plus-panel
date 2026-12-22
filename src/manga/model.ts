@@ -20,8 +20,8 @@
 //  6. Undo is page-wide document snapshots (later phase).
 //
 // Everything here is pure and JSON-serializable: the document
-// is what IndexedDB stores locally and what struct.json will
-// hold on the server. Composite bitmaps are a regenerable
+// is what IndexedDB stores locally and what page.json will
+// hold in the archive page.json. Composite bitmaps are a regenerable
 // cache and never part of the document.
 import {
   DRAW_LAYER_MAX,
@@ -49,13 +49,11 @@ export type MangaDocument = {
   // Generation-JSON v1 correspondence (optional): characters /
   // scenes / style stay owned by the generation side.
   sourceJsonRef?: string;
-  // Archive page (keim 2026-12-22): "page" documents are a
-  // single standalone page saved under files/pages/<id>/
-  // (page.json), not a document folder under files/manga/.
-  // Re-saving from the manga pane writes back to that page
-  // folder while the document stays one page; growing it to
-  // multiple pages saves as a manga document instead.
-  storage?: "page" | "document";
+  // Archive page (keim 2026-12-22): "page" means this single
+  // page is bound to a standalone archive folder under
+  // files/pages/<id>/ (page.json) and re-saving writes back
+  // there. Absent = not archived yet (local temporary page).
+  storage?: "page";
   archive?: {
     counter?: number;
     seed?: number;
@@ -135,8 +133,8 @@ export type ImageLayerSource =
       type: "file";
       file: string;
       sourceRef: ServerImageRef | null;
-      // Display URL supplied by loadMangaDocument (not stored
-      // in struct.json; identity is doc/panel/file).
+      // Display URL supplied by loadArchivePage (not stored
+      // in page.json; identity is page/panel/file).
       imageUrl?: string | null;
     }
   | {

@@ -112,7 +112,6 @@ const state: Rec = {
   trashSeq: 1,
   promptHistory: [] as Rec[],
   promptHistorySeq: 1,
-  mangaDocs: new Map<string, Rec>(),
   nextJobId: 1,
   nextUploadId: 1,
   nextDownloadedId: 1,
@@ -1026,14 +1025,14 @@ const ACTIONS: Record<string, (args: Rec) => Promise<unknown>> = {
     }
     return { ok: true, deleted };
   },
-  // Manga server save (phase 4): mirrors the backend layout
-  // files/manga/<docId>/struct.json + <panelId>/layer-<id>.*
-  // in the mock file store; struct kept in state.mangaDocs.
-  saveMangaDocument: async (args) => {
+  // Archive page save: mirrors the backend layout
+  // files/pages/<pageId>/page.json + <panelId>/layer-<id>.*
+  // in the mock file store.
+  saveArchivePage: async (args) => {
     const doc = args.document;
-    const prefix = args._kind === "page" ? "pages" : "manga";
-    const store = args._kind === "page" ? state.archivePages : state.mangaDocs;
-    if (args._kind === "page" && (doc?.pages?.length ?? 0) !== 1) {
+    const prefix = "pages";
+    const store = state.archivePages;
+    if ((doc?.pages?.length ?? 0) !== 1) {
       return { ok: false, error: "アーカイブページは1ページでなければなりません。" };
     }
     const idRe = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
@@ -1096,15 +1095,9 @@ const ACTIONS: Record<string, (args: Rec) => Promise<unknown>> = {
     store.set(doc.id, { struct, keys: [...new Set([...(prev?.keys ?? []), ...keys])] });
     return { ok: true, docId: doc.id, pageId: doc.id, savedAt: nowIso(), copied, uploaded };
   },
-  listMangaDocuments: async () => ({
-    items: [...state.mangaDocs.values()].map(({ struct }) => ({
-      id: struct.id, title: struct.title ?? "", updatedAt: struct.updatedAt ?? null,
-      thumbUrl: fileUrl(`manga/${struct.id}/thumb.jpg`),
-    })).sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0)),
-  }),
-  loadMangaDocument: async (args) => {
-    const prefix = args._kind === "page" ? "pages" : "manga";
-    const store = args._kind === "page" ? state.archivePages : state.mangaDocs;
+  loadArchivePage: async (args) => {
+    const prefix = "pages";
+    const store = state.archivePages;
     const entry = store.get(args.id);
     if (!entry) return { ok: false, error: "ドキュメントが見つかりません。" };
     const struct = JSON.parse(JSON.stringify(entry.struct));
@@ -1126,14 +1119,6 @@ const ACTIONS: Record<string, (args: Rec) => Promise<unknown>> = {
       }
     }
     return { ok: true, document: struct, composites };
-  },
-  deleteMangaDocument: async (args) => {
-    const store = args._kind === "page" ? state.archivePages : state.mangaDocs;
-    const entry = store.get(args.id);
-    if (!entry) return { ok: false, error: "ドキュメントが見つかりません。" };
-    for (const key of entry.keys) await deleteFile(key);
-    store.delete(args.id);
-    return { ok: true, deleted: 1 };
   },
 
   // Archive pages (keim 2026-12-22): standalone one-page
@@ -1191,8 +1176,6 @@ const ACTIONS: Record<string, (args: Rec) => Promise<unknown>> = {
     items: [...state.archivePages.values()].map(archivePageView)
       .sort((a, b) => String(b.updatedAt ?? "").localeCompare(String(a.updatedAt ?? ""))),
   }),
-  loadArchivePage: async (args) => ACTIONS.loadMangaDocument!({ ...args, _kind: "page" }),
-  saveArchivePage: async (args) => ACTIONS.saveMangaDocument!({ ...args, _kind: "page" }),
   deleteArchivePages: async (args) => {
     let deleted = 0;
     for (const id of args.ids ?? []) {
