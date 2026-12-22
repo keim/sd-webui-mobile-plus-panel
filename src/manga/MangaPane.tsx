@@ -783,7 +783,8 @@ export function MangaPane(props: {
       return copy;
     };
     updatePage(splitLeafInPage(page, selectedPanel.id, direction, undefined, duplicate));
-    setTool(null);
+    // The split popup stays open until another tool is
+    // selected (keim 2026-12-22), including after a split.
   };
 
   // Split deletion = merge (keim 2026-12-22): layers of the
@@ -1419,14 +1420,16 @@ export function MangaPane(props: {
                     points={pts}
                     fill={composite ? "transparent" : "rgba(128,128,128,0.08)"}
                     stroke={
-                      panel.frame.style === "none"
-                        ? "transparent"
-                        : selected
-                          ? "var(--accent)"
+                      selected
+                        ? "#ff0000"
+                        : panel.frame.style === "none"
+                          ? "transparent"
                           : "#000000"
                     }
                     strokeWidth={
-                      pageSettingsOf(page).frameWidthPx + (selected ? 2 : 0)
+                      selected
+                        ? Math.max(pageSettingsOf(page).frameWidthPx * 2, 2)
+                        : pageSettingsOf(page).frameWidthPx
                     }
                   />
                 </g>
@@ -1451,18 +1454,27 @@ export function MangaPane(props: {
                 split-tree leaves numbered by traversal. */}
             {page.splitTree &&
               computeSplitTree(page).leaves.map(({ leaf, points, order }) => {
-                const bb = frameBBox({ points, style: "normal" });
-                const r = 13 / Math.max(scale, 0.01);
-                const cx = bb.maxX - r - 4 / Math.max(scale, 0.01);
-                const cy = bb.minY + r + 4 / Math.max(scale, 0.01);
+                // Relative to the top-right vertex (not the
+                // bbox corner), 0.6x the former size
+                // (keim 2026-12-22).
+                const tr = points[1] as { x: number; y: number };
+                const r = (13 * 0.6) / Math.max(scale, 0.01);
+                const cx = tr.x - r - 4 / Math.max(scale, 0.01);
+                const cy = tr.y + r + 4 / Math.max(scale, 0.01);
                 return (
                   <g key={leaf.id} pointerEvents="none">
-                    <circle cx={cx} cy={cy} r={r} fill="rgba(0,0,0,0.65)" />
+                    <circle
+                      data-manga-order-badge={leaf.panelId}
+                      cx={cx}
+                      cy={cy}
+                      r={r}
+                      fill="rgba(0,0,0,0.65)"
+                    />
                     <text
                       data-manga-order={leaf.panelId}
                       x={cx}
                       y={cy}
-                      fontSize={15 / Math.max(scale, 0.01)}
+                      fontSize={(15 * 0.6) / Math.max(scale, 0.01)}
                       fill="#ffffff"
                       textAnchor="middle"
                       dominantBaseline="central"
@@ -1496,11 +1508,13 @@ export function MangaPane(props: {
                 return (
                   <g key={line.nodeId}>
                     <line
+                      data-manga-split-dash={line.nodeId}
                       x1={line.a.x}
                       y1={line.a.y}
                       x2={line.b.x}
                       y2={line.b.y}
                       stroke="var(--accent)"
+                      strokeOpacity={selectedLine ? 1 : 0.5}
                       strokeWidth={
                         (selectedLine ? 4 : 2.5) / Math.max(scale, 0.01)
                       }
@@ -1518,9 +1532,10 @@ export function MangaPane(props: {
                       style={{ cursor: line.dir === "vertical" ? "ew-resize" : "ns-resize" }}
                     />
                     <circle
+                      data-manga-split-center={line.nodeId}
                       cx={line.center.x}
                       cy={line.center.y}
-                      r={handleVisible / 2}
+                      r={handleVisible / (selectedLine ? 2 : 4)}
                       fill="var(--accent)"
                       stroke="#ffffff"
                       strokeWidth={2 / Math.max(scale, 0.01)}
@@ -1535,9 +1550,10 @@ export function MangaPane(props: {
                       style={{ cursor: "grab" }}
                     />
                     <circle
+                      data-manga-split-rotate-visible={line.nodeId}
                       cx={handle.x}
                       cy={handle.y}
-                      r={handleVisible / 2}
+                      r={handleVisible / (selectedLine ? 2 : 4)}
                       fill="#ffffff"
                       stroke="var(--accent)"
                       strokeWidth={2.5 / Math.max(scale, 0.01)}
@@ -1725,31 +1741,48 @@ export function MangaPane(props: {
             aria-label="コマ分割パネル"
             style={{ bottom: "4.25rem" }}
           >
-            <div className="grid" style={{ gridTemplateColumns: "1fr 1fr 1fr" }}>
-              <button type="button" aria-label="コマを縦分割" disabled={!selectedPanel}
-                onClick={() => void splitSelectedPanel("vertical")}
-                className="flex items-center justify-center px-1 py-0 text-xs font-semibold disabled:opacity-40"
-                style={{ minHeight: "3.25rem" }}>縦分割</button>
-              <button type="button" aria-label="コマを横分割" disabled={!selectedPanel}
-                onClick={() => void splitSelectedPanel("horizontal")}
-                className="flex items-center justify-center px-1 py-0 text-xs font-semibold disabled:opacity-40"
-                style={{ minHeight: "3.25rem" }}>横分割</button>
-              <button type="button" aria-label="分割を削除" disabled={!selectedSplitId}
-                onClick={mergeSelectedSplit}
-                className="flex items-center justify-center px-1 py-0 text-xs font-semibold disabled:opacity-40"
-                style={{ minHeight: "3.25rem" }}>分割削除</button>
-            </div>
-            {/* Bleed + frame style of the selected tree leaf
-                (keim 2026-12-22). */}
-            <div className="grid" style={{ gridTemplateColumns: "repeat(7, 1fr)" }}>
+            {/* Split popup (keim 2026-12-22): upper row
+                縦分割 / 横分割 / 分割解除 / コマ削除, lower row
+                断ち切り上・下・左・右 / 枠 (toggle). Every
+                button is icon + label at the process popup
+                size (3.25rem rows). The popup stays open
+                until another tool is selected. */}
+            <div className="grid" style={{ gridTemplateColumns: "repeat(4, 1fr)" }}>
               {(
                 [
-                  ["top", "断ち切り上", "上"],
-                  ["bottom", "断ち切り下", "下"],
-                  ["left", "断ち切り左", "左"],
-                  ["right", "断ち切り右", "右"],
+                  ["コマを縦分割", "縦分割", "M4 4h16v16H4zM12 4v16", !selectedPanel,
+                    () => void splitSelectedPanel("vertical")],
+                  ["コマを横分割", "横分割", "M4 4h16v16H4zM4 12h16", !selectedPanel,
+                    () => void splitSelectedPanel("horizontal")],
+                  ["分割解除", "分割解除",
+                    "M4 4h16v16H4zM9 9l3 3-3 3M15 9l-3 3 3 3", !selectedSplitId,
+                    mergeSelectedSplit],
+                  ["コマを削除", "コマ削除",
+                    "M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6",
+                    !selectedPanel, deleteSelectedPanel],
+                ] as [string, string, string, boolean, () => void][]
+              ).map(([label, text, d, disabled, onClick]) => (
+                <button key={label} type="button" aria-label={label}
+                  disabled={disabled}
+                  onClick={onClick}
+                  className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 disabled:opacity-40"
+                  style={{ minHeight: "3.25rem" }}>
+                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d={d} />
+                  </svg>
+                  <span className="text-[10px] font-semibold leading-none">{text}</span>
+                </button>
+              ))}
+            </div>
+            <div className="grid" style={{ gridTemplateColumns: "repeat(5, 1fr)" }}>
+              {(
+                [
+                  ["top", "断ち切り上", "M4 3h16M6 7h12v14H6z"],
+                  ["bottom", "断ち切り下", "M4 21h16M6 3h12v14H6z"],
+                  ["left", "断ち切り左", "M3 4v16M7 6h14v12H7z"],
+                  ["right", "断ち切り右", "M21 4v16M3 6h14v12H3z"],
                 ] as [keyof BleedSides, string, string][]
-              ).map(([side, label, text]) => {
+              ).map(([side, label, d]) => {
                 const leaf =
                   page?.splitTree && selectedPanel
                     ? computeSplitTree(page).leaves.find(
@@ -1765,46 +1798,56 @@ export function MangaPane(props: {
                       page && selectedPanel &&
                       updatePage(setLeafBleed(page, selectedPanel.id, side, !on))
                     }
-                    className="flex items-center justify-center px-1 py-0 text-xs font-semibold disabled:opacity-40"
+                    className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 disabled:opacity-40"
                     style={{
                       minHeight: "3.25rem",
                       ...(on
                         ? { backgroundColor: "var(--accent)", color: "var(--accent-text)" }
                         : {}),
-                    }}>{text}</button>
+                    }}>
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      <path d={d} />
+                    </svg>
+                    <span className="text-[10px] font-semibold leading-none">{label}</span>
+                  </button>
                 );
               })}
-              {(
-                [
-                  ["normal", "枠スタイル通常", "通常"],
-                  ["none", "枠スタイル枠無", "枠無"],
-                  ["cloud", "枠スタイル雲形", "雲形"],
-                ] as const
-              ).map(([style, label, text]) => {
+              {(() => {
                 const leaf =
                   page?.splitTree && selectedPanel
                     ? computeSplitTree(page).leaves.find(
                         (l) => l.leaf.panelId === selectedPanel.id,
                       )?.leaf
                     : undefined;
-                const on = (leaf?.style ?? "normal") === style;
+                const frameOn = (leaf?.style ?? "normal") !== "none";
                 return (
-                  <button key={style} type="button" aria-label={label}
-                    aria-pressed={!!leaf && on}
+                  <button type="button" aria-label="枠"
+                    aria-pressed={!!leaf && frameOn}
                     disabled={!leaf}
                     onClick={() =>
                       page && selectedPanel &&
-                      updatePage(setLeafStyle(page, selectedPanel.id, style))
+                      updatePage(
+                        setLeafStyle(
+                          page,
+                          selectedPanel.id,
+                          frameOn ? "none" : "normal",
+                        ),
+                      )
                     }
-                    className="flex items-center justify-center px-1 py-0 text-xs font-semibold disabled:opacity-40"
+                    className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 disabled:opacity-40"
                     style={{
                       minHeight: "3.25rem",
-                      ...(leaf && on
+                      ...(leaf && frameOn
                         ? { backgroundColor: "var(--accent)", color: "var(--accent-text)" }
                         : {}),
-                    }}>{text}</button>
+                    }}>
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      <path d="M4 4h16v16H4z" />
+                    </svg>
+                    <span className="text-[10px] font-semibold leading-none">枠</span>
+                  </button>
                 );
-              })}
+              })()}
             </div>
           </div>
         )}

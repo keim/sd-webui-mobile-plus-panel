@@ -175,7 +175,14 @@ export type MangaPage = {
   pageLayers: Layer[];
 };
 
-export type PanelFrameStyle = "normal" | "none" | "cloud";
+// Frame presence only (keim 2026-12-22): the former "cloud"
+// style was name-only (rendered as a normal frame) and is
+// removed; stored "cloud" values normalize to "normal".
+export type PanelFrameStyle = "normal" | "none";
+
+export function normalizeFrameStyle(style: unknown): PanelFrameStyle {
+  return style === "none" ? "none" : "normal";
+}
 
 export type PanelFrame = {
   // Four vertices TL, TR, BR, BL in page coordinates (the
@@ -632,9 +639,19 @@ export function migrateDocument(doc: MangaDocument): MangaDocument {
         settings: pageSettingsOf(page),
         // Invalid / absent tree = free panels only (legacy
         // pages and generation-JSON imports stay readable).
-        splitTree: validSplitTree(page.splitTree) ? page.splitTree : null,
+        splitTree: validSplitTree(page.splitTree)
+          ? mapTree(page.splitTree, (node) =>
+              node.kind === "leaf"
+                ? { ...node, style: normalizeFrameStyle(node.style) }
+                : null,
+            )
+          : null,
         panels: page.panels.map((panel) => ({
           ...panel,
+          frame: {
+            ...panel.frame,
+            style: normalizeFrameStyle(panel.frame.style),
+          },
           layers: panel.layers.map(fixLayer),
         })),
         pageLayers: page.pageLayers.map(fixLayer),
@@ -1379,7 +1396,7 @@ export function syncSplitTree(page: MangaPage): MangaPage {
   const leafIds = new Set(leaves.map((l) => l.leaf.panelId));
   const leafPanels = leaves.map(({ leaf, points }) => {
     const existing = byId.get(leaf.panelId);
-    const style = leaf.style ?? existing?.frame.style ?? "normal";
+    const style = normalizeFrameStyle(leaf.style ?? existing?.frame.style);
     if (!existing) {
       return {
         id: leaf.panelId,

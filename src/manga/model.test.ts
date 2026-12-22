@@ -725,4 +725,25 @@ describe("split tree (keim 2026-12-22)", () => {
     expect(migrateDocument(broken).pages[0]!.splitTree).toBeNull();
     expect(migrateDocument(broken).pages[0]!.panels).toHaveLength(2);
   });
+
+  it("migrateDocument normalizes the removed cloud frame style", () => {
+    const { page } = treePage();
+    const doc = createDocument("t", seqIds(), 0);
+    const raw = JSON.parse(
+      JSON.stringify({ ...doc, pages: [page] }),
+    ) as typeof doc;
+    const rawPage = raw.pages[0]! as unknown as {
+      splitTree: { first: { style: string } };
+      panels: { frame: { style: string } }[];
+    };
+    rawPage.splitTree.first.style = "cloud";
+    rawPage.panels[0]!.frame.style = "cloud";
+    const migrated = migrateDocument(raw);
+    expect(migrated.pages[0]!.panels[0]!.frame.style).toBe("normal");
+    const tree = migrated.pages[0]!.splitTree;
+    expect(tree?.kind).toBe("split");
+    if (tree?.kind === "split" && tree.first.kind === "leaf") {
+      expect(tree.first.style).toBe("normal");
+    }
+  });
 });

@@ -205,7 +205,9 @@ export function importGenerationJson(
         continue;
       }
       const frame = asString(p.frame);
-      if (frame === "none" || frame === "cloud") panel.frame.style = frame;
+      // Frame presence only (keim 2026-12-22): a generation
+      // "cloud" frame imports as a normal frame.
+      if (frame === "none") panel.frame.style = frame;
       const bbox = frameBBox(panel.frame);
       const imagePath = asString(p.image);
       if (imagePath) {
