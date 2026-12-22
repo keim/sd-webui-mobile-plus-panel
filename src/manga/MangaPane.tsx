@@ -1750,42 +1750,48 @@ export function MangaPane(props: {
                 </button>
               ))}
             </div>
-            <div className="flex items-center justify-center gap-4">
-              <label className="flex items-center gap-1 text-sm text-[var(--text)]">
-                余白
-                <input
-                  type="number"
-                  inputMode="decimal"
-                  aria-label="余白パーセント"
-                  value={newMarginText}
-                  onChange={(e) => setNewMarginText(e.target.value)}
-                  className="w-16 border border-[var(--border)] bg-[var(--surface)] px-2 py-2 text-center text-base text-[var(--text)] rounded-[var(--radius)]"
-                />
-                %
+            <div className="flex items-end justify-center gap-4">
+              <label className="flex flex-col items-start gap-0.5 text-[var(--text)]">
+                <span className="text-[10px] leading-none">余白</span>
+                <span className="flex items-center gap-1 text-sm">
+                  <input
+                    type="number"
+                    inputMode="decimal"
+                    aria-label="余白パーセント"
+                    value={newMarginText}
+                    onChange={(e) => setNewMarginText(e.target.value)}
+                    className="h-7 w-16 border border-[var(--border)] bg-[var(--surface)] px-2 py-0 text-center text-base leading-none text-[var(--text)] rounded-[var(--radius)]"
+                  />
+                  %
+                </span>
               </label>
-              <label className="flex items-center gap-1 text-sm text-[var(--text)]">
-                コマ間隔
-                <input
-                  type="number"
-                  inputMode="decimal"
-                  aria-label="コマ間隔パーセント"
-                  value={newGapText}
-                  onChange={(e) => setNewGapText(e.target.value)}
-                  className="w-16 border border-[var(--border)] bg-[var(--surface)] px-2 py-2 text-center text-base text-[var(--text)] rounded-[var(--radius)]"
-                />
-                %
+              <label className="flex flex-col items-start gap-0.5 text-[var(--text)]">
+                <span className="text-[10px] leading-none">コマ間隔</span>
+                <span className="flex items-center gap-1 text-sm">
+                  <input
+                    type="number"
+                    inputMode="decimal"
+                    aria-label="コマ間隔パーセント"
+                    value={newGapText}
+                    onChange={(e) => setNewGapText(e.target.value)}
+                    className="h-7 w-16 border border-[var(--border)] bg-[var(--surface)] px-2 py-0 text-center text-base leading-none text-[var(--text)] rounded-[var(--radius)]"
+                  />
+                  %
+                </span>
               </label>
-              <label className="flex items-center gap-1 text-sm text-[var(--text)]">
-                枠線幅
-                <input
-                  type="number"
-                  inputMode="numeric"
-                  aria-label="枠線幅ピクセル"
-                  value={newFrameWidthText}
-                  onChange={(e) => setNewFrameWidthText(e.target.value)}
-                  className="w-16 border border-[var(--border)] bg-[var(--surface)] px-2 py-2 text-center text-base text-[var(--text)] rounded-[var(--radius)]"
-                />
-                px
+              <label className="flex flex-col items-start gap-0.5 text-[var(--text)]">
+                <span className="text-[10px] leading-none">枠線幅</span>
+                <span className="flex items-center gap-1 text-sm">
+                  <input
+                    type="number"
+                    inputMode="numeric"
+                    aria-label="枠線幅ピクセル"
+                    value={newFrameWidthText}
+                    onChange={(e) => setNewFrameWidthText(e.target.value)}
+                    className="h-7 w-16 border border-[var(--border)] bg-[var(--surface)] px-2 py-0 text-center text-base leading-none text-[var(--text)] rounded-[var(--radius)]"
+                  />
+                  px
+                </span>
               </label>
             </div>
             <div className="grid grid-cols-5 gap-1" role="group" aria-label="コマ割りテンプレート">
