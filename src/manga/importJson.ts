@@ -25,6 +25,8 @@ import {
   DEFAULT_TEXT_PARAMS,
   frameBBox,
   MANGA_LAYER_MAX,
+  MANGA_PAGE_DEFAULT_H,
+  MANGA_PAGE_DEFAULT_W,
   type BalloonSpec,
   type IdGen,
   type Layer,
@@ -149,8 +151,8 @@ export function importGenerationJson(
     const pageSpec = asRecord(pageJson.page) ?? {};
     const page: MangaPage = {
       id: idGen("page"),
-      width: asNumber(pageSpec.width) ?? 1088,
-      height: asNumber(pageSpec.height) ?? 1472,
+      width: asNumber(pageSpec.width) ?? MANGA_PAGE_DEFAULT_W,
+      height: asNumber(pageSpec.height) ?? MANGA_PAGE_DEFAULT_H,
       direction: pageSpec.direction === "ltr" ? "ltr" : "rtl",
       panels: [],
       pageLayers: [],

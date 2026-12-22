@@ -20,6 +20,9 @@ import {
   referencedAssetIds,
   splitPanel,
   splitPanelInPage,
+  computePageSize,
+  templatePanels,
+  MANGA_ASPECT_OPTIONS,
   removePanel,
   translatePanel,
   withTextParams,
@@ -36,11 +39,11 @@ const seqIds = (): IdGen => {
 const rect = { minX: 100, minY: 100, maxX: 500, maxY: 400 };
 
 describe("document construction", () => {
-  it("creates one 1088x1472 rtl page with no panels", () => {
+  it("creates one 1700x2400 rtl page with no panels", () => {
     const doc = createDocument("t", seqIds(), 123);
     expect(doc.pages).toHaveLength(1);
-    expect(doc.pages[0]?.width).toBe(1088);
-    expect(doc.pages[0]?.height).toBe(1472);
+    expect(doc.pages[0]?.width).toBe(1700);
+    expect(doc.pages[0]?.height).toBe(2400);
     expect(doc.pages[0]?.direction).toBe("rtl");
     expect(doc.pages[0]?.panels).toHaveLength(0);
     expect(doc.updatedAt).toBe(123);
@@ -61,15 +64,15 @@ describe("document construction", () => {
     expect(frameBBox(panel!.frame)).toEqual({
       minX: 48,
       minY: 48,
-      maxX: 1040,
-      maxY: 1424,
+      maxX: 1652,
+      maxY: 2352,
     });
     const layer = panel!.layers[0];
     expect(layer?.kind).toBe("image");
     expect(isServerReferenceLayer(layer!)).toBe(true);
-    // Cover fit: 992x1376 frame, square image scaled to height.
+    // Cover fit: 1604x2304 frame, square image scaled to height.
     if (layer?.kind === "image") {
-      expect(layer.affine.a).toBeCloseTo(1376 / 768);
+      expect(layer.affine.a).toBeCloseTo(2304 / 768);
       expect(layer.affine.f).toBeCloseTo(48);
     }
   });
@@ -292,5 +295,55 @@ describe("splitPanel (keim 2026-12-22)", () => {
     expect(next.panels[0]?.id).toBe(p1.id);
     expect(next.panels[2]?.id).toBe(p2.id);
     expect(splitPanelInPage(withPanels, "missing", "vertical", ids)).toBe(withPanels);
+  });
+});
+
+describe("new page size + templates (keim 2026-12-22)", () => {
+  const aspect = (label: string) =>
+    MANGA_ASPECT_OPTIONS.find((a) => a.label === label)!;
+
+  it("computes size from long side + aspect, 20px rounding", () => {
+    expect(computePageSize(2400, aspect("1:√2"))).toEqual({ width: 1700, height: 2400 });
+    expect(computePageSize(2400, aspect("√2:1"))).toEqual({ width: 2400, height: 1700 });
+    expect(computePageSize(1200, aspect("4:3"))).toEqual({ width: 1200, height: 900 });
+    expect(computePageSize(1600, aspect("1:1"))).toEqual({ width: 1600, height: 1600 });
+    expect(computePageSize(3200, aspect("3:4"))).toEqual({ width: 2400, height: 3200 });
+    // 1200/sqrt(2)=848.5 -> 840 (20px unit).
+    expect(computePageSize(1200, aspect("1:√2"))).toEqual({ width: 840, height: 1200 });
+  });
+
+  it("none template is one frameless full-page panel", () => {
+    const panels = templatePanels(1700, 2400, "none", seqIds());
+    expect(panels).toHaveLength(1);
+    expect(panels[0]!.frame.style).toBe("none");
+    expect(frameBBox(panels[0]!.frame)).toEqual({ minX: 0, minY: 0, maxX: 1700, maxY: 2400 });
+  });
+
+  it("one template insets by 8% of the long side", () => {
+    const panels = templatePanels(1700, 2400, "one", seqIds());
+    expect(panels).toHaveLength(1);
+    // margin = 2400*0.08 = 192
+    expect(frameBBox(panels[0]!.frame)).toEqual({ minX: 192, minY: 192, maxX: 1508, maxY: 2208 });
+  });
+
+  it("split templates divide remaining height by ratio with 2% gap", () => {
+    // inner height 2016, gap 48, available 1968.
+    const s22 = templatePanels(1700, 2400, "split22", seqIds());
+    expect(s22).toHaveLength(2);
+    expect(frameBBox(s22[0]!.frame)).toEqual({ minX: 192, minY: 192, maxX: 1508, maxY: 1176 });
+    expect(frameBBox(s22[1]!.frame)).toEqual({ minX: 192, minY: 1224, maxX: 1508, maxY: 2208 });
+    const s13 = templatePanels(1700, 2400, "split13", seqIds());
+    expect(frameBBox(s13[0]!.frame).maxY).toBe(192 + 492);
+    expect(frameBBox(s13[1]!.frame).minY).toBe(192 + 492 + 48);
+    const s31 = templatePanels(1700, 2400, "split31", seqIds());
+    expect(frameBBox(s31[0]!.frame).maxY).toBe(192 + 1476);
+    expect(frameBBox(s31[1]!.frame).maxY).toBe(2208);
+  });
+
+  it("createDocument accepts a new-page spec", () => {
+    const doc = createDocument("t", seqIds(), 1, { width: 1200, height: 900, template: "split22" });
+    expect(doc.pages[0]?.width).toBe(1200);
+    expect(doc.pages[0]?.height).toBe(900);
+    expect(doc.pages[0]?.panels).toHaveLength(2);
   });
 });

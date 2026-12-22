@@ -18,6 +18,14 @@ import {
 } from "../geometry";
 import {
   addPanel,
+  computePageSize,
+  MANGA_ASPECT_OPTIONS,
+  MANGA_DEFAULT_ASPECT_LABEL,
+  MANGA_DEFAULT_LONG_SIDE,
+  MANGA_LONG_SIDE_OPTIONS,
+  MANGA_PAGE_DEFAULT_H,
+  MANGA_PAGE_DEFAULT_W,
+  NEW_PAGE_TEMPLATES,
   canAddLayer,
   coverAffine,
   createDocument,
@@ -36,6 +44,7 @@ import {
   type Layer,
   type MangaDocument,
   type MangaPage,
+  type NewPageTemplate,
   type PanelGroup,
   type PanelSplitDirection,
   type ServerImageRef,
@@ -273,6 +282,16 @@ export function MangaPane(props: {
   const [pageIndex, setPageIndex] = useState(0);
   // Bottom capsule tool (keim 2026-12-22): same exclusive
   // toggle format as the process pane's bottom capsule.
+  // New-page modal (keim 2026-12-22): size inputs + long-side
+  // / aspect selectors + panel-layout template. Defaults are
+  // 1700x2400, long side 2400, aspect 1:sqrt(2), template
+  // none (judgment).
+  const [newPageOpen, setNewPageOpen] = useState(false);
+  const [newWidthText, setNewWidthText] = useState(String(MANGA_PAGE_DEFAULT_W));
+  const [newHeightText, setNewHeightText] = useState(String(MANGA_PAGE_DEFAULT_H));
+  const [newLongSide, setNewLongSide] = useState<number | null>(MANGA_DEFAULT_LONG_SIDE);
+  const [newAspectLabel, setNewAspectLabel] = useState<string | null>(MANGA_DEFAULT_ASPECT_LABEL);
+  const [newTemplate, setNewTemplate] = useState<NewPageTemplate>("none");
   const [tool, setTool] = useState<
     "newPanel" | "split" | "image" | "json" | "save" | null
   >(null);
@@ -460,12 +479,64 @@ export function MangaPane(props: {
     );
   };
 
-  const newEmptyDocument = () => {
+  const openNewPageModal = () => {
+    setNewWidthText(String(MANGA_PAGE_DEFAULT_W));
+    setNewHeightText(String(MANGA_PAGE_DEFAULT_H));
+    setNewLongSide(MANGA_DEFAULT_LONG_SIDE);
+    setNewAspectLabel(MANGA_DEFAULT_ASPECT_LABEL);
+    setNewTemplate("none");
+    setNewPageOpen(true);
+  };
+
+  // Long-side / aspect selectors (keim 2026-12-22): one of
+  // each group is selected; free size input deselects both.
+  // Pressing one recomputes the pixel size from the other
+  // group's value, adopting (and selecting) its default when
+  // unselected. Results round to a 20px unit.
+  const applyPageSize = (longSide: number, aspectLabel: string) => {
+    const aspect =
+      MANGA_ASPECT_OPTIONS.find((a) => a.label === aspectLabel) ??
+      MANGA_ASPECT_OPTIONS[MANGA_ASPECT_OPTIONS.length - 1]!;
+    const size = computePageSize(longSide, aspect);
+    setNewWidthText(String(size.width));
+    setNewHeightText(String(size.height));
+  };
+  const selectLongSide = (longSide: number) => {
+    const aspectLabel = newAspectLabel ?? MANGA_DEFAULT_ASPECT_LABEL;
+    setNewLongSide(longSide);
+    setNewAspectLabel(aspectLabel);
+    applyPageSize(longSide, aspectLabel);
+  };
+  const selectAspect = (aspectLabel: string) => {
+    const longSide = newLongSide ?? MANGA_DEFAULT_LONG_SIDE;
+    setNewAspectLabel(aspectLabel);
+    setNewLongSide(longSide);
+    applyPageSize(longSide, aspectLabel);
+  };
+  const freeSizeInput = (setter: (v: string) => void) => (v: string) => {
+    setter(v);
+    setNewLongSide(null);
+    setNewAspectLabel(null);
+  };
+
+  const createNewPage = () => {
+    const width = Math.round(Number(newWidthText));
+    const height = Math.round(Number(newHeightText));
+    if (!Number.isFinite(width) || !Number.isFinite(height) || width < 20 || height < 20) return;
+    // Unarchived-change confirmation stays, applied at the
+    // modal's create action; cancelling it keeps the modal
+    // open (judgment).
     if (!confirmReplaceTemporary()) return;
-    const next = createDocument("無題の漫画");
+    const next = createDocument("無題の漫画", undefined, Date.now(), {
+      width,
+      height,
+      template: newTemplate,
+    });
     setPageIndex(0);
     setDoc(next);
-    setSelectedPanelId(null);
+    setSelectedPanelId(next.pages[0]?.panels[0]?.id ?? null);
+    setTool(null);
+    setNewPageOpen(false);
   };
 
   const addNewPanel = () => {
@@ -590,7 +661,7 @@ export function MangaPane(props: {
   const targetRect = () =>
     selectedPanel
       ? frameBBox(selectedPanel.frame)
-      : { minX: 48, minY: 48, maxX: (page?.width ?? 1088) - 48, maxY: (page?.height ?? 1472) - 48 };
+      : { minX: 48, minY: 48, maxX: (page?.width ?? MANGA_PAGE_DEFAULT_W) - 48, maxY: (page?.height ?? MANGA_PAGE_DEFAULT_H) - 48 };
 
   const placeCurrentImage = async () => {
     const current = props.currentImage;
@@ -999,7 +1070,7 @@ export function MangaPane(props: {
       <button
         type="button"
         aria-label="新規ページ"
-        onClick={newEmptyDocument}
+        onClick={openNewPageModal}
         className="absolute left-2 top-2 z-[19] flex items-center justify-center rounded-full border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] shadow-lg"
         style={{ width: "3.375rem", height: "3.375rem", minHeight: "3.375rem" }}
       >
@@ -1498,6 +1569,116 @@ export function MangaPane(props: {
           </button>
         </div>
       </div>
+
+      {newPageOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center px-4"
+          style={{ background: "rgba(0,0,0,0.45)" }}
+          onClick={() => setNewPageOpen(false)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="新規ページモーダル"
+            className="grid w-full max-w-md gap-3 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 shadow-lg"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-center gap-2">
+              <input
+                type="number"
+                inputMode="numeric"
+                aria-label="横ピクセル数"
+                value={newWidthText}
+                onChange={(e) => freeSizeInput(setNewWidthText)(e.target.value)}
+                className="w-24 border border-[var(--border)] bg-[var(--surface)] px-2 py-2 text-center text-base text-[var(--text)] rounded-[var(--radius)]"
+              />
+              <span aria-hidden="true" className="text-[var(--dim)]">×</span>
+              <input
+                type="number"
+                inputMode="numeric"
+                aria-label="縦ピクセル数"
+                value={newHeightText}
+                onChange={(e) => freeSizeInput(setNewHeightText)(e.target.value)}
+                className="w-24 border border-[var(--border)] bg-[var(--surface)] px-2 py-2 text-center text-base text-[var(--text)] rounded-[var(--radius)]"
+              />
+            </div>
+            <div className="grid grid-cols-5 gap-1" role="group" aria-label="長辺ピクセル数">
+              {MANGA_LONG_SIDE_OPTIONS.map((v) => (
+                <button
+                  key={v}
+                  type="button"
+                  aria-label={`長辺${v}px`}
+                  aria-pressed={newLongSide === v}
+                  onClick={() => selectLongSide(v)}
+                  className="rounded-full border border-[var(--border)] px-1 py-2 text-sm font-semibold text-[var(--text)]"
+                  style={newLongSide === v ? { backgroundColor: "var(--accent)", color: "var(--accent-text)" } : {}}
+                >
+                  {v}
+                </button>
+              ))}
+            </div>
+            <div className="grid grid-cols-5 gap-1" role="group" aria-label="アスペクト比">
+              {MANGA_ASPECT_OPTIONS.map((a) => (
+                <button
+                  key={a.label}
+                  type="button"
+                  aria-label={`アスペクト比${a.label}`}
+                  aria-pressed={newAspectLabel === a.label}
+                  onClick={() => selectAspect(a.label)}
+                  className="rounded-full border border-[var(--border)] px-1 py-2 text-sm font-semibold text-[var(--text)]"
+                  style={newAspectLabel === a.label ? { backgroundColor: "var(--accent)", color: "var(--accent-text)" } : {}}
+                >
+                  {a.label}
+                </button>
+              ))}
+            </div>
+            <div className="grid grid-cols-5 gap-1" role="group" aria-label="コマ割りテンプレート">
+              {NEW_PAGE_TEMPLATES.map((t) => (
+                <button
+                  key={t.key}
+                  type="button"
+                  aria-label={`テンプレート${t.label}`}
+                  aria-pressed={newTemplate === t.key}
+                  onClick={() => setNewTemplate(t.key)}
+                  className="flex flex-col items-center gap-1 rounded-xl border border-[var(--border)] px-1 py-2 text-[10px] font-semibold text-[var(--text)]"
+                  style={newTemplate === t.key ? { backgroundColor: "var(--accent)", color: "var(--accent-text)" } : {}}
+                >
+                  <svg width="30" height="42" viewBox="0 0 30 42" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+                    {t.key === "none" && <rect x="1" y="1" width="28" height="40" strokeDasharray="3 3" />}
+                    {t.key === "one" && <rect x="4" y="4" width="22" height="34" />}
+                    {t.key === "split13" && (<><rect x="4" y="4" width="22" height="8" /><rect x="4" y="14" width="22" height="24" /></>)}
+                    {t.key === "split22" && (<><rect x="4" y="4" width="22" height="16" /><rect x="4" y="22" width="22" height="16" /></>)}
+                    {t.key === "split31" && (<><rect x="4" y="4" width="22" height="24" /><rect x="4" y="30" width="22" height="8" /></>)}
+                  </svg>
+                  <span>{t.label}</span>
+                </button>
+              ))}
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                aria-label="キャンセル"
+                onClick={() => setNewPageOpen(false)}
+                className="rounded-full border border-[var(--border)] px-3 py-3 text-sm font-semibold text-[var(--text)]"
+              >
+                キャンセル
+              </button>
+              <button
+                type="button"
+                aria-label="新規作成"
+                disabled={
+                  !(Number(newWidthText) >= 20) || !(Number(newHeightText) >= 20)
+                }
+                onClick={createNewPage}
+                className="rounded-full border border-[var(--border)] px-3 py-3 text-sm font-semibold disabled:opacity-40"
+                style={{ backgroundColor: "var(--accent)", color: "var(--accent-text)" }}
+              >
+                新規作成
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </section>
   );
 }

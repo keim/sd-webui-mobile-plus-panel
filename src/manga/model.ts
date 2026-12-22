@@ -37,8 +37,46 @@ import {
 } from "../geometry";
 import type { LayerOutlineEffect } from "../outline";
 
-export const MANGA_PAGE_DEFAULT_W = 1088;
-export const MANGA_PAGE_DEFAULT_H = 1472;
+// New-page defaults (keim 2026-12-22): long side 2400px,
+// aspect 1:sqrt(2) (width:height), short side rounded to a
+// 20px unit: 2400/sqrt(2)=1697 -> 1700.
+export const MANGA_PAGE_DEFAULT_W = 1700;
+export const MANGA_PAGE_DEFAULT_H = 2400;
+export const MANGA_LONG_SIDE_OPTIONS = [1200, 1600, 2400, 3200, 4000] as const;
+export const MANGA_DEFAULT_LONG_SIDE = 2400;
+export type MangaAspectOption = { label: string; widthRatio: number; heightRatio: number };
+export const MANGA_ASPECT_OPTIONS: MangaAspectOption[] = [
+  { label: "√2:1", widthRatio: Math.SQRT2, heightRatio: 1 },
+  { label: "4:3", widthRatio: 4, heightRatio: 3 },
+  { label: "1:1", widthRatio: 1, heightRatio: 1 },
+  { label: "3:4", widthRatio: 3, heightRatio: 4 },
+  { label: "1:√2", widthRatio: 1, heightRatio: Math.SQRT2 },
+];
+export const MANGA_DEFAULT_ASPECT_LABEL = "1:√2";
+
+// Page size from a long side + aspect (width:height), each
+// side rounded to a 20px unit (keim 2026-12-22).
+export function computePageSize(
+  longSide: number,
+  aspect: MangaAspectOption,
+): { width: number; height: number } {
+  const round20 = (v: number) => Math.max(20, Math.round(v / 20) * 20);
+  const longIsWidth = aspect.widthRatio >= aspect.heightRatio;
+  const short = (longSide * Math.min(aspect.widthRatio, aspect.heightRatio)) /
+    Math.max(aspect.widthRatio, aspect.heightRatio);
+  return longIsWidth
+    ? { width: round20(longSide), height: round20(short) }
+    : { width: round20(short), height: round20(longSide) };
+}
+
+export type NewPageTemplate = "none" | "one" | "split13" | "split22" | "split31";
+export const NEW_PAGE_TEMPLATES: { key: NewPageTemplate; label: string }[] = [
+  { key: "none", label: "コマ無" },
+  { key: "one", label: "1コマ" },
+  { key: "split13", label: "上下2コマ1:3" },
+  { key: "split22", label: "上下2コマ2:2" },
+  { key: "split31", label: "上下2コマ3:1" },
+];
 export const MANGA_LAYER_MAX = DRAW_LAYER_MAX;
 
 export type MangaDocument = {
@@ -248,29 +286,77 @@ export const defaultIdGen: IdGen = (prefix) => {
 
 // --- construction --------------------------------------------------
 
+export type NewPageSpec = {
+  width: number;
+  height: number;
+  template: NewPageTemplate;
+};
+
 export function createDocument(
   title: string,
   idGen: IdGen = defaultIdGen,
   now: number = Date.now(),
+  spec?: NewPageSpec,
 ): MangaDocument {
   return {
     version: 1,
     id: idGen("doc"),
     title,
-    pages: [createPage(idGen)],
+    pages: [createPage(idGen, spec)],
     updatedAt: now,
   };
 }
 
-export function createPage(idGen: IdGen = defaultIdGen): MangaPage {
+export function createPage(
+  idGen: IdGen = defaultIdGen,
+  spec?: NewPageSpec,
+): MangaPage {
+  const width = spec?.width ?? MANGA_PAGE_DEFAULT_W;
+  const height = spec?.height ?? MANGA_PAGE_DEFAULT_H;
   return {
     id: idGen("page"),
-    width: MANGA_PAGE_DEFAULT_W,
-    height: MANGA_PAGE_DEFAULT_H,
+    width,
+    height,
     direction: "rtl",
-    panels: [],
+    panels: spec ? templatePanels(width, height, spec.template, idGen) : [],
     pageLayers: [],
   };
+}
+
+// Panel layout templates for a new page (keim 2026-12-22).
+// "none" is one frameless panel covering the whole page.
+// Framed templates inset by 8% of the long side on every
+// side; two-panel templates leave a 2%-of-long-side gap and
+// split the remaining height by the template ratio (top:
+// bottom).
+export function templatePanels(
+  width: number,
+  height: number,
+  template: NewPageTemplate,
+  idGen: IdGen = defaultIdGen,
+): PanelGroup[] {
+  if (template === "none") {
+    const panel = createPanel({ minX: 0, minY: 0, maxX: width, maxY: height }, idGen);
+    return [{ ...panel, frame: { ...panel.frame, style: "none" } }];
+  }
+  const longSide = Math.max(width, height);
+  const margin = Math.round(longSide * 0.08);
+  const inner: DrawBBox = {
+    minX: margin,
+    minY: margin,
+    maxX: width - margin,
+    maxY: height - margin,
+  };
+  if (template === "one") return [createPanel(inner, idGen)];
+  const gap = Math.round(longSide * 0.02);
+  const ratios = { split13: [1, 3], split22: [2, 2], split31: [3, 1] } as const;
+  const [topRatio, bottomRatio] = ratios[template];
+  const available = inner.maxY - inner.minY - gap;
+  const topHeight = Math.round((available * topRatio) / (topRatio + bottomRatio));
+  return [
+    createPanel({ ...inner, maxY: inner.minY + topHeight }, idGen),
+    createPanel({ ...inner, minY: inner.minY + topHeight + gap }, idGen),
+  ];
 }
 
 export function frameFromRect(rect: DrawBBox): PanelFrame {
