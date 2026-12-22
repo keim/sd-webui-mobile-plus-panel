@@ -435,6 +435,32 @@ describe("page settings (keim 2026-12-22)", () => {
     expect(frameBBox(d.frame).minY).toBe(524);
   });
 
+  it("slanted free-panel split vertices stay on the parent edges", () => {
+    // Same intersection rule as the split tree (keim
+    // 2026-12-22): offset cut line x parent edge.
+    const ids = seqIds();
+    const panel = createPanel(
+      { minX: 0, minY: 0, maxX: 1000, maxY: 800 }, ids,
+    );
+    const slanted = {
+      ...panel,
+      frame: {
+        ...panel.frame,
+        points: [
+          { x: 0, y: 100 }, { x: 1000, y: 0 },
+          { x: 1000, y: 800 }, { x: 0, y: 800 },
+        ] as typeof panel.frame.points,
+      },
+    };
+    const [a, b] = splitPanel(slanted, "vertical", ids, undefined, 48);
+    const cross = (p: { x: number; y: number }) =>
+      1000 * (p.y - 100) + 100 * p.x;
+    expect(Math.abs(cross(a.frame.points[1]!))).toBeLessThan(1005);
+    expect(Math.abs(cross(b.frame.points[0]!))).toBeLessThan(1005);
+    expect(a.frame.points[2]!.y).toBe(800);
+    expect(b.frame.points[3]!.y).toBe(800);
+  });
+
   it("splitPanelInPage uses the page gap setting by default", () => {
     const ids = seqIds();
     const doc = createDocument("t", ids, 0, {
@@ -551,6 +577,71 @@ describe("split tree (keim 2026-12-22)", () => {
       frameBBox(a.frame).minX < frameBBox(b.frame).minX ? a : b,
     );
     expect(left.frame.points[1]!.x).not.toBe(left.frame.points[2]!.x);
+  });
+
+  it("angled split vertices are intersections with the parent edges", () => {
+    // keim 2026-12-22: the vertex is where the gap-offset
+    // split line meets the parent frame edge, so the outer
+    // edge stays straight instead of bending at the cut.
+    const parent = [
+      { x: 0, y: 0 }, { x: 1000, y: 0 },
+      { x: 1000, y: 800 }, { x: 0, y: 800 },
+    ] as unknown as Parameters<typeof splitLineGeometry>[0];
+    const geo = splitLineGeometry(parent, "vertical", 0.5, 20, 48)!;
+    // Both children keep their top vertices on y=0 and their
+    // bottom vertices on y=800 (the parent's straight edges).
+    expect(geo.first[0]).toEqual({ x: 0, y: 0 });
+    expect(geo.first[1].y).toBe(0);
+    expect(geo.first[2].y).toBe(800);
+    expect(geo.first[3]).toEqual({ x: 0, y: 800 });
+    expect(geo.second[0].y).toBe(0);
+    expect(geo.second[1]).toEqual({ x: 1000, y: 0 });
+    expect(geo.second[2]).toEqual({ x: 1000, y: 800 });
+    expect(geo.second[3].y).toBe(800);
+    // The gap along the top edge is wider than gapPx (the
+    // angled line crosses it obliquely), while the
+    // perpendicular distance between the cut edges is gapPx.
+    expect(geo.second[0].x - geo.first[1].x).toBeGreaterThan(48);
+    const cut = {
+      x: geo.first[2].x - geo.first[1].x,
+      y: geo.first[2].y - geo.first[1].y,
+    };
+    const cutLen = Math.hypot(cut.x, cut.y);
+    const dist =
+      Math.abs(
+        cut.x * (geo.second[0].y - geo.first[1].y) -
+          cut.y * (geo.second[0].x - geo.first[1].x),
+      ) / cutLen;
+    expect(dist).toBeCloseTo(48, 0);
+    // Horizontal angled split: side vertices stay on x=0 /
+    // x=1000.
+    const h = splitLineGeometry(parent, "horizontal", 0.5, 20, 48)!;
+    expect(h.first[0]).toEqual({ x: 0, y: 0 });
+    expect(h.first[1]).toEqual({ x: 1000, y: 0 });
+    expect(h.first[2].x).toBe(1000);
+    expect(h.first[3].x).toBe(0);
+    expect(h.second[0].x).toBe(0);
+    expect(h.second[1].x).toBe(1000);
+    expect(h.second[2]).toEqual({ x: 1000, y: 800 });
+    expect(h.second[3]).toEqual({ x: 0, y: 800 });
+  });
+
+  it("angled split in a trapezoid parent keeps vertices on its edges", () => {
+    // Nested split: the parent's top edge is itself slanted;
+    // child vertices must lie on that slanted line.
+    const parent = [
+      { x: 0, y: 100 }, { x: 1000, y: 0 },
+      { x: 1000, y: 800 }, { x: 0, y: 800 },
+    ] as unknown as Parameters<typeof splitLineGeometry>[0];
+    const geo = splitLineGeometry(parent, "vertical", 0.5, 15, 48)!;
+    const cross = (p: { x: number; y: number }) =>
+      (1000 - 0) * (p.y - 100) - (0 - 100) * (p.x - 0);
+    // Collinear with the top edge within rounding (edge
+    // length ~1005, so |cross| < ~1005 means <1px off).
+    expect(Math.abs(cross(geo.first[1]))).toBeLessThan(1005);
+    expect(Math.abs(cross(geo.second[0]))).toBeLessThan(1005);
+    expect(geo.first[2].y).toBe(800);
+    expect(geo.second[3].y).toBe(800);
   });
 
   it("bleed extends the leaf edge to the page border", () => {

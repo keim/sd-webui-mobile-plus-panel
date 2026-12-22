@@ -777,6 +777,36 @@ export function duplicatePanel(
   return translatePanel(copy, dx, dy);
 }
 
+// Vertex where a gap-retreated cut edge meets the parent
+// frame (keim 2026-12-22): the cut line is offset by `dist`
+// along its normal, and the vertex is the intersection of
+// that offset line with the parent edge line — NOT the
+// offset endpoint itself. Using the offset endpoint put the
+// vertex off the parent edge, so an angled split bent the
+// outer frame edge instead of keeping it straight. Returns
+// the point plus its fraction u along the edge segment, or
+// null when the offset line is parallel to the edge.
+function offsetCutVertex(
+  hit: QuadPoint,
+  edge: [QuadPoint, QuadPoint],
+  lineDir: QuadPoint,
+  normal: QuadPoint,
+  dist: number,
+): { point: QuadPoint; u: number } | null {
+  const [s, e] = edge;
+  const ex = e.x - s.x;
+  const ey = e.y - s.y;
+  const denom = ex * lineDir.y - ey * lineDir.x;
+  if (Math.abs(denom) < 1e-9) return null;
+  const px = hit.x + normal.x * dist;
+  const py = hit.y + normal.y * dist;
+  // p + t*lineDir = s + u*(e-s)
+  const dx = s.x - px;
+  const dy = s.y - py;
+  const u = (lineDir.x * dy - lineDir.y * dx) / denom;
+  return { point: { x: s.x + ex * u, y: s.y + ey * u }, u };
+}
+
 // --- panel split (keim 2026-12-22) -----------------------------------
 // Split the current panel into two halves. "vertical" cuts
 // with a vertical line (left / right halves, edge midpoints
@@ -830,12 +860,43 @@ export function splitPanel(
   ) {
     normal = { x: -normal.x, y: -normal.y };
   }
-  const shift = (p: QuadPoint, sign: 1 | -1): QuadPoint => ({
-    x: Math.round(p.x + sign * normal.x * (gap / 2)),
-    y: Math.round(p.y + sign * normal.y * (gap / 2)),
-  });
-  const cutA: [QuadPoint, QuadPoint] = [shift(cut[0], 1), shift(cut[1], 1)];
-  const cutB: [QuadPoint, QuadPoint] = [shift(cut[0], -1), shift(cut[1], -1)];
+  // Vertices are the offset cut line's intersections with
+  // the parent edges (keim 2026-12-22), clamped onto the
+  // edge segment for very slanted frames.
+  const cutEdges: [[QuadPoint, QuadPoint], [QuadPoint, QuadPoint]] =
+    direction === "vertical"
+      ? [
+          [tl, tr],
+          [bl, br],
+        ]
+      : [
+          [tl, bl],
+          [tr, br],
+        ];
+  const unitDir = { x: cutDir.x / cutLen, y: cutDir.y / cutLen };
+  const vertex = (index: 0 | 1, sign: 1 | -1): QuadPoint => {
+    const hit = offsetCutVertex(
+      cut[index],
+      cutEdges[index],
+      unitDir,
+      normal,
+      sign * (gap / 2),
+    );
+    if (!hit) {
+      return {
+        x: Math.round(cut[index].x + sign * normal.x * (gap / 2)),
+        y: Math.round(cut[index].y + sign * normal.y * (gap / 2)),
+      };
+    }
+    const [s, e] = cutEdges[index];
+    const u = Math.min(1, Math.max(0, hit.u));
+    return {
+      x: Math.round(s.x + (e.x - s.x) * u),
+      y: Math.round(s.y + (e.y - s.y) * u),
+    };
+  };
+  const cutA: [QuadPoint, QuadPoint] = [vertex(0, 1), vertex(1, 1)];
+  const cutB: [QuadPoint, QuadPoint] = [vertex(0, -1), vertex(1, -1)];
   const pointsA: LayerQuad =
     direction === "vertical"
       ? [tl, cutA[0], cutA[1], bl]
@@ -1089,7 +1150,7 @@ export function splitLineGeometry(
   const [tl, tr, br, bl] = parent;
   // Opposite edges the line must meet: vertical split ->
   // top & bottom; horizontal -> left & right.
-  const edges: [QuadPoint, QuadPoint][] =
+  const edges: [[QuadPoint, QuadPoint], [QuadPoint, QuadPoint]] =
     dir === "vertical"
       ? [
           [tl, tr],
@@ -1124,18 +1185,41 @@ export function splitLineGeometry(
     (MANGA_MIN_PANEL_PX + gapPx / 2) / Math.max(1, extent),
   );
   if (ratio < minRatio || ratio > 1 - minRatio) return null;
-  const shift = (p: QuadPoint, sign: 1 | -1): QuadPoint => ({
-    x: Math.round(p.x + sign * normal.x * (gapPx / 2)),
-    y: Math.round(p.y + sign * normal.y * (gapPx / 2)),
-  });
   const round = (p: QuadPoint): QuadPoint => ({
     x: Math.round(p.x),
     y: Math.round(p.y),
   });
-  const aFirst = shift(a, 1);
-  const bFirst = shift(b, 1);
-  const aSecond = shift(a, -1);
-  const bSecond = shift(b, -1);
+  // Child vertices are the offset split line's intersections
+  // with the parent edges (keim 2026-12-22), so the outer
+  // frame edge stays one straight line across both children.
+  // An intersection landing outside the edge segment (or
+  // closer than the minimum panel size to a corner) means
+  // the offset line leaves through a neighbouring edge:
+  // not a quadrilateral split, hence invalid.
+  const vertex = (
+    hit: QuadPoint,
+    edge: [QuadPoint, QuadPoint],
+    sign: 1 | -1,
+  ): QuadPoint | null => {
+    const found = offsetCutVertex(
+      hit,
+      edge,
+      dirVec,
+      normal,
+      sign * (gapPx / 2),
+    );
+    if (!found) return null;
+    const edgeLen =
+      Math.hypot(edge[1].x - edge[0].x, edge[1].y - edge[0].y) || 1;
+    const minFrac = Math.min(0.45, MANGA_MIN_PANEL_PX / edgeLen);
+    if (found.u < minFrac || found.u > 1 - minFrac) return null;
+    return round(found.point);
+  };
+  const aFirst = vertex(a, edges[0], 1);
+  const bFirst = vertex(b, edges[1], 1);
+  const aSecond = vertex(a, edges[0], -1);
+  const bSecond = vertex(b, edges[1], -1);
+  if (!aFirst || !bFirst || !aSecond || !bSecond) return null;
   const first: LayerQuad =
     dir === "vertical"
       ? [round(tl), aFirst, bFirst, round(bl)]
