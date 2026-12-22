@@ -340,6 +340,22 @@ describe("new page size + templates (keim 2026-12-22)", () => {
     expect(frameBBox(s31[1]!.frame).maxY).toBe(2208);
   });
 
+  it("margin/gap percents parameterize templates (keim 2026-12-22)", () => {
+    // margin 5% of 2400 = 120, gap 4% = 96.
+    const panels = templatePanels(1700, 2400, "split22", seqIds(), 5, 4);
+    expect(frameBBox(panels[0]!.frame).minX).toBe(120);
+    expect(frameBBox(panels[0]!.frame).minY).toBe(120);
+    const gap = frameBBox(panels[1]!.frame).minY - frameBBox(panels[0]!.frame).maxY;
+    expect(gap).toBe(96);
+    // 0% margin/gap: panels touch page edges and each other.
+    const zero = templatePanels(1700, 2400, "split22", seqIds(), 0, 0);
+    expect(frameBBox(zero[0]!.frame)).toEqual({ minX: 0, minY: 0, maxX: 1700, maxY: 1200 });
+    expect(frameBBox(zero[1]!.frame).minY).toBe(1200);
+    // none ignores margin/gap.
+    const none = templatePanels(1700, 2400, "none", seqIds(), 20, 20);
+    expect(frameBBox(none[0]!.frame)).toEqual({ minX: 0, minY: 0, maxX: 1700, maxY: 2400 });
+  });
+
   it("createDocument accepts a new-page spec", () => {
     const doc = createDocument("t", seqIds(), 1, { width: 1200, height: 900, template: "split22" });
     expect(doc.pages[0]?.width).toBe(1200);

@@ -290,6 +290,10 @@ export type NewPageSpec = {
   width: number;
   height: number;
   template: NewPageTemplate;
+  // Margin / panel-gap as % of the long side (keim
+  // 2026-12-22, defaults 8 / 2).
+  marginPercent?: number;
+  gapPercent?: number;
 };
 
 export function createDocument(
@@ -318,29 +322,32 @@ export function createPage(
     width,
     height,
     direction: "rtl",
-    panels: spec ? templatePanels(width, height, spec.template, idGen) : [],
+    panels: spec ? templatePanels(width, height, spec.template, idGen, spec.marginPercent, spec.gapPercent) : [],
     pageLayers: [],
   };
 }
 
 // Panel layout templates for a new page (keim 2026-12-22).
 // "none" is one frameless panel covering the whole page.
-// Framed templates inset by 8% of the long side on every
-// side; two-panel templates leave a 2%-of-long-side gap and
-// split the remaining height by the template ratio (top:
-// bottom).
+// Framed templates inset by marginPercent (default 8) of
+// the long side on every side; two-panel templates leave a
+// gapPercent (default 2) gap and split the remaining height
+// by the template ratio (top: bottom). Percents clamp to
+// 0..40 so the inner rect stays positive.
 export function templatePanels(
   width: number,
   height: number,
   template: NewPageTemplate,
   idGen: IdGen = defaultIdGen,
+  marginPercent: number = 8,
+  gapPercent: number = 2,
 ): PanelGroup[] {
   if (template === "none") {
     const panel = createPanel({ minX: 0, minY: 0, maxX: width, maxY: height }, idGen);
     return [{ ...panel, frame: { ...panel.frame, style: "none" } }];
   }
   const longSide = Math.max(width, height);
-  const margin = Math.round(longSide * 0.08);
+  const margin = Math.round(longSide * (Math.min(40, Math.max(0, marginPercent)) / 100));
   const inner: DrawBBox = {
     minX: margin,
     minY: margin,
@@ -348,7 +355,7 @@ export function templatePanels(
     maxY: height - margin,
   };
   if (template === "one") return [createPanel(inner, idGen)];
-  const gap = Math.round(longSide * 0.02);
+  const gap = Math.round(longSide * (Math.min(40, Math.max(0, gapPercent)) / 100));
   const ratios = { split13: [1, 3], split22: [2, 2], split31: [3, 1] } as const;
   const [topRatio, bottomRatio] = ratios[template];
   const available = inner.maxY - inner.minY - gap;

@@ -292,6 +292,12 @@ export function MangaPane(props: {
   const [newLongSide, setNewLongSide] = useState<number | null>(MANGA_DEFAULT_LONG_SIDE);
   const [newAspectLabel, setNewAspectLabel] = useState<string | null>(MANGA_DEFAULT_ASPECT_LABEL);
   const [newTemplate, setNewTemplate] = useState<NewPageTemplate>("none");
+  const [newMarginText, setNewMarginText] = useState("8");
+  const [newGapText, setNewGapText] = useState("2");
+  // Zoom-area size, measured so the page SVG box matches the
+  // page aspect exactly: the white ground is the page size,
+  // not the area size (keim 2026-12-22).
+  const [areaSize, setAreaSize] = useState<{ w: number; h: number } | null>(null);
   const [tool, setTool] = useState<
     "newPanel" | "split" | "image" | "json" | "save" | null
   >(null);
@@ -347,6 +353,19 @@ export function MangaPane(props: {
     doc ? `${doc.id}:${pageIndex}` : null,
     { onPinchStart: cancelDragForPinch },
   );
+
+  useEffect(() => {
+    const el = zoom.areaRef.current;
+    if (!el) return;
+    const update = () =>
+      setAreaSize({ w: el.clientWidth, h: el.clientHeight });
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+    // areaRef is stable; measure once on mount.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const page: MangaPage | null =
     doc?.pages[Math.min(pageIndex, Math.max(0, doc.pages.length - 1))] ?? null;
@@ -485,6 +504,8 @@ export function MangaPane(props: {
     setNewLongSide(MANGA_DEFAULT_LONG_SIDE);
     setNewAspectLabel(MANGA_DEFAULT_ASPECT_LABEL);
     setNewTemplate("none");
+    setNewMarginText("8");
+    setNewGapText("2");
     setNewPageOpen(true);
   };
 
@@ -522,7 +543,11 @@ export function MangaPane(props: {
   const createNewPage = () => {
     const width = Math.round(Number(newWidthText));
     const height = Math.round(Number(newHeightText));
+    const marginPercent = Number(newMarginText);
+    const gapPercent = Number(newGapText);
     if (!Number.isFinite(width) || !Number.isFinite(height) || width < 20 || height < 20) return;
+    if (!(marginPercent >= 0 && marginPercent <= 40)) return;
+    if (!(gapPercent >= 0 && gapPercent <= 40)) return;
     // Unarchived-change confirmation stays, applied at the
     // modal's create action; cancelling it keeps the modal
     // open (judgment).
@@ -531,6 +556,8 @@ export function MangaPane(props: {
       width,
       height,
       template: newTemplate,
+      marginPercent,
+      gapPercent,
     });
     setPageIndex(0);
     setDoc(next);
@@ -1029,6 +1056,13 @@ export function MangaPane(props: {
   const scale = page ? displayScale() : 1;
   const handleVisible = 24 / Math.max(scale, 0.01);
   const handleHit = (DRAG_HIT_HALF_PX * 2) / Math.max(scale, 0.01);
+  const fittedPageSize =
+    page && areaSize && areaSize.w > 0 && areaSize.h > 0
+      ? (() => {
+          const s = Math.min(areaSize.w / page.width, areaSize.h / page.height);
+          return { w: Math.floor(page.width * s), h: Math.floor(page.height * s) };
+        })()
+      : null;
 
   return (
     <section
@@ -1111,7 +1145,10 @@ export function MangaPane(props: {
             preserveAspectRatio="xMidYMid meet"
             className="max-h-full max-w-full"
             style={{
-              height: "100%",
+              // Box fitted to the page aspect inside the area,
+              // so the white ground equals the page size.
+              width: fittedPageSize?.w,
+              height: fittedPageSize?.h ?? "100%",
               touchAction: "none",
               background: "#ffffff",
               boxShadow: "0 1px 6px rgba(0,0,0,0.25)",
@@ -1632,6 +1669,32 @@ export function MangaPane(props: {
                 </button>
               ))}
             </div>
+            <div className="flex items-center justify-center gap-4">
+              <label className="flex items-center gap-1 text-sm text-[var(--text)]">
+                余白
+                <input
+                  type="number"
+                  inputMode="decimal"
+                  aria-label="余白パーセント"
+                  value={newMarginText}
+                  onChange={(e) => setNewMarginText(e.target.value)}
+                  className="w-16 border border-[var(--border)] bg-[var(--surface)] px-2 py-2 text-center text-base text-[var(--text)] rounded-[var(--radius)]"
+                />
+                %
+              </label>
+              <label className="flex items-center gap-1 text-sm text-[var(--text)]">
+                コマ間隔
+                <input
+                  type="number"
+                  inputMode="decimal"
+                  aria-label="コマ間隔パーセント"
+                  value={newGapText}
+                  onChange={(e) => setNewGapText(e.target.value)}
+                  className="w-16 border border-[var(--border)] bg-[var(--surface)] px-2 py-2 text-center text-base text-[var(--text)] rounded-[var(--radius)]"
+                />
+                %
+              </label>
+            </div>
             <div className="grid grid-cols-5 gap-1" role="group" aria-label="コマ割りテンプレート">
               {NEW_PAGE_TEMPLATES.map((t) => (
                 <button
@@ -1667,7 +1730,9 @@ export function MangaPane(props: {
                 type="button"
                 aria-label="新規作成"
                 disabled={
-                  !(Number(newWidthText) >= 20) || !(Number(newHeightText) >= 20)
+                  !(Number(newWidthText) >= 20) || !(Number(newHeightText) >= 20) ||
+                  !(Number(newMarginText) >= 0 && Number(newMarginText) <= 40) ||
+                  !(Number(newGapText) >= 0 && Number(newGapText) <= 40)
                 }
                 onClick={createNewPage}
                 className="rounded-full border border-[var(--border)] px-3 py-3 text-sm font-semibold disabled:opacity-40"
