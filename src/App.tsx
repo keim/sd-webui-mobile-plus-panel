@@ -54,7 +54,7 @@ import {
 } from "./geometry";
 import { useProcessStore, type ToneValues } from "./process/store";
 import { ProcessPane } from "./process/ProcessPane";
-import { MangaPane, type MangaCurrentImage } from "./manga/MangaPane";
+import { MangaPane, type MangaCurrentImage, type MangaImageCandidate } from "./manga/MangaPane";
 import { useImageZoom } from "./imageZoom";
 import {
   isTreePanel,
@@ -2144,6 +2144,32 @@ export function App() {
             name: processSource.fileName ?? `upload ${processSource.uploadId}`,
           }
           : null;
+
+  // Image-placement candidates for the manga pane (keim
+  // 2026-12-22): the Editor side thumbnail list itself —
+  // generation + upload merged, newest first — capped at 200.
+  const mangaImageCandidates: MangaImageCandidate[] = mergedPreview
+    .slice(0, 200)
+    .map((item) =>
+      item.kind === "job"
+        ? {
+            ref: { kind: "job" as const, id: item.job.id },
+            imageUrl: item.job.imageUrl ?? item.job.displayUrl,
+            thumbUrl: item.job.thumbUrl ?? item.job.displayUrl,
+            name: `履歴 ${item.job.id}`,
+            width: item.job.width,
+            height: item.job.height,
+          }
+        : {
+            ref: { kind: "upload" as const, id: item.upload.id },
+            imageUrl: item.upload.imageUrl ?? item.upload.displayUrl,
+            thumbUrl:
+              item.upload.thumbUrl ?? item.upload.displayUrl ?? item.upload.imageUrl,
+            name: item.upload.fileName ?? item.upload.storedName,
+            width: item.upload.width,
+            height: item.upload.height,
+          },
+    );
 
   // History-panel preview tap (Editor pane): the same Editor
   // selection as 「Editorへ転送」 — the tapped image becomes the
@@ -12620,6 +12646,7 @@ export function App() {
           <MangaPane
             onBack={closeMangaPaneToEditor}
             currentImage={mangaCurrentImage}
+            imageCandidates={mangaImageCandidates}
             onEditPanel={(doc, panel) => void openMangaPanelEdit(doc, panel)}
             initialDocId={mangaReturn?.docId ?? null}
             initialPanelId={mangaReturn?.panelId ?? null}

@@ -81,6 +81,18 @@ export type MangaCurrentImage = {
   name: string;
 } | null;
 
+// Image-placement candidate (keim 2026-12-22): the same
+// merged generation + upload list as the Editor side
+// thumbnail column, newest first, capped at 200 by App.
+export type MangaImageCandidate = {
+  ref: ServerImageRef;
+  imageUrl: string | null;
+  thumbUrl: string | null;
+  name: string;
+  width: number | null;
+  height: number | null;
+};
+
 type Composite = { url: string; version: number };
 
 type DragState = {
@@ -331,6 +343,7 @@ function saveNewPageSettings(settings: NewPageSettings): void {
 export function MangaPane(props: {
   onBack: () => void;
   currentImage: MangaCurrentImage;
+  imageCandidates?: MangaImageCandidate[];
   // Phase 2: expand the selected PanelGroup into the
   // process pane (App owns the mapping / write-back).
   onEditPanel: (doc: MangaDocument, panel: PanelGroup) => void;
@@ -655,7 +668,23 @@ export function MangaPane(props: {
   };
 
   const addNewPanel = () => {
-    if (!page) return;
+    if (!page) {
+      // No page yet: the popup's コマ追加 creates the
+      // temporary document with one panel (the capsule
+      // button itself only opens the popup, keim 2026-12-22).
+      const fresh = createDocument("無題の漫画");
+      const freshPage = fresh.pages[0]!;
+      const margin = pageSettingsOf(freshPage).marginPx;
+      const panel = createPanel({
+        minX: margin, minY: margin,
+        maxX: freshPage.width - margin,
+        maxY: Math.min(freshPage.height - margin, margin + 496),
+      });
+      setDoc(replacePage(fresh, addPanel(freshPage, panel)));
+      setPageIndex(0);
+      setSelectedPanelId(panel.id);
+      return;
+    }
     const n = page.panels.length;
     const offset = (n % 4) * 40;
     // New frames inset by the page margin setting (px).
@@ -701,29 +730,12 @@ export function MangaPane(props: {
 
   // Capsule tool selection, process-pane format: selecting
   // opens its popup, selecting again closes it. 新規コマ
-  // also adds a panel on the opening tap (approved plan);
-  // its popup carries add-more / duplicate / delete.
+  // only opens its popup (keim 2026-12-22); panel creation
+  // is the popup's コマ追加 button.
   const selectTool = (next: typeof tool) => {
     if (tool === next) {
       setTool(null);
       return;
-    }
-    if (next === "newPanel") {
-      if (!page) {
-        const fresh = createDocument("無題の漫画");
-        const freshPage = fresh.pages[0]!;
-        const margin = pageSettingsOf(freshPage).marginPx;
-        const panel = createPanel({
-          minX: margin, minY: margin,
-          maxX: freshPage.width - margin,
-          maxY: Math.min(freshPage.height - margin, margin + 496),
-        });
-        setDoc(replacePage(fresh, addPanel(fresh.pages[0]!, panel)));
-        setPageIndex(0);
-        setSelectedPanelId(panel.id);
-      } else {
-        addNewPanel();
-      }
     }
     if (next === "save" && doc && !downloadName) {
       setDownloadName(
@@ -823,20 +835,21 @@ export function MangaPane(props: {
     };
   };
 
-  const placeCurrentImage = async () => {
-    const current = props.currentImage;
-    if (!current || !page) return;
-    let naturalWidth = 768;
-    let naturalHeight = 768;
-    if (current.imageUrl) {
-      const img = await loadImage(current.imageUrl);
+  const placeCandidateImage = async (candidate: MangaImageCandidate) => {
+    if (!page) return;
+    // Natural size from the actual bitmap (recorded job /
+    // upload dimensions are only a fallback).
+    let naturalWidth = candidate.width ?? 768;
+    let naturalHeight = candidate.height ?? 768;
+    if (candidate.imageUrl) {
+      const img = await loadImage(candidate.imageUrl);
       if (img && img.naturalWidth > 0) {
         naturalWidth = img.naturalWidth;
         naturalHeight = img.naturalHeight;
       }
     }
     placeImageLayer(createServerImageLayer(
-      current.ref, current.imageUrl, naturalWidth, naturalHeight,
+      candidate.ref, candidate.imageUrl, naturalWidth, naturalHeight,
       coverAffine(naturalWidth, naturalHeight, targetRect()),
     ));
   };
@@ -1677,7 +1690,7 @@ export function MangaPane(props: {
           floating pill, 3rem round icon buttons, exclusive
           toggle, popups above it in the process popup format
           (full-width bar at bottom 4.25rem). Columns:
-          新規コマ / コマ分割 / 画像読み込み / 空白 /
+          コマ分割 / 新規コマ / 画像設置 / 空白 /
           json読み込み / ファイル保存 / コマ編集. */}
       <div className="relative" style={{ height: "4.25rem" }}>
         {tool === "newPanel" && (
@@ -1687,7 +1700,7 @@ export function MangaPane(props: {
             aria-label="新規コマパネル"
             style={{ bottom: "4.25rem", gridTemplateColumns: "1fr 1fr 1fr 1fr" }}
           >
-            <button type="button" aria-label="コマを追加" disabled={!page}
+            <button type="button" aria-label="コマを追加"
               onClick={addNewPanel}
               className="flex items-center justify-center px-1 py-0 text-xs font-semibold disabled:opacity-40"
               style={{ minHeight: "3.25rem" }}>コマ追加</button>
@@ -1797,18 +1810,20 @@ export function MangaPane(props: {
         )}
         {tool === "image" && (
           <div
-            className="absolute inset-x-0 z-20 grid border-t bg-[var(--surface)]"
+            className="absolute inset-x-0 z-20 border-t bg-[var(--surface)]"
             role="group"
-            aria-label="画像読み込みパネル"
-            style={{ bottom: "4.25rem", gridTemplateColumns: "1fr 1fr" }}
+            aria-label="画像設置パネル"
+            style={{ bottom: "4.25rem" }}
           >
-            <button type="button" aria-label="現在の画像を配置"
-              disabled={!props.currentImage || !page}
-              onClick={() => void placeCurrentImage()}
-              className="flex items-center justify-center px-1 py-0 text-xs font-semibold disabled:opacity-40"
-              style={{ minHeight: "3.25rem" }}>現在の画像を配置</button>
+            {/* Thumbnail list (keim 2026-12-22): generation +
+                upload images, same source/order as the Editor
+                side column. 5 rows x 4 columns visible, scroll
+                beyond 20, at most 200 (capped in App). Tap
+                places the image into the selected panel. The
+                file route stays as a slim row above the grid
+                (judgment: keep the existing local-file path). */}
             <label className="flex items-center justify-center px-1 py-0 text-xs font-semibold"
-              style={{ minHeight: "3.25rem" }}>
+              style={{ minHeight: "2.5rem" }}>
               ファイルから配置
               <input
                 type="file"
@@ -1821,6 +1836,49 @@ export function MangaPane(props: {
                 }}
               />
             </label>
+            <div
+              data-manga-image-grid="true"
+              className="grid overflow-y-auto"
+              style={{
+                gridTemplateColumns: "repeat(4, 1fr)",
+                // 5 rows of square cells (cell = 100vw/4).
+                maxHeight: "calc(100vw / 4 * 5)",
+              }}
+            >
+              {(props.imageCandidates ?? []).map((candidate) => (
+                <button
+                  key={`${candidate.ref.kind}-${candidate.ref.id}`}
+                  type="button"
+                  aria-label={`画像を配置 ${candidate.name}`}
+                  disabled={!page}
+                  onClick={() => void placeCandidateImage(candidate)}
+                  className="relative block aspect-square w-full overflow-hidden p-0 disabled:opacity-40"
+                  style={{ minHeight: 0 }}
+                >
+                  <img
+                    src={(candidate.thumbUrl ?? candidate.imageUrl) ?? undefined}
+                    loading="lazy"
+                    alt=""
+                    className="block h-full w-full object-cover"
+                  />
+                  {candidate.ref.kind === "upload" && (
+                    <span
+                      aria-hidden="true"
+                      className="absolute bottom-1 left-1 flex items-center justify-center border border-[var(--border)] bg-[var(--surface)] px-1 text-[10px] font-semibold leading-tight text-[var(--text)]"
+                      style={{ minHeight: "1rem" }}
+                    >
+                      UP
+                    </span>
+                  )}
+                </button>
+              ))}
+              {(props.imageCandidates ?? []).length === 0 && (
+                <div className="col-span-4 flex items-center justify-center px-2 text-xs text-[var(--dim)]"
+                  style={{ minHeight: "3.25rem" }}>
+                  配置できる画像がありません
+                </div>
+              )}
+            </div>
           </div>
         )}
         {tool === "json" && (
@@ -1926,9 +1984,9 @@ export function MangaPane(props: {
         >
           {(
             [
-              ["newPanel", "新規コマ", "M4 4h16v16H4zM12 9v6M9 12h6"],
               ["split", "コマ分割", "M4 4h16v16H4zM12 4v16"],
-              ["image", "画像読み込み", "M4 5h16v14H4zM4 16l5-5 3 3 3-3 5 5M9 9h.01"],
+              ["newPanel", "新規コマ", "M4 4h16v16H4zM12 9v6M9 12h6"],
+              ["image", "画像設置", "M4 5h16v14H4zM4 16l5-5 3 3 3-3 5 5M9 9h.01"],
             ] as const
           ).map(([key, label, d]) => (
             <button
