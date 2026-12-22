@@ -57,6 +57,7 @@ import { ProcessPane } from "./process/ProcessPane";
 import { MangaPane, type MangaCurrentImage } from "./manga/MangaPane";
 import { useImageZoom } from "./imageZoom";
 import {
+  isTreePanel,
   markLayerPixelEdited,
   replacePage,
   replacePanel,
@@ -1545,6 +1546,10 @@ export function App() {
     doc: MangaDocument;
     pageId: string;
     panel: PanelGroup;
+    // Split-tree leaf (keim 2026-12-22): the frame is
+    // derived from the tree, so frame editing is disabled
+    // here (layer editing only).
+    frameLocked: boolean;
     // process layer id -> original manga layer id (null = new)
     layerIdByProcessId: Map<number, string | null>;
     // Original bitmap canvas per process layer: identity
@@ -1690,6 +1695,7 @@ export function App() {
     return "none";
   }
   const [mangaEditActive, setMangaEditActive] = useState(false);
+  const [mangaFrameLocked, setMangaFrameLocked] = useState(false);
   const [mangaReturn, setMangaReturn] = useState<{
     docId: string;
     panelId: string;
@@ -1861,10 +1867,12 @@ export function App() {
       doc,
       pageId: page.id,
       panel,
+      frameLocked: isTreePanel(page, panel.id),
       layerIdByProcessId,
       origCanvasByProcessId,
     };
     setMangaEditActive(true);
+    setMangaFrameLocked(isTreePanel(page, panel.id));
     drawLayerOrderRef.current = order;
     drawLayerDataRef.current = data;
     drawActiveLayerRef.current = order[order.length - 1] as number;
@@ -1899,6 +1907,7 @@ export function App() {
     if (!session) return;
     mangaEditRef.current = null;
     setMangaEditActive(false);
+    setMangaFrameLocked(false);
     setMangaReturn({ docId: session.doc.id, panelId: session.panel.id });
     if (save) {
       stashActiveDrawLayer();
@@ -2087,7 +2096,9 @@ export function App() {
         );
       }
       const mask = useProcessStore.getState().panelMask;
-      const framePoints = mask
+      const framePoints = session.frameLocked
+        ? session.panel.frame.points
+        : mask
         ? (mask.map((pt) => ({
             x: pt.x - origin.x,
             y: pt.y - origin.y,
@@ -12604,7 +12615,7 @@ export function App() {
           </section>
         )}
 
-        {tab === "process" && <ProcessPane ctx={{ logic: processLogic, createEditedJob, editorCanSaveEdited: editorCanSaveEdited && !mangaEditActive, mangaEdit: mangaEditActive ? { save: () => void finishMangaPanelEdit(true, "editor"), discard: () => void finishMangaPanelEdit(false, "editor") } : null, editorSource, ensurePanelCapacity, estimateDepth, imageNamePlate, inpaintPrompt, lamaInpaint, onProcessBackButton, openMangaPane, processZoom, removeBg, saveEditedFromProcessPane, archiveProcessPage: () => void archiveProcessPage(), sdInpaint, switchTab, prompt, setTextTarget }} />}
+        {tab === "process" && <ProcessPane ctx={{ logic: processLogic, createEditedJob, editorCanSaveEdited: editorCanSaveEdited && !mangaEditActive, mangaEdit: mangaEditActive ? { save: () => void finishMangaPanelEdit(true, "editor"), discard: () => void finishMangaPanelEdit(false, "editor"), frameLocked: mangaFrameLocked } : null, editorSource, ensurePanelCapacity, estimateDepth, imageNamePlate, inpaintPrompt, lamaInpaint, onProcessBackButton, openMangaPane, processZoom, removeBg, saveEditedFromProcessPane, archiveProcessPage: () => void archiveProcessPage(), sdInpaint, switchTab, prompt, setTextTarget }} />}
         {tab === "manga" && (
           <MangaPane
             onBack={closeMangaPaneToEditor}

@@ -26,6 +26,17 @@ import {
   pageSettingsOf,
   percentOfLongSide,
   templatePanels,
+  clampSplitParams,
+  computeSplitTree,
+  isTreePanel,
+  mergeSplitInPage,
+  readingOrderOf,
+  removeLeafInPage,
+  setLeafBleed,
+  splitLeafInPage,
+  splitLineGeometry,
+  syncSplitTree,
+  updateSplitNode,
   MANGA_ASPECT_OPTIONS,
   removePanel,
   translatePanel,
@@ -436,5 +447,191 @@ describe("page settings (keim 2026-12-22)", () => {
       frameBBox(next.panels[1]!.frame).minY -
       frameBBox(next.panels[0]!.frame).maxY;
     expect(gap).toBe(48);
+  });
+});
+
+describe("split tree (keim 2026-12-22)", () => {
+  const treePage = () => {
+    const ids = seqIds();
+    const doc = createDocument("t", ids, 0, {
+      width: 1700, height: 2400, template: "split22",
+      marginPercent: 8, gapPercent: 2, frameWidthPx: 4,
+    });
+    return { ids, page: doc.pages[0]! };
+  };
+
+  it("template split22 builds a tree with the old geometry", () => {
+    const { page } = treePage();
+    expect(page.splitTree?.kind).toBe("split");
+    expect(page.panels).toHaveLength(2);
+    expect(frameBBox(page.panels[0]!.frame)).toEqual({
+      minX: 192, minY: 192, maxX: 1508, maxY: 1176,
+    });
+    expect(frameBBox(page.panels[1]!.frame)).toEqual({
+      minX: 192, minY: 1224, maxX: 1508, maxY: 2208,
+    });
+    expect(isTreePanel(page, page.panels[0]!.id)).toBe(true);
+  });
+
+  it("none template stays a free frameless panel", () => {
+    const doc = createDocument("t", seqIds(), 0, {
+      width: 1700, height: 2400, template: "none",
+    });
+    expect(doc.pages[0]!.splitTree ?? null).toBeNull();
+    expect(doc.pages[0]!.panels[0]!.frame.style).toBe("none");
+  });
+
+  it("reading order is right-first for vertical splits in rtl", () => {
+    const { ids, page } = treePage();
+    const top = page.panels[0]!;
+    const next = splitLeafInPage(page, top.id, "vertical", ids);
+    expect(next.panels).toHaveLength(3);
+    const order = readingOrderOf(next);
+    // Top row split vertically: right half reads first.
+    const topRow = next.panels.filter(
+      (p) => frameBBox(p.frame).minY === 192,
+    );
+    const right = topRow.reduce((a, b) =>
+      frameBBox(a.frame).minX > frameBBox(b.frame).minX ? a : b,
+    );
+    const left = topRow.reduce((a, b) =>
+      frameBBox(a.frame).minX < frameBBox(b.frame).minX ? a : b,
+    );
+    expect(order.get(right.id)).toBe(1);
+    expect(order.get(left.id)).toBe(2);
+    expect(order.get(page.panels[1]!.id)).toBe(3);
+    // Gap between the halves is the page gap setting.
+    const gap =
+      frameBBox(right.frame).minX - frameBBox(left.frame).maxX;
+    expect(gap).toBe(48);
+  });
+
+  it("angle clamps to quadrilateral children (dynamic limit)", () => {
+    const parent = [
+      { x: 0, y: 0 }, { x: 1000, y: 0 },
+      { x: 1000, y: 800 }, { x: 0, y: 800 },
+    ] as const;
+    const quad = [...parent] as unknown as Parameters<
+      typeof splitLineGeometry
+    >[0];
+    // Center split tolerates a large angle; near-edge split
+    // tolerates much less (keim 2026-12-22).
+    expect(splitLineGeometry(quad, "vertical", 0.5, 40, 48)).not.toBeNull();
+    expect(splitLineGeometry(quad, "vertical", 0.08, 40, 48)).toBeNull();
+    const clamped = clampSplitParams(quad, "vertical", 0.08, 40, 48);
+    expect(clamped.angle).toBeLessThan(40);
+    expect(clamped.angle).toBeGreaterThan(0);
+    expect(
+      splitLineGeometry(quad, "vertical", clamped.ratio, clamped.angle, 48),
+    ).not.toBeNull();
+    // Ratio clamps to the minimum panel size.
+    const r = clampSplitParams(quad, "vertical", 0.001, 0, 48);
+    expect(r.ratio).toBeGreaterThan(0.03);
+    expect(
+      splitLineGeometry(quad, "vertical", r.ratio, r.angle, 48),
+    ).not.toBeNull();
+  });
+
+  it("angled split children stay quadrilaterals with gap", () => {
+    const { ids, page } = treePage();
+    const split = splitLeafInPage(page, page.panels[0]!.id, "vertical", ids);
+    const line = computeSplitTree(split).lines.find(
+      (l) => l.dir === "vertical",
+    )!;
+    const angled = updateSplitNode(split, line.nodeId, { angle: 20 });
+    const leaves = computeSplitTree(angled).leaves;
+    expect(leaves).toHaveLength(3);
+    for (const leaf of leaves) expect(leaf.points).toHaveLength(4);
+    const topRow = angled.panels.filter(
+      (p) => frameBBox(p.frame).minY <= 192,
+    );
+    expect(topRow).toHaveLength(2);
+    // Slanted cut: top edge endpoints differ in y from bottom.
+    const left = topRow.reduce((a, b) =>
+      frameBBox(a.frame).minX < frameBBox(b.frame).minX ? a : b,
+    );
+    expect(left.frame.points[1]!.x).not.toBe(left.frame.points[2]!.x);
+  });
+
+  it("bleed extends the leaf edge to the page border", () => {
+    const { page } = treePage();
+    const top = page.panels[0]!;
+    const bled = setLeafBleed(page, top.id, "top", true);
+    const panel = bled.panels.find((p) => p.id === top.id)!;
+    expect(panel.frame.points[0]!.y).toBe(0);
+    expect(panel.frame.points[1]!.y).toBe(0);
+    const restored = setLeafBleed(bled, top.id, "top", false);
+    expect(
+      restored.panels.find((p) => p.id === top.id)!.frame.points[0]!.y,
+    ).toBe(192);
+  });
+
+  it("merge keeps every layer and refuses over the cap", () => {
+    const { ids, page } = treePage();
+    const layer = createTextLayer(
+      { ...DEFAULT_TEXT_PARAMS, text: "a" },
+      { minX: 0, minY: 0, maxX: 100, maxY: 100 },
+      null,
+      ids,
+    );
+    const withLayer = {
+      ...page,
+      panels: page.panels.map((p, i) =>
+        i === 0 ? { ...p, layers: [layer] } : p,
+      ),
+    };
+    const split = splitLeafInPage(withLayer, page.panels[0]!.id, "vertical", ids);
+    const line = computeSplitTree(split).lines.find(
+      (l) => l.dir === "vertical",
+    )!;
+    const merged = mergeSplitInPage(split, line.nodeId)!;
+    expect(merged.panels).toHaveLength(2);
+    // Duplicated layer from the split is kept on merge.
+    const top = merged.panels.find(
+      (p) => frameBBox(p.frame).minY === 192,
+    )!;
+    expect(top.layers).toHaveLength(2);
+    // Over-cap merge refused.
+    const many = {
+      ...split,
+      panels: split.panels.map((p) => ({
+        ...p,
+        layers: Array.from({ length: 6 }, () => layer),
+      })),
+    };
+    expect(mergeSplitInPage(many, line.nodeId)).toBeNull();
+  });
+
+  it("leaf deletion promotes the sibling; settings resync frames", () => {
+    const { page } = treePage();
+    const removed = removeLeafInPage(page, page.panels[0]!.id);
+    expect(removed.panels).toHaveLength(1);
+    expect(frameBBox(removed.panels[0]!.frame)).toEqual({
+      minX: 192, minY: 192, maxX: 1508, maxY: 2208,
+    });
+    const resynced = syncSplitTree({
+      ...page,
+      settings: { marginPx: 100, gapPx: 20, frameWidthPx: 4 },
+    });
+    expect(frameBBox(resynced.panels[0]!.frame).minX).toBe(100);
+    const gap =
+      frameBBox(resynced.panels[1]!.frame).minY -
+      frameBBox(resynced.panels[0]!.frame).maxY;
+    expect(gap).toBe(20);
+  });
+
+  it("migrateDocument drops an invalid tree, keeps a valid one", () => {
+    const { page } = treePage();
+    const doc = createDocument("t", seqIds(), 0);
+    const withTree = { ...doc, pages: [page] };
+    const migrated = migrateDocument(
+      JSON.parse(JSON.stringify(withTree)) as typeof doc,
+    );
+    expect(migrated.pages[0]!.splitTree?.kind).toBe("split");
+    expect(migrated.pages[0]!.panels).toHaveLength(2);
+    const broken = JSON.parse(JSON.stringify(withTree)) as typeof doc;
+    (broken.pages[0] as { splitTree: unknown }).splitTree = { kind: "x" };
+    expect(migrateDocument(broken).pages[0]!.splitTree).toBeNull();
+    expect(migrateDocument(broken).pages[0]!.panels).toHaveLength(2);
   });
 });

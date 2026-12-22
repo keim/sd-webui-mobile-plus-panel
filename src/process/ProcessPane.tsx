@@ -59,7 +59,13 @@ export type ProcessPaneCtx = {
   // is expanded here; the exit dialog writes back locally
   // instead of creating an edited job (server send is the
   // explicit save of phase 4).
-  mangaEdit: { save: () => void; discard: () => void } | null;
+  mangaEdit: {
+    save: () => void;
+    discard: () => void;
+    // Split-tree leaf: frame derived from the tree, frame
+    // editing disabled (keim 2026-12-22).
+    frameLocked?: boolean;
+  } | null;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   editorSource: any;
   ensurePanelCapacity: (
@@ -873,6 +879,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                       pointerEvents: "none",
                     }}
                     onPointerDown={(e) => {
+                      if (mangaEdit?.frameLocked) return;
                       const target = e.target as Element;
                       const vertexAttr =
                         target.getAttribute("data-panel-vertex");
@@ -1091,7 +1098,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                             strokeWidth={frame}
                             pointerEvents="none"
                           />
-                          {points.map((pt, i) => {
+                          {!mangaEdit?.frameLocked && points.map((pt, i) => {
                             const next = points[(i + 1) % 4]!;
                             const mx = mid(pt.x, next.x);
                             const my = mid(pt.y, next.y);
@@ -3131,7 +3138,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                     </span>
                   </button>
                 </div>
-                {layerOpen && (
+                {layerOpen && !mangaEdit?.frameLocked && (
                   <button
                     type="button"
                     aria-label="コマ枠マスクを全体に戻す"

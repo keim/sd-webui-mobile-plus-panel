@@ -13,6 +13,7 @@ import { useEffect, useRef, useState } from "react";
 import {
   DRAG_ARM_PX,
   DRAG_HIT_HALF_PX,
+  ROT_HANDLE_DIST_PX,
   SNAP_PX,
   type LayerQuad,
 } from "../geometry";
@@ -36,12 +37,19 @@ import {
   duplicatePanel,
   frameBBox,
   pageSettingsOf,
-  removePanel,
+  computeSplitTree,
+  isTreePanel,
+  mergeSplitInPage,
+  removeLeafInPage,
   replacePage,
   replacePanel,
-  splitPanelInPage,
+  setLeafBleed,
+  setLeafStyle,
+  splitLeafInPage,
   translatePanel,
+  updateSplitNode,
   withFramePoints,
+  type BleedSides,
   type Layer,
   type MangaDocument,
   type MangaPage,
@@ -77,13 +85,22 @@ type Composite = { url: string; version: number };
 
 type DragState = {
   pointerId: number;
-  kind: "move" | "vertex" | "edge";
+  kind: "move" | "vertex" | "edge" | "splitLine" | "splitRotate";
   panelId: string;
   index: number;
   startClientX: number;
   startClientY: number;
   origPanel: PanelGroup;
   armed: boolean;
+  // Split-line drags (keim 2026-12-22): node + geometry at
+  // drag start; origPage restores on pinch cancel.
+  splitNodeId?: string;
+  origPage?: MangaPage;
+  splitDir?: PanelSplitDirection;
+  origRatio?: number;
+  splitCenter?: { x: number; y: number };
+  splitExtent?: number;
+  splitHandleVec?: { x: number; y: number };
 };
 
 const imageCache = new Map<string, Promise<HTMLImageElement | null>>();
@@ -324,6 +341,7 @@ export function MangaPane(props: {
   const uploadedAssetIdsRef = useRef<string[]>([]);
   const [doc, setDoc] = useState<MangaDocument | null>(null);
   const [selectedPanelId, setSelectedPanelId] = useState<string | null>(null);
+  const [selectedSplitId, setSelectedSplitId] = useState<string | null>(null);
   const [pageIndex, setPageIndex] = useState(0);
   // Bottom capsule tool (keim 2026-12-22): same exclusive
   // toggle format as the process pane's bottom capsule.
@@ -410,6 +428,10 @@ export function MangaPane(props: {
     dragRef.current = null;
     const currentDoc = docRef.current;
     if (!drag?.armed || !currentDoc) return;
+    if (drag.origPage) {
+      updatePage(drag.origPage);
+      return;
+    }
     const currentPage =
       currentDoc.pages.find((pg) =>
         pg.panels.some((pn) => pn.id === drag.panelId),
@@ -657,8 +679,24 @@ export function MangaPane(props: {
 
   const deleteSelectedPanel = () => {
     if (!page || !selectedPanel) return;
-    updatePage(removePanel(page, selectedPanel.id));
+    // Tree leaf: sibling promoted, leaf layers discarded.
+    updatePage(removeLeafInPage(page, selectedPanel.id));
     setSelectedPanelId(null);
+  };
+
+  // Overall frame (keim 2026-12-22): a frame-only free panel
+  // over the margin inset, painted after float panels.
+  const addOverallFrame = () => {
+    if (!page) return;
+    const margin = pageSettingsOf(page).marginPx;
+    const panel = createPanel({
+      minX: margin,
+      minY: margin,
+      maxX: page.width - margin,
+      maxY: page.height - margin,
+    });
+    updatePage(addPanel(page, panel));
+    setSelectedPanelId(panel.id);
   };
 
   // Capsule tool selection, process-pane format: selecting
@@ -714,13 +752,16 @@ export function MangaPane(props: {
         }
       }
     }
+    // Tree leaf: only the new panel's layers are duplicated
+    // (the leaf keeps its own). Free panel: both halves are
+    // duplicated, the second half gets the copied blobs.
+    const treeLeaf = isTreePanel(page, selectedPanel.id);
     let copyIndex = 0;
     const duplicate = (layer: Layer): Layer => {
       const copy = duplicateLayer(layer);
       copyIndex += 1;
-      // Second half's local assets point at the copied blobs.
       if (
-        copyIndex > selectedPanel.layers.length &&
+        (treeLeaf || copyIndex > selectedPanel.layers.length) &&
         copy.kind === "image" &&
         copy.source.type === "local"
       ) {
@@ -729,8 +770,21 @@ export function MangaPane(props: {
       }
       return copy;
     };
-    updatePage(splitPanelInPage(page, selectedPanel.id, direction, undefined, duplicate));
+    updatePage(splitLeafInPage(page, selectedPanel.id, direction, undefined, duplicate));
     setTool(null);
+  };
+
+  // Split deletion = merge (keim 2026-12-22): layers of the
+  // whole subtree are kept; over the cap it is refused.
+  const mergeSelectedSplit = () => {
+    if (!page || !selectedSplitId) return;
+    const merged = mergeSplitInPage(page, selectedSplitId);
+    if (!merged) {
+      setImportMessage("レイヤー上限（10枚）を超えるため分割を削除できません。");
+      return;
+    }
+    updatePage(merged);
+    setSelectedSplitId(null);
   };
 
   // Image placement (approved plan): into the selected panel
@@ -823,6 +877,47 @@ export function MangaPane(props: {
     const vertexAttr = target.getAttribute("data-manga-vertex");
     const edgeAttr = target.getAttribute("data-manga-edge");
     const panelAttr = target.getAttribute("data-manga-panel");
+    const splitLineAttr = target.getAttribute("data-manga-split-line");
+    const splitRotateAttr = target.getAttribute("data-manga-split-rotate");
+    if (splitLineAttr || splitRotateAttr) {
+      const nodeId = (splitLineAttr ?? splitRotateAttr) as string;
+      const line = computeSplitTree(page).lines.find(
+        (l) => l.nodeId === nodeId,
+      );
+      if (!line) return;
+      setSelectedSplitId(nodeId);
+      const bb = frameBBox({ points: line.parent, style: "normal" });
+      dragRef.current = {
+        pointerId: e.pointerId,
+        kind: splitRotateAttr ? "splitRotate" : "splitLine",
+        panelId: selectedPanelId ?? "",
+        index: 0,
+        startClientX: e.clientX,
+        startClientY: e.clientY,
+        origPanel: selectedPanel ?? (page.panels[0] as PanelGroup),
+        armed: false,
+        splitNodeId: nodeId,
+        origPage: page,
+        splitDir: line.dir,
+        origRatio: line.ratio,
+        splitCenter: line.center,
+        splitExtent:
+          line.dir === "vertical" ? bb.maxX - bb.minX : bb.maxY - bb.minY,
+        splitHandleVec: (() => {
+          const rad = (line.angle * Math.PI) / 180;
+          const dist = ROT_HANDLE_DIST_PX / Math.max(displayScale(), 0.01);
+          return line.dir === "vertical"
+            ? { x: -Math.sin(rad) * dist, y: Math.cos(rad) * dist }
+            : { x: Math.cos(rad) * dist, y: Math.sin(rad) * dist };
+        })(),
+      };
+      try {
+        e.currentTarget.setPointerCapture?.(e.pointerId);
+      } catch {
+        // Synthetic / already-released pointer.
+      }
+      return;
+    }
     if (vertexAttr != null || edgeAttr != null) {
       if (!selectedPanel) return;
       dragRef.current = {
@@ -839,6 +934,9 @@ export function MangaPane(props: {
       const panel = page.panels.find((p) => p.id === panelAttr);
       if (!panel) return;
       setSelectedPanelId(panel.id);
+      // Split-tree leaves are placed by the tree: selecting
+      // only, no move drag (keim 2026-12-22).
+      if (isTreePanel(page, panel.id)) return;
       dragRef.current = {
         pointerId: e.pointerId,
         kind: "move",
@@ -879,6 +977,43 @@ export function MangaPane(props: {
     }
     const dx = dxDisplay / scale;
     const dy = dyDisplay / scale;
+    if (
+      (drag.kind === "splitLine" || drag.kind === "splitRotate") &&
+      drag.splitNodeId &&
+      drag.origPage
+    ) {
+      if (drag.kind === "splitLine") {
+        // Parallel move: ratio follows the drag along the
+        // split axis, clamped dynamically in the model.
+        const along =
+          drag.splitDir === "vertical" ? dx : dy;
+        const ratio =
+          (drag.origRatio ?? 0.5) +
+          along / Math.max(1, drag.splitExtent ?? 1);
+        updatePage(
+          updateSplitNode(currentPage, drag.splitNodeId, { ratio }),
+        );
+      } else if (drag.splitCenter) {
+        // Rotation handle: angle of center->pointer against
+        // the split axis, clockwise on screen; snaps to 0.
+        const vx = (drag.splitHandleVec?.x ?? 0) + dx;
+        const vy = (drag.splitHandleVec?.y ?? 0) + dy;
+        const base =
+          drag.splitDir === "vertical" ? { x: 0, y: 1 } : { x: 1, y: 0 };
+        let angle =
+          (Math.atan2(
+            base.x * vy - base.y * vx,
+            base.x * vx + base.y * vy,
+          ) *
+            180) /
+          Math.PI;
+        if (Math.abs(angle) < 2) angle = 0;
+        updatePage(
+          updateSplitNode(currentPage, drag.splitNodeId, { angle }),
+        );
+      }
+      return;
+    }
     const orig = drag.origPanel;
     if (drag.kind === "move") {
       updatePage(
@@ -1299,7 +1434,107 @@ export function MangaPane(props: {
                 </text>
               ) : null,
             )}
+            {/* Reading-order badges (keim 2026-12-22):
+                split-tree leaves numbered by traversal. */}
+            {page.splitTree &&
+              computeSplitTree(page).leaves.map(({ leaf, points, order }) => {
+                const bb = frameBBox({ points, style: "normal" });
+                const r = 13 / Math.max(scale, 0.01);
+                const cx = bb.maxX - r - 4 / Math.max(scale, 0.01);
+                const cy = bb.minY + r + 4 / Math.max(scale, 0.01);
+                return (
+                  <g key={leaf.id} pointerEvents="none">
+                    <circle cx={cx} cy={cy} r={r} fill="rgba(0,0,0,0.65)" />
+                    <text
+                      data-manga-order={leaf.panelId}
+                      x={cx}
+                      y={cy}
+                      fontSize={15 / Math.max(scale, 0.01)}
+                      fill="#ffffff"
+                      textAnchor="middle"
+                      dominantBaseline="central"
+                    >
+                      {order}
+                    </text>
+                  </g>
+                );
+              })}
+            {/* Split-line editing (keim 2026-12-22): shown
+                while the split tool is open. Drag the line
+                to move it in parallel; drag the round handle
+                offset from its center to rotate. Hit zones
+                follow the common drag rule (40 display px). */}
+            {tool === "split" &&
+              page.splitTree &&
+              computeSplitTree(page).lines.map((line) => {
+                const rad = (line.angle * Math.PI) / 180;
+                const dist = ROT_HANDLE_DIST_PX / Math.max(scale, 0.01);
+                const handle =
+                  line.dir === "vertical"
+                    ? {
+                        x: line.center.x - Math.sin(rad) * dist,
+                        y: line.center.y + Math.cos(rad) * dist,
+                      }
+                    : {
+                        x: line.center.x + Math.cos(rad) * dist,
+                        y: line.center.y + Math.sin(rad) * dist,
+                      };
+                const selectedLine = line.nodeId === selectedSplitId;
+                return (
+                  <g key={line.nodeId}>
+                    <line
+                      x1={line.a.x}
+                      y1={line.a.y}
+                      x2={line.b.x}
+                      y2={line.b.y}
+                      stroke="var(--accent)"
+                      strokeWidth={
+                        (selectedLine ? 4 : 2.5) / Math.max(scale, 0.01)
+                      }
+                      strokeDasharray={`${8 / Math.max(scale, 0.01)} ${6 / Math.max(scale, 0.01)}`}
+                      pointerEvents="none"
+                    />
+                    <line
+                      data-manga-split-line={line.nodeId}
+                      x1={line.a.x}
+                      y1={line.a.y}
+                      x2={line.b.x}
+                      y2={line.b.y}
+                      stroke="transparent"
+                      strokeWidth={handleHit}
+                      style={{ cursor: line.dir === "vertical" ? "ew-resize" : "ns-resize" }}
+                    />
+                    <circle
+                      cx={line.center.x}
+                      cy={line.center.y}
+                      r={handleVisible / 2}
+                      fill="var(--accent)"
+                      stroke="#ffffff"
+                      strokeWidth={2 / Math.max(scale, 0.01)}
+                      pointerEvents="none"
+                    />
+                    <circle
+                      data-manga-split-rotate={line.nodeId}
+                      cx={handle.x}
+                      cy={handle.y}
+                      r={handleHit / 2}
+                      fill="transparent"
+                      style={{ cursor: "grab" }}
+                    />
+                    <circle
+                      cx={handle.x}
+                      cy={handle.y}
+                      r={handleVisible / 2}
+                      fill="#ffffff"
+                      stroke="var(--accent)"
+                      strokeWidth={2.5 / Math.max(scale, 0.01)}
+                      pointerEvents="none"
+                    />
+                  </g>
+                );
+              })}
             {selectedPanel &&
+              !isTreePanel(page, selectedPanel.id) &&
               selectedPanel.frame.points.map((p, i) => {
                 const next =
                   selectedPanel.frame.points[(i + 1) % 4] as { x: number; y: number };
@@ -1450,12 +1685,16 @@ export function MangaPane(props: {
             className="absolute inset-x-0 z-20 grid border-t bg-[var(--surface)]"
             role="group"
             aria-label="新規コマパネル"
-            style={{ bottom: "4.25rem", gridTemplateColumns: "1fr 1fr 1fr" }}
+            style={{ bottom: "4.25rem", gridTemplateColumns: "1fr 1fr 1fr 1fr" }}
           >
             <button type="button" aria-label="コマを追加" disabled={!page}
               onClick={addNewPanel}
               className="flex items-center justify-center px-1 py-0 text-xs font-semibold disabled:opacity-40"
               style={{ minHeight: "3.25rem" }}>コマ追加</button>
+            <button type="button" aria-label="全体枠を追加" disabled={!page}
+              onClick={addOverallFrame}
+              className="flex items-center justify-center px-1 py-0 text-xs font-semibold disabled:opacity-40"
+              style={{ minHeight: "3.25rem" }}>全体枠</button>
             <button type="button" aria-label="コマを複写" disabled={!selectedPanel}
               onClick={duplicateSelectedPanel}
               className="flex items-center justify-center px-1 py-0 text-xs font-semibold disabled:opacity-40"
@@ -1471,16 +1710,89 @@ export function MangaPane(props: {
             className="absolute inset-x-0 z-20 grid border-t bg-[var(--surface)]"
             role="group"
             aria-label="コマ分割パネル"
-            style={{ bottom: "4.25rem", gridTemplateColumns: "1fr 1fr" }}
+            style={{ bottom: "4.25rem" }}
           >
-            <button type="button" aria-label="コマを縦分割" disabled={!selectedPanel}
-              onClick={() => void splitSelectedPanel("vertical")}
-              className="flex items-center justify-center px-1 py-0 text-xs font-semibold disabled:opacity-40"
-              style={{ minHeight: "3.25rem" }}>縦分割</button>
-            <button type="button" aria-label="コマを横分割" disabled={!selectedPanel}
-              onClick={() => void splitSelectedPanel("horizontal")}
-              className="flex items-center justify-center px-1 py-0 text-xs font-semibold disabled:opacity-40"
-              style={{ minHeight: "3.25rem" }}>横分割</button>
+            <div className="grid" style={{ gridTemplateColumns: "1fr 1fr 1fr" }}>
+              <button type="button" aria-label="コマを縦分割" disabled={!selectedPanel}
+                onClick={() => void splitSelectedPanel("vertical")}
+                className="flex items-center justify-center px-1 py-0 text-xs font-semibold disabled:opacity-40"
+                style={{ minHeight: "3.25rem" }}>縦分割</button>
+              <button type="button" aria-label="コマを横分割" disabled={!selectedPanel}
+                onClick={() => void splitSelectedPanel("horizontal")}
+                className="flex items-center justify-center px-1 py-0 text-xs font-semibold disabled:opacity-40"
+                style={{ minHeight: "3.25rem" }}>横分割</button>
+              <button type="button" aria-label="分割を削除" disabled={!selectedSplitId}
+                onClick={mergeSelectedSplit}
+                className="flex items-center justify-center px-1 py-0 text-xs font-semibold disabled:opacity-40"
+                style={{ minHeight: "3.25rem" }}>分割削除</button>
+            </div>
+            {/* Bleed + frame style of the selected tree leaf
+                (keim 2026-12-22). */}
+            <div className="grid" style={{ gridTemplateColumns: "repeat(7, 1fr)" }}>
+              {(
+                [
+                  ["top", "断ち切り上", "上"],
+                  ["bottom", "断ち切り下", "下"],
+                  ["left", "断ち切り左", "左"],
+                  ["right", "断ち切り右", "右"],
+                ] as [keyof BleedSides, string, string][]
+              ).map(([side, label, text]) => {
+                const leaf =
+                  page?.splitTree && selectedPanel
+                    ? computeSplitTree(page).leaves.find(
+                        (l) => l.leaf.panelId === selectedPanel.id,
+                      )?.leaf
+                    : undefined;
+                const on = !!leaf?.bleed?.[side];
+                return (
+                  <button key={side} type="button" aria-label={label}
+                    aria-pressed={on}
+                    disabled={!leaf}
+                    onClick={() =>
+                      page && selectedPanel &&
+                      updatePage(setLeafBleed(page, selectedPanel.id, side, !on))
+                    }
+                    className="flex items-center justify-center px-1 py-0 text-xs font-semibold disabled:opacity-40"
+                    style={{
+                      minHeight: "3.25rem",
+                      ...(on
+                        ? { backgroundColor: "var(--accent)", color: "var(--accent-text)" }
+                        : {}),
+                    }}>{text}</button>
+                );
+              })}
+              {(
+                [
+                  ["normal", "枠スタイル通常", "通常"],
+                  ["none", "枠スタイル枠無", "枠無"],
+                  ["cloud", "枠スタイル雲形", "雲形"],
+                ] as const
+              ).map(([style, label, text]) => {
+                const leaf =
+                  page?.splitTree && selectedPanel
+                    ? computeSplitTree(page).leaves.find(
+                        (l) => l.leaf.panelId === selectedPanel.id,
+                      )?.leaf
+                    : undefined;
+                const on = (leaf?.style ?? "normal") === style;
+                return (
+                  <button key={style} type="button" aria-label={label}
+                    aria-pressed={!!leaf && on}
+                    disabled={!leaf}
+                    onClick={() =>
+                      page && selectedPanel &&
+                      updatePage(setLeafStyle(page, selectedPanel.id, style))
+                    }
+                    className="flex items-center justify-center px-1 py-0 text-xs font-semibold disabled:opacity-40"
+                    style={{
+                      minHeight: "3.25rem",
+                      ...(leaf && on
+                        ? { backgroundColor: "var(--accent)", color: "var(--accent-text)" }
+                        : {}),
+                    }}>{text}</button>
+                );
+              })}
+            </div>
           </div>
         )}
         {tool === "image" && (
