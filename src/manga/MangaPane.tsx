@@ -35,6 +35,7 @@ import {
   duplicateLayer,
   duplicatePanel,
   frameBBox,
+  pageSettingsOf,
   removePanel,
   replacePage,
   replacePanel,
@@ -231,8 +232,8 @@ async function renderPageExport(
       });
       ctx.closePath();
       ctx.strokeStyle = "#000000";
-      ctx.lineWidth = 3;
-      ctx.stroke();
+      ctx.lineWidth = pageSettingsOf(page).frameWidthPx;
+      if (ctx.lineWidth > 0) ctx.stroke();
     }
   }
   for (const layer of page.pageLayers) {
@@ -266,6 +267,50 @@ async function renderPageExport(
   return canvas;
 }
 
+// New-page modal settings are remembered locally and become
+// the next opening's defaults (keim 2026-12-22): size,
+// long-side / aspect selection, margin / gap %, frame width,
+// template. Saved on every change while the modal is open
+// (judgment), so cancelling keeps the last-touched values.
+const NEW_PAGE_SETTINGS_KEY = "mobile-plus-manga-new-page-settings";
+type NewPageSettings = {
+  width: string;
+  height: string;
+  longSide: number | null;
+  aspectLabel: string | null;
+  template: NewPageTemplate;
+  marginPercent: string;
+  gapPercent: string;
+  frameWidthPx: string;
+};
+const NEW_PAGE_SETTINGS_DEFAULT: NewPageSettings = {
+  width: String(MANGA_PAGE_DEFAULT_W),
+  height: String(MANGA_PAGE_DEFAULT_H),
+  longSide: MANGA_DEFAULT_LONG_SIDE,
+  aspectLabel: MANGA_DEFAULT_ASPECT_LABEL,
+  template: "none",
+  marginPercent: "8",
+  gapPercent: "2",
+  frameWidthPx: "4",
+};
+function loadNewPageSettings(): NewPageSettings {
+  try {
+    const raw = window.localStorage.getItem(NEW_PAGE_SETTINGS_KEY);
+    if (!raw) return NEW_PAGE_SETTINGS_DEFAULT;
+    const parsed = JSON.parse(raw) as Partial<NewPageSettings>;
+    return { ...NEW_PAGE_SETTINGS_DEFAULT, ...parsed };
+  } catch {
+    return NEW_PAGE_SETTINGS_DEFAULT;
+  }
+}
+function saveNewPageSettings(settings: NewPageSettings): void {
+  try {
+    window.localStorage.setItem(NEW_PAGE_SETTINGS_KEY, JSON.stringify(settings));
+  } catch {
+    // Storage unavailable: defaults simply do not persist.
+  }
+}
+
 export function MangaPane(props: {
   onBack: () => void;
   currentImage: MangaCurrentImage;
@@ -287,13 +332,37 @@ export function MangaPane(props: {
   // 1700x2400, long side 2400, aspect 1:sqrt(2), template
   // none (judgment).
   const [newPageOpen, setNewPageOpen] = useState(false);
-  const [newWidthText, setNewWidthText] = useState(String(MANGA_PAGE_DEFAULT_W));
-  const [newHeightText, setNewHeightText] = useState(String(MANGA_PAGE_DEFAULT_H));
-  const [newLongSide, setNewLongSide] = useState<number | null>(MANGA_DEFAULT_LONG_SIDE);
-  const [newAspectLabel, setNewAspectLabel] = useState<string | null>(MANGA_DEFAULT_ASPECT_LABEL);
-  const [newTemplate, setNewTemplate] = useState<NewPageTemplate>("none");
-  const [newMarginText, setNewMarginText] = useState("8");
-  const [newGapText, setNewGapText] = useState("2");
+  const [newPageSettings, setNewPageSettings] = useState<NewPageSettings>(
+    loadNewPageSettings,
+  );
+  const newWidthText = newPageSettings.width;
+  const newHeightText = newPageSettings.height;
+  const newLongSide = newPageSettings.longSide;
+  const newAspectLabel = newPageSettings.aspectLabel;
+  const newTemplate = newPageSettings.template;
+  const newMarginText = newPageSettings.marginPercent;
+  const newGapText = newPageSettings.gapPercent;
+  const newFrameWidthText = newPageSettings.frameWidthPx;
+  const updateNewPageSettings = (patch: Partial<NewPageSettings>) => {
+    setNewPageSettings((prev) => {
+      const next = { ...prev, ...patch };
+      saveNewPageSettings(next);
+      return next;
+    });
+  };
+  const setNewWidthText = (v: string) => updateNewPageSettings({ width: v });
+  const setNewHeightText = (v: string) => updateNewPageSettings({ height: v });
+  const setNewLongSide = (v: number | null) =>
+    updateNewPageSettings({ longSide: v });
+  const setNewAspectLabel = (v: string | null) =>
+    updateNewPageSettings({ aspectLabel: v });
+  const setNewTemplate = (v: NewPageTemplate) =>
+    updateNewPageSettings({ template: v });
+  const setNewMarginText = (v: string) =>
+    updateNewPageSettings({ marginPercent: v });
+  const setNewGapText = (v: string) => updateNewPageSettings({ gapPercent: v });
+  const setNewFrameWidthText = (v: string) =>
+    updateNewPageSettings({ frameWidthPx: v });
   // Zoom-area size, measured so the page SVG box matches the
   // page aspect exactly: the white ground is the page size,
   // not the area size (keim 2026-12-22).
@@ -499,13 +568,7 @@ export function MangaPane(props: {
   };
 
   const openNewPageModal = () => {
-    setNewWidthText(String(MANGA_PAGE_DEFAULT_W));
-    setNewHeightText(String(MANGA_PAGE_DEFAULT_H));
-    setNewLongSide(MANGA_DEFAULT_LONG_SIDE);
-    setNewAspectLabel(MANGA_DEFAULT_ASPECT_LABEL);
-    setNewTemplate("none");
-    setNewMarginText("8");
-    setNewGapText("2");
+    setNewPageSettings(loadNewPageSettings());
     setNewPageOpen(true);
   };
 
@@ -545,9 +608,11 @@ export function MangaPane(props: {
     const height = Math.round(Number(newHeightText));
     const marginPercent = Number(newMarginText);
     const gapPercent = Number(newGapText);
+    const frameWidthPx = Number(newFrameWidthText);
     if (!Number.isFinite(width) || !Number.isFinite(height) || width < 20 || height < 20) return;
     if (!(marginPercent >= 0 && marginPercent <= 40)) return;
     if (!(gapPercent >= 0 && gapPercent <= 40)) return;
+    if (!(frameWidthPx >= 0 && frameWidthPx <= 64)) return;
     // Unarchived-change confirmation stays, applied at the
     // modal's create action; cancelling it keeps the modal
     // open (judgment).
@@ -558,6 +623,7 @@ export function MangaPane(props: {
       template: newTemplate,
       marginPercent,
       gapPercent,
+      frameWidthPx,
     });
     setPageIndex(0);
     setDoc(next);
@@ -570,11 +636,13 @@ export function MangaPane(props: {
     if (!page) return;
     const n = page.panels.length;
     const offset = (n % 4) * 40;
+    // New frames inset by the page margin setting (px).
+    const margin = pageSettingsOf(page).marginPx;
     const panel = createPanel({
-      minX: 144 + offset,
-      minY: 144 + offset,
-      maxX: page.width - 144 + offset,
-      maxY: 640 + offset,
+      minX: margin + offset,
+      minY: margin + offset,
+      maxX: page.width - margin + offset,
+      maxY: Math.min(page.height - margin, margin + 496) + offset,
     });
     updatePage(addPanel(page, panel));
     setSelectedPanelId(panel.id);
@@ -605,9 +673,12 @@ export function MangaPane(props: {
     if (next === "newPanel") {
       if (!page) {
         const fresh = createDocument("無題の漫画");
+        const freshPage = fresh.pages[0]!;
+        const margin = pageSettingsOf(freshPage).marginPx;
         const panel = createPanel({
-          minX: 144, minY: 144,
-          maxX: fresh.pages[0]!.width - 144, maxY: 640,
+          minX: margin, minY: margin,
+          maxX: freshPage.width - margin,
+          maxY: Math.min(freshPage.height - margin, margin + 496),
         });
         setDoc(replacePage(fresh, addPanel(fresh.pages[0]!, panel)));
         setPageIndex(0);
@@ -676,8 +747,10 @@ export function MangaPane(props: {
       setImportMessage("レイヤー上限（10枚）に達しています。");
       return;
     } else {
+      const margin = pageSettingsOf(page).marginPx;
       const panel = createPanel({
-        minX: 48, minY: 48, maxX: page.width - 48, maxY: page.height - 48,
+        minX: margin, minY: margin,
+        maxX: page.width - margin, maxY: page.height - margin,
       });
       updatePage(addPanel(page, { ...panel, layers: [layer] }));
       setSelectedPanelId(panel.id);
@@ -685,10 +758,16 @@ export function MangaPane(props: {
     setTool(null);
   };
 
-  const targetRect = () =>
-    selectedPanel
-      ? frameBBox(selectedPanel.frame)
-      : { minX: 48, minY: 48, maxX: (page?.width ?? MANGA_PAGE_DEFAULT_W) - 48, maxY: (page?.height ?? MANGA_PAGE_DEFAULT_H) - 48 };
+  const targetRect = () => {
+    if (selectedPanel) return frameBBox(selectedPanel.frame);
+    const margin = page ? pageSettingsOf(page).marginPx : 48;
+    return {
+      minX: margin,
+      minY: margin,
+      maxX: (page?.width ?? MANGA_PAGE_DEFAULT_W) - margin,
+      maxY: (page?.height ?? MANGA_PAGE_DEFAULT_H) - margin,
+    };
+  };
 
   const placeCurrentImage = async () => {
     const current = props.currentImage;
@@ -1198,7 +1277,9 @@ export function MangaPane(props: {
                           ? "var(--accent)"
                           : "#000000"
                     }
-                    strokeWidth={selected ? 5 : 3}
+                    strokeWidth={
+                      pageSettingsOf(page).frameWidthPx + (selected ? 2 : 0)
+                    }
                   />
                 </g>
               );
@@ -1694,6 +1775,18 @@ export function MangaPane(props: {
                 />
                 %
               </label>
+              <label className="flex items-center gap-1 text-sm text-[var(--text)]">
+                枠線幅
+                <input
+                  type="number"
+                  inputMode="numeric"
+                  aria-label="枠線幅ピクセル"
+                  value={newFrameWidthText}
+                  onChange={(e) => setNewFrameWidthText(e.target.value)}
+                  className="w-16 border border-[var(--border)] bg-[var(--surface)] px-2 py-2 text-center text-base text-[var(--text)] rounded-[var(--radius)]"
+                />
+                px
+              </label>
             </div>
             <div className="grid grid-cols-5 gap-1" role="group" aria-label="コマ割りテンプレート">
               {NEW_PAGE_TEMPLATES.map((t) => (
@@ -1732,7 +1825,8 @@ export function MangaPane(props: {
                 disabled={
                   !(Number(newWidthText) >= 20) || !(Number(newHeightText) >= 20) ||
                   !(Number(newMarginText) >= 0 && Number(newMarginText) <= 40) ||
-                  !(Number(newGapText) >= 0 && Number(newGapText) <= 40)
+                  !(Number(newGapText) >= 0 && Number(newGapText) <= 40) ||
+                  !(Number(newFrameWidthText) >= 0 && Number(newFrameWidthText) <= 64)
                 }
                 onClick={createNewPage}
                 className="rounded-full border border-[var(--border)] px-3 py-3 text-sm font-semibold disabled:opacity-40"

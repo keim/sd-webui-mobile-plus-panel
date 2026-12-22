@@ -21,6 +21,10 @@ import {
   splitPanel,
   splitPanelInPage,
   computePageSize,
+  defaultPageSettings,
+  migrateDocument,
+  pageSettingsOf,
+  percentOfLongSide,
   templatePanels,
   MANGA_ASPECT_OPTIONS,
   removePanel,
@@ -61,19 +65,20 @@ describe("document construction", () => {
     );
     const panel = doc.pages[0]?.panels[0];
     expect(panel).toBeDefined();
+    // Frame insets by the page margin setting (8% of 2400).
     expect(frameBBox(panel!.frame)).toEqual({
-      minX: 48,
-      minY: 48,
-      maxX: 1652,
-      maxY: 2352,
+      minX: 192,
+      minY: 192,
+      maxX: 1508,
+      maxY: 2208,
     });
     const layer = panel!.layers[0];
     expect(layer?.kind).toBe("image");
     expect(isServerReferenceLayer(layer!)).toBe(true);
-    // Cover fit: 1604x2304 frame, square image scaled to height.
+    // Cover fit: 1316x2016 frame, square image scaled to height.
     if (layer?.kind === "image") {
-      expect(layer.affine.a).toBeCloseTo(2304 / 768);
-      expect(layer.affine.f).toBeCloseTo(48);
+      expect(layer.affine.a).toBeCloseTo(2016 / 768);
+      expect(layer.affine.f).toBeCloseTo(192);
     }
   });
 
@@ -361,5 +366,75 @@ describe("new page size + templates (keim 2026-12-22)", () => {
     expect(doc.pages[0]?.width).toBe(1200);
     expect(doc.pages[0]?.height).toBe(900);
     expect(doc.pages[0]?.panels).toHaveLength(2);
+  });
+});
+
+describe("page settings (keim 2026-12-22)", () => {
+  it("converts margin/gap percent of the long side to px", () => {
+    expect(percentOfLongSide(1700, 2400, 8)).toBe(192);
+    expect(percentOfLongSide(1700, 2400, 2)).toBe(48);
+    expect(percentOfLongSide(2400, 1700, 8)).toBe(192);
+    expect(defaultPageSettings(1700, 2400)).toEqual({
+      marginPx: 192,
+      gapPx: 48,
+      frameWidthPx: 4,
+    });
+    expect(defaultPageSettings(1700, 2400, 5, 4, 10)).toEqual({
+      marginPx: 120,
+      gapPx: 96,
+      frameWidthPx: 10,
+    });
+  });
+
+  it("createDocument stores px settings from the spec", () => {
+    const doc = createDocument("t", seqIds(), 1, {
+      width: 1700, height: 2400, template: "one",
+      marginPercent: 5, gapPercent: 4, frameWidthPx: 10,
+    });
+    expect(doc.pages[0]?.settings).toEqual({
+      marginPx: 120, gapPx: 96, frameWidthPx: 10,
+    });
+  });
+
+  it("migrateDocument fills settings for legacy pages", () => {
+    const doc = createDocument("t", seqIds(), 1);
+    const legacy = {
+      ...doc,
+      pages: doc.pages.map(({ settings: _dropped, ...page }) => page),
+    };
+    const migrated = migrateDocument(legacy as typeof doc);
+    expect(migrated.pages[0]?.settings).toEqual({
+      marginPx: 192, gapPx: 48, frameWidthPx: 4,
+    });
+    expect(pageSettingsOf(migrated.pages[0]!)).toEqual(
+      migrated.pages[0]?.settings,
+    );
+  });
+
+  it("split retreats each half by gapPx/2", () => {
+    const ids = seqIds();
+    const panel = createPanel(
+      { minX: 100, minY: 200, maxX: 500, maxY: 800 }, ids,
+    );
+    const [a, b] = splitPanel(panel, "vertical", ids, undefined, 48);
+    expect(frameBBox(a.frame).maxX).toBe(276);
+    expect(frameBBox(b.frame).minX).toBe(324);
+    const [c, d] = splitPanel(panel, "horizontal", ids, undefined, 48);
+    expect(frameBBox(c.frame).maxY).toBe(476);
+    expect(frameBBox(d.frame).minY).toBe(524);
+  });
+
+  it("splitPanelInPage uses the page gap setting by default", () => {
+    const ids = seqIds();
+    const doc = createDocument("t", ids, 0, {
+      width: 1700, height: 2400, template: "one",
+      marginPercent: 8, gapPercent: 2, frameWidthPx: 4,
+    });
+    const page = doc.pages[0]!;
+    const next = splitPanelInPage(page, page.panels[0]!.id, "horizontal", ids);
+    const gap =
+      frameBBox(next.panels[1]!.frame).minY -
+      frameBBox(next.panels[0]!.frame).maxY;
+    expect(gap).toBe(48);
   });
 });

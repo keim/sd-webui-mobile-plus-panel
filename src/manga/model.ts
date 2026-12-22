@@ -103,11 +103,64 @@ export type MangaDocument = {
   updatedAt: number;
 };
 
+// Page settings (keim 2026-12-22): margin / panel gap /
+// frame line width, held in page px. The new-page modal
+// inputs margin and gap as % of the long side and converts
+// to px at creation; new frame generation and panel split
+// (gap) use these px values.
+export type MangaPageSettings = {
+  marginPx: number;
+  gapPx: number;
+  frameWidthPx: number;
+};
+export const MANGA_DEFAULT_MARGIN_PERCENT = 8;
+export const MANGA_DEFAULT_GAP_PERCENT = 2;
+export const MANGA_DEFAULT_FRAME_WIDTH_PX = 4;
+
+export function percentOfLongSide(
+  width: number,
+  height: number,
+  percent: number,
+): number {
+  const clamped = Math.min(40, Math.max(0, percent));
+  return Math.round(Math.max(width, height) * (clamped / 100));
+}
+
+export function defaultPageSettings(
+  width: number,
+  height: number,
+  marginPercent: number = MANGA_DEFAULT_MARGIN_PERCENT,
+  gapPercent: number = MANGA_DEFAULT_GAP_PERCENT,
+  frameWidthPx: number = MANGA_DEFAULT_FRAME_WIDTH_PX,
+): MangaPageSettings {
+  return {
+    marginPx: percentOfLongSide(width, height, marginPercent),
+    gapPx: percentOfLongSide(width, height, gapPercent),
+    frameWidthPx: Math.min(64, Math.max(0, Math.round(frameWidthPx))),
+  };
+}
+
+// Settings with defaults filled (pages saved before page
+// settings existed carry none).
+export function pageSettingsOf(page: MangaPage): MangaPageSettings {
+  const d = defaultPageSettings(page.width, page.height);
+  const s = page.settings;
+  if (!s) return d;
+  const num = (v: unknown, fallback: number) =>
+    typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : fallback;
+  return {
+    marginPx: num(s.marginPx, d.marginPx),
+    gapPx: num(s.gapPx, d.gapPx),
+    frameWidthPx: Math.min(64, num(s.frameWidthPx, d.frameWidthPx)),
+  };
+}
+
 export type MangaPage = {
   id: string;
   width: number;
   height: number;
   direction: "rtl" | "ltr";
+  settings?: MangaPageSettings;
   // Array order is paint order (later = on top).
   panels: PanelGroup[];
   // Page-level layers (titles, page numbers).
@@ -294,6 +347,7 @@ export type NewPageSpec = {
   // 2026-12-22, defaults 8 / 2).
   marginPercent?: number;
   gapPercent?: number;
+  frameWidthPx?: number;
 };
 
 export function createDocument(
@@ -322,6 +376,13 @@ export function createPage(
     width,
     height,
     direction: "rtl",
+    settings: defaultPageSettings(
+      width,
+      height,
+      spec?.marginPercent,
+      spec?.gapPercent,
+      spec?.frameWidthPx,
+    ),
     panels: spec ? templatePanels(width, height, spec.template, idGen, spec.marginPercent, spec.gapPercent) : [],
     pageLayers: [],
   };
@@ -346,8 +407,7 @@ export function templatePanels(
     const panel = createPanel({ minX: 0, minY: 0, maxX: width, maxY: height }, idGen);
     return [{ ...panel, frame: { ...panel.frame, style: "none" } }];
   }
-  const longSide = Math.max(width, height);
-  const margin = Math.round(longSide * (Math.min(40, Math.max(0, marginPercent)) / 100));
+  const margin = percentOfLongSide(width, height, marginPercent);
   const inner: DrawBBox = {
     minX: margin,
     minY: margin,
@@ -355,7 +415,7 @@ export function templatePanels(
     maxY: height - margin,
   };
   if (template === "one") return [createPanel(inner, idGen)];
-  const gap = Math.round(longSide * (Math.min(40, Math.max(0, gapPercent)) / 100));
+  const gap = percentOfLongSide(width, height, gapPercent);
   const ratios = { split13: [1, 3], split22: [2, 2], split31: [3, 1] } as const;
   const [topRatio, bottomRatio] = ratios[template];
   const available = inner.maxY - inner.minY - gap;
@@ -548,6 +608,7 @@ export function migrateDocument(doc: MangaDocument): MangaDocument {
     ...doc,
     pages: doc.pages.map((page) => ({
       ...page,
+      settings: pageSettingsOf(page),
       panels: page.panels.map((panel) => ({
         ...panel,
         layers: panel.layers.map(fixLayer),
@@ -709,20 +770,54 @@ export function splitPanel(
   direction: PanelSplitDirection,
   idGen: IdGen = defaultIdGen,
   duplicate: (layer: Layer) => Layer = (l) => duplicateLayer(l, idGen),
+  gapPx: number = 0,
 ): [PanelGroup, PanelGroup] {
   const [tl, tr, br, bl] = panel.frame.points;
   const mid = (a: QuadPoint, b: QuadPoint): QuadPoint => ({
-    x: Math.round((a.x + b.x) / 2),
-    y: Math.round((a.y + b.y) / 2),
+    x: (a.x + b.x) / 2,
+    y: (a.y + b.y) / 2,
   });
+  // Cut edge endpoints, then each half's cut edge retreats
+  // by gapPx/2 along the cut normal (page settings gap,
+  // keim 2026-12-22), so the halves end up gapPx apart.
+  // The gap clamps so neither half inverts.
+  const cut: [QuadPoint, QuadPoint] =
+    direction === "vertical"
+      ? [mid(tl, tr), mid(bl, br)]
+      : [mid(tl, bl), mid(tr, br)];
+  const bbox = quadBBox(panel.frame.points);
+  const extent =
+    direction === "vertical" ? bbox.maxX - bbox.minX : bbox.maxY - bbox.minY;
+  const gap = Math.max(0, Math.min(gapPx, Math.max(0, extent - 2)));
+  const cutDir = { x: cut[1].x - cut[0].x, y: cut[1].y - cut[0].y };
+  const cutLen = Math.hypot(cutDir.x, cutDir.y) || 1;
+  let normal = { x: -cutDir.y / cutLen, y: cutDir.x / cutLen };
+  const centroidA =
+    direction === "vertical"
+      ? { x: (tl.x + bl.x) / 2, y: (tl.y + bl.y) / 2 }
+      : { x: (tl.x + tr.x) / 2, y: (tl.y + tr.y) / 2 };
+  const cutMid = mid(cut[0], cut[1]);
+  if (
+    (centroidA.x - cutMid.x) * normal.x +
+      (centroidA.y - cutMid.y) * normal.y <
+    0
+  ) {
+    normal = { x: -normal.x, y: -normal.y };
+  }
+  const shift = (p: QuadPoint, sign: 1 | -1): QuadPoint => ({
+    x: Math.round(p.x + sign * normal.x * (gap / 2)),
+    y: Math.round(p.y + sign * normal.y * (gap / 2)),
+  });
+  const cutA: [QuadPoint, QuadPoint] = [shift(cut[0], 1), shift(cut[1], 1)];
+  const cutB: [QuadPoint, QuadPoint] = [shift(cut[0], -1), shift(cut[1], -1)];
   const pointsA: LayerQuad =
     direction === "vertical"
-      ? [tl, mid(tl, tr), mid(bl, br), bl]
-      : [tl, tr, mid(tr, br), mid(tl, bl)];
+      ? [tl, cutA[0], cutA[1], bl]
+      : [tl, tr, cutA[1], cutA[0]];
   const pointsB: LayerQuad =
     direction === "vertical"
-      ? [mid(tl, tr), tr, br, mid(bl, br)]
-      : [mid(tl, bl), mid(tr, br), br, bl];
+      ? [cutB[0], tr, br, cutB[1]]
+      : [cutB[0], cutB[1], br, bl];
   const half = (points: LayerQuad, keepId: boolean): PanelGroup => ({
     id: keepId ? panel.id : idGen("panel"),
     frame: { points, style: panel.frame.style },
@@ -740,10 +835,11 @@ export function splitPanelInPage(
   direction: PanelSplitDirection,
   idGen: IdGen = defaultIdGen,
   duplicate?: (layer: Layer) => Layer,
+  gapPx: number = pageSettingsOf(page).gapPx,
 ): MangaPage {
   const index = page.panels.findIndex((p) => p.id === panelId);
   if (index < 0) return page;
-  const [a, b] = splitPanel(page.panels[index] as PanelGroup, direction, idGen, duplicate);
+  const [a, b] = splitPanel(page.panels[index] as PanelGroup, direction, idGen, duplicate, gapPx);
   return {
     ...page,
     panels: [...page.panels.slice(0, index), a, b, ...page.panels.slice(index + 1)],
@@ -792,7 +888,7 @@ export function createDocumentFromServerImage(
 ): MangaDocument {
   const doc = createDocument(title, idGen, now);
   const page = doc.pages[0] as MangaPage;
-  const margin = 48;
+  const margin = pageSettingsOf(page).marginPx;
   const rect: DrawBBox = {
     minX: margin,
     minY: margin,
