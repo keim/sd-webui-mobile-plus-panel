@@ -364,71 +364,6 @@ function saveNewPageSettings(settings: NewPageSettings): void {
   }
 }
 
-// Per-item px override input (keim 2026-12-23): shows the
-// effective value (override or page default); typing a
-// number sets the override, the 既定 button clears it back
-// to the page default. Local text state so the field can
-// be emptied while typing.
-function OverrideInput(props: {
-  label: string;
-  ariaLabel: string;
-  resetAriaLabel: string;
-  value: number | null;
-  overridden: boolean;
-  selectionKey: string | null;
-  onApply: (value: number | null) => void;
-}) {
-  const [text, setText] = useState("");
-  const focusedRef = useRef(false);
-  useEffect(() => {
-    if (!focusedRef.current) {
-      setText(props.value === null ? "" : String(props.value));
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [props.value, props.selectionKey]);
-  const disabled = props.value === null;
-  return (
-    <div className="flex items-end justify-center gap-1 px-1 py-1">
-      <label className="flex flex-col items-start gap-0.5 text-[var(--text)]">
-        <span className="text-[10px] leading-none">{props.label}</span>
-        <span className="flex items-center gap-1 text-sm">
-          <input
-            type="number"
-            inputMode="numeric"
-            aria-label={props.ariaLabel}
-            disabled={disabled}
-            value={text}
-            onFocus={() => { focusedRef.current = true; }}
-            onBlur={() => {
-              focusedRef.current = false;
-              setText(props.value === null ? "" : String(props.value));
-            }}
-            onChange={(e) => {
-              setText(e.target.value);
-              const v = Number(e.target.value);
-              if (e.target.value.trim() !== "" && Number.isFinite(v) && v >= 0) {
-                props.onApply(Math.round(v));
-              }
-            }}
-            className="h-7 w-16 border border-[var(--border)] bg-[var(--surface)] px-2 py-0 text-center text-base leading-none text-[var(--text)] rounded-[var(--radius)] disabled:opacity-40"
-          />
-          px
-        </span>
-      </label>
-      <button
-        type="button"
-        aria-label={props.resetAriaLabel}
-        disabled={disabled || !props.overridden}
-        onClick={() => props.onApply(null)}
-        className="flex items-center justify-center px-1 text-[10px] font-semibold disabled:opacity-40"
-        style={{ minHeight: "1.75rem" }}
-      >
-        既定
-      </button>
-    </div>
-  );
-}
-
 export function MangaPane(props: {
   onBack: () => void;
   currentImage: MangaCurrentImage;
@@ -524,6 +459,10 @@ export function MangaPane(props: {
   // opened by the 断ち切り button, only for a selected
   // main (split-tree) panel.
   const [bleedOpen, setBleedOpen] = useState(false);
+  // Panel-settings sub-popup of the split popup (keim
+  // 2026-12-24): display-type toggle + gap / frame-width
+  // sliders, opened by the コマ設定 button.
+  const [panelSettingsOpen, setPanelSettingsOpen] = useState(false);
   const [downloadName, setDownloadName] = useState("");
   const [importText, setImportText] = useState("");
   const [importMessage, setImportMessage] = useState<string | null>(null);
@@ -620,6 +559,9 @@ export function MangaPane(props: {
   useEffect(() => {
     if (tool !== "split" || !selectedTreePanel) setBleedOpen(false);
   }, [tool, selectedTreePanel]);
+  useEffect(() => {
+    if (tool !== "split") setPanelSettingsOpen(false);
+  }, [tool]);
 
   useEffect(() => () => clearLongPress(), []);
 
@@ -850,13 +792,14 @@ export function MangaPane(props: {
   };
 
   // Panel duplication (keim 2026-12-24): the copy is a
-  // standalone foreground panel with independently
+  // standalone foreground panel at the same position and
+  // size as the source (no offset), with independently
   // duplicated layers; local asset blobs are copied to
   // fresh ids so editing the copy never touches the
   // original (same rule as panel split).
   const duplicateSelectedPanel = async () => {
     if (!page || !selectedPanel) return;
-    const copy = duplicatePanel(selectedPanel, 40, 40);
+    const copy = duplicatePanel(selectedPanel, 0, 0);
     copy.drawLayer = "foreground";
     for (const layer of copy.layers) {
       if (layer.kind === "image" && layer.source.type === "local") {
@@ -1269,6 +1212,21 @@ export function MangaPane(props: {
       const j = (i + 1) % 4;
       const vertical = i === 1 || i === 3;
       let d = vertical ? dx : dy;
+      // Independent-panel edge drag points snap to the page
+      // edges (keim 2026-12-24), within the common SNAP_PX
+      // display-px detent.
+      const snap = SNAP_PX / scale;
+      const midCoord =
+        (vertical
+          ? (points[i]!.x + points[j]!.x) / 2
+          : (points[i]!.y + points[j]!.y) / 2);
+      for (const target of vertical
+        ? [0, currentPage.width]
+        : [0, currentPage.height]) {
+        if (Math.abs(midCoord + d - target) <= snap) {
+          d = target - midCoord;
+        }
+      }
       for (const k of [i, j]) {
         const moved = clampVertex(
           k,
@@ -1297,6 +1255,14 @@ export function MangaPane(props: {
       for (const j of [(i + 1) % 4, (i + 3) % 4]) {
         if (Math.abs(nx - points[j]!.x) <= snap) nx = points[j]!.x;
         if (Math.abs(ny - points[j]!.y) <= snap) ny = points[j]!.y;
+      }
+      // Vertex drag points also snap to the page edges
+      // (keim 2026-12-24).
+      for (const target of [0, currentPage.width]) {
+        if (Math.abs(nx - target) <= snap) nx = target;
+      }
+      for (const target of [0, currentPage.height]) {
+        if (Math.abs(ny - target) <= snap) ny = target;
       }
       const clamped = clampVertex(i, nx, ny, points);
       nextPoints = points.map((pt, k) =>
@@ -1869,9 +1835,13 @@ export function MangaPane(props: {
                       cx={handle.x}
                       cy={handle.y}
                       r={handleVisible / (selectedLine ? 2 : 4)}
-                      fill={selectedLine ? "#ff0000" : "#ffffff"}
+                      // Selected angle point: white circle
+                      // with a red rim, same size as the
+                      // move (center) point (keim
+                      // 2026-12-24).
+                      fill="#ffffff"
                       stroke={selectedLine ? "#ff0000" : "var(--accent)"}
-                      strokeWidth={2.5 / Math.max(scale, 0.01)}
+                      strokeWidth={2 / Math.max(scale, 0.01)}
                       pointerEvents="none"
                     />
                   </g>
@@ -2037,11 +2007,11 @@ export function MangaPane(props: {
             {/* Split popup (keim 2026-12-22, labels renamed
                 2026-12-23): upper row 左右分割 / 上下分割 /
                 断ち切り (or the background/foreground toggle
-                for a free panel) / コマ生成 / コマ複製 /
-                コマ削除 (keim 2026-12-24), then the panel
-                type three-way choice 通常 / 枠無し / 非表示
-                (keim 2026-12-23). The bleed sides live in a
-                sub-popup opened by the 断ち切り button. Every
+                for a free panel) / コマ設定 / コマ生成 or
+                コマ複製 / コマ削除 (keim 2026-12-24). The
+                bleed sides and the panel settings (display
+                type toggle, gap / frame-width sliders) live
+                in sub-popups opened by their buttons. Every
                 button is icon + label at the process popup
                 size (3.25rem rows). The popup stays open
                 until another tool is selected. */}
@@ -2079,29 +2049,62 @@ export function MangaPane(props: {
                       "断ち切り",
                       "M6 6h12v12H6zM12 2v3M12 19v3M2 12h3M19 12h3",
                       !selectedTreePanel,
-                      () => setBleedOpen((o) => !o),
+                      () => {
+                        setPanelSettingsOpen(false);
+                        setBleedOpen((o) => !o);
+                      },
                     ]];
                   })(),
-                  ["コマを生成", "コマ生成",
-                    "M4 4h16v16H4zM12 9v6M9 12h6", false,
-                    addNewPanel],
-                  ["コマを複製", "コマ複製",
-                    "M8 8h12v12H8zM4 16V4h12", !selectedPanel,
-                    () => void duplicateSelectedPanel()],
+                  // コマ設定 (keim 2026-12-24): left of the
+                  // generate/duplicate slot; opens the
+                  // panel-settings sub-popup. Enabled when
+                  // a panel or a split line is selected
+                  // (judgment: the sliders/toggle act on
+                  // the selection).
+                  ["コマ設定", "コマ設定",
+                    "M4 8h10M18 8h2M4 16h4M12 16h8M14 5v6M8 13v6",
+                    !selectedPanel && !selectedSplitId,
+                    () => {
+                      setBleedOpen(false);
+                      setPanelSettingsOpen((o) => !o);
+                    }],
+                  // Generate / duplicate swap by selection
+                  // (keim 2026-12-24): no selection, a split
+                  // line, or an independent panel shows
+                  // コマ生成; a main (tree) panel shows
+                  // コマ複製 instead.
+                  ...(selectedTreePanel
+                    ? [[
+                        "コマを複製", "コマ複製",
+                        "M8 8h12v12H8zM4 16V4h12", false,
+                        () => void duplicateSelectedPanel(),
+                      ] as [string, string, string, boolean, () => void]]
+                    : [[
+                        "コマを生成", "コマ生成",
+                        "M4 4h16v16H4zM12 9v6M9 12h6", false,
+                        addNewPanel,
+                      ] as [string, string, string, boolean, () => void]]),
                   ["コマを削除", "コマ削除",
                     "M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6",
                     !selectedPanel, deleteSelectedPanel],
                 ] as [string, string, string, boolean, () => void][]
               ).map(([label, text, d, disabled, onClick]) => (
                 <button key={label} type="button" aria-label={label}
-                  aria-pressed={label === "断ち切り" ? bleedOpen : undefined}
-                  aria-expanded={label === "断ち切り" ? bleedOpen : undefined}
+                  aria-pressed={
+                    label === "断ち切り" ? bleedOpen
+                    : label === "コマ設定" ? panelSettingsOpen
+                    : undefined}
+                  aria-expanded={
+                    label === "断ち切り" ? bleedOpen
+                    : label === "コマ設定" ? panelSettingsOpen
+                    : undefined}
                   disabled={disabled}
                   onClick={onClick}
                   className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 disabled:opacity-40"
                   style={{
                     minHeight: "3.25rem",
-                    ...(label === "断ち切り" && bleedOpen
+                    ...((label === "断ち切り" && bleedOpen) ||
+                        (label === "コマ設定" && panelSettingsOpen)
                       ? { backgroundColor: "var(--accent)", color: "var(--accent-text)" }
                       : {}),
                   }}>
@@ -2164,49 +2167,52 @@ export function MangaPane(props: {
               })}
             </div>
             )}
-            {/* Panel type three-way choice (keim
-                2026-12-23): normal / frameless / hidden.
-                Applies to tree leaves and free panels
-                alike (judgment: the style is common). */}
-            <div className="grid" style={{ gridTemplateColumns: "repeat(3, 1fr)" }}>
-              {(
-                [
-                  ["normal", "コマタイプ通常", "通常", "M4 4h16v16H4z"],
-                  ["frameless", "コマタイプ枠無し", "枠無し",
-                    "M4 4h16v16H4zM4 12h16"],
-                  ["none", "コマタイプ非表示", "非表示",
+            {/* Panel settings sub-popup (keim 2026-12-24):
+                1 row x 3 columns, width ratio 1:3:3 —
+                display-type toggle (normal / frameless /
+                hidden cycle), panel-gap slider (0-200,
+                step 10; the selected split line's gap),
+                frame-width slider (0-20, step 2; the
+                selected panel's frame width). This replaces
+                the former type three-way row and the px
+                override inputs (judgment: moving a slider
+                sets the per-item override; there is no
+                reset-to-default control). */}
+            {panelSettingsOpen && (
+            <div
+              className="absolute inset-x-0 z-30 grid items-stretch border-t bg-[var(--surface)]"
+              role="group"
+              aria-label="コマ設定パネル"
+              style={{ bottom: "100%", gridTemplateColumns: "1fr 3fr 3fr" }}
+            >
+              {(() => {
+                const styles: [PanelFrameStyle, string, string][] = [
+                  ["normal", "通常", "M4 4h16v16H4z"],
+                  ["frameless", "枠無し", "M4 4h16v16H4zM4 12h16"],
+                  ["none", "非表示",
                     "M3 12s3.5-6 9-6 9 6 9 6-3.5 6-9 6-9-6-9-6zM4 4l16 16"],
-                ] as [PanelFrameStyle, string, string, string][]
-              ).map(([style, label, text, d]) => {
-                const current = selectedPanel?.frame.style ?? null;
-                const on = current === style;
+                ];
+                const idx = Math.max(0, styles.findIndex(
+                  ([style]) => style === selectedPanel?.frame.style));
+                const [style, text, d] = styles[idx]!;
+                const next = styles[(idx + 1) % styles.length]![0];
                 return (
-                  <button key={style} type="button" aria-label={label}
-                    aria-pressed={on}
+                  <button type="button" aria-label="コマ表示切り替え"
+                    data-manga-panel-style={style}
                     disabled={!selectedPanel}
                     onClick={() =>
                       page && selectedPanel &&
-                      updatePage(setPanelStyle(page, selectedPanel.id, style))
+                      updatePage(setPanelStyle(page, selectedPanel.id, next))
                     }
                     className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 disabled:opacity-40"
-                    style={{
-                      minHeight: "3.25rem",
-                      ...(on
-                        ? { backgroundColor: "var(--accent)", color: "var(--accent-text)" }
-                        : {}),
-                    }}>
+                    style={{ minHeight: "3.25rem" }}>
                     <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                       <path d={d} />
                     </svg>
                     <span className="text-[10px] font-semibold leading-none">{text}</span>
                   </button>
                 );
-              })}
-            </div>
-            {/* Per-item overrides (keim 2026-12-23): gap of
-                the selected split line / frame width of the
-                selected panel, px, page settings as default. */}
-            <div className="grid" style={{ gridTemplateColumns: "1fr 1fr" }}>
+              })()}
               {(() => {
                 const line =
                   page?.splitTree && selectedSplitId
@@ -2214,34 +2220,69 @@ export function MangaPane(props: {
                         (l) => l.nodeId === selectedSplitId,
                       )
                     : undefined;
+                const value = line
+                  ? Math.min(200, Math.max(0, Math.round(line.gapPx / 10) * 10))
+                  : 0;
                 return (
-                  <OverrideInput
-                    label="分割線のコマ間隔"
-                    ariaLabel="分割線のコマ間隔ピクセル"
-                    resetAriaLabel="分割線のコマ間隔を既定に戻す"
-                    value={line ? line.gapPx : null}
-                    overridden={!!line?.gapOverridden}
-                    selectionKey={selectedSplitId}
-                    onApply={(v) =>
-                      page && selectedSplitId &&
-                      updatePage(updateSplitNode(page, selectedSplitId, { gapPx: v }))
-                    }
-                  />
+                  <label className="flex flex-col justify-center gap-1 px-2 py-1 text-[var(--text)]">
+                    <span className="flex items-baseline justify-between text-[10px] leading-none">
+                      <span>コマ間隔</span>
+                      <span>{line ? `${line.gapPx}px` : "—"}</span>
+                    </span>
+                    <input
+                      type="range"
+                      aria-label="コマ間隔スライダー"
+                      min={0}
+                      max={200}
+                      step={10}
+                      value={value}
+                      disabled={!line}
+                      onChange={(e) =>
+                        page && selectedSplitId &&
+                        updatePage(updateSplitNode(
+                          page, selectedSplitId,
+                          { gapPx: Number(e.target.value) }))
+                      }
+                      className="w-full disabled:opacity-40"
+                    />
+                  </label>
                 );
               })()}
-              <OverrideInput
-                label="コマの枠線幅"
-                ariaLabel="コマの枠線幅ピクセル"
-                resetAriaLabel="コマの枠線幅を既定に戻す"
-                value={page && selectedPanel ? frameWidthOf(page, selectedPanel) : null}
-                overridden={selectedPanel?.frame.widthPx !== undefined}
-                selectionKey={selectedPanelId}
-                onApply={(v) =>
-                  page && selectedPanel &&
-                  updatePage(setPanelFrameWidth(page, selectedPanel.id, v))
-                }
-              />
+              {(() => {
+                const width =
+                  page && selectedPanel
+                    ? frameWidthOf(page, selectedPanel)
+                    : null;
+                const value = width === null
+                  ? 0
+                  : Math.min(20, Math.max(0, Math.round(width / 2) * 2));
+                return (
+                  <label className="flex flex-col justify-center gap-1 px-2 py-1 text-[var(--text)]">
+                    <span className="flex items-baseline justify-between text-[10px] leading-none">
+                      <span>枠線幅</span>
+                      <span>{width === null ? "—" : `${width}px`}</span>
+                    </span>
+                    <input
+                      type="range"
+                      aria-label="枠線幅スライダー"
+                      min={0}
+                      max={20}
+                      step={2}
+                      value={value}
+                      disabled={!selectedPanel}
+                      onChange={(e) =>
+                        page && selectedPanel &&
+                        updatePage(setPanelFrameWidth(
+                          page, selectedPanel.id,
+                          Number(e.target.value)))
+                      }
+                      className="w-full disabled:opacity-40"
+                    />
+                  </label>
+                );
+              })()}
             </div>
+            )}
           </div>
         )}
         {tool === "image" && (
