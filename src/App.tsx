@@ -3107,6 +3107,16 @@ export function App() {
   // restores the full area and refits again.
   useEffect(() => {
     if (tab !== "process") return;
+    // An anchored view (manga panel edit, or after the
+    // layer tool fixed the anchor) keeps its position and
+    // magnification across tool switches (keim
+    // 2026-12-23): no area inset and no refit; the popup
+    // simply overlays the preview.
+    if (useProcessStore.getState().panelDisplayAnchor) {
+      filterFitPrevKeyRef.current = filterFunc ?? "";
+      setFilterAreaInsetPx(null);
+      return;
+    }
     // Inpaint is excluded (keim 2026-12-11): showing its
     // panel must not move the preview image.
     const key = filterFunc === "inpaint" ? "" : (filterFunc ?? "");
@@ -3145,6 +3155,11 @@ export function App() {
   // the full area and refits again.
   useEffect(() => {
     if (tab !== "process") return;
+    if (useProcessStore.getState().panelDisplayAnchor) {
+      aiFitPrevRef.current = inpaintOpen && inpaintFunc != null;
+      setAiAreaInsetPx(null);
+      return;
+    }
     const open = inpaintOpen && inpaintFunc != null;
     const changed = aiFitPrevRef.current !== open;
     aiFitPrevRef.current = open;
@@ -3188,10 +3203,13 @@ export function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [drawNatural]);
   useEffect(() => {
-    if (!layerOpen) {
-      if (panelDisplayAnchor) setPanelDisplayAnchor(null);
-      return;
-    }
+    // The anchor survives tool switches (keim 2026-12-23):
+    // clearing it when the layer tool closed made every
+    // other tool refit the preview, discarding the manga
+    // pane's handed-over position and magnification. It is
+    // cleared on a fresh process visit / source change /
+    // working-size change instead.
+    if (!layerOpen) return;
     if (panelDisplayAnchor || !processBox || !drawNatural) return;
     // Manga panel edit opened from a long-press / コマ編集
     // (keim 2026-12-23): reproduce the manga pane's exact
@@ -4332,6 +4350,7 @@ export function App() {
     if (mangaEditRef.current) return;
     if (drawSourceRef.current === processSourceIdentity) return;
     drawSourceRef.current = processSourceIdentity;
+    setPanelDisplayAnchor(null);
     drawDrawingRef.current = false;
     drawLastPointRef.current = null;
     discardDrawPreview();
@@ -5960,6 +5979,11 @@ export function App() {
   // area and refits again.
   useEffect(() => {
     if (tab !== "process") return;
+    if (useProcessStore.getState().panelDisplayAnchor) {
+      sizeFitPrevRef.current = cropOpen && cropSizeOpen;
+      setSizeAreaInsetPx(null);
+      return;
+    }
     const open = cropOpen && cropSizeOpen;
     const changed = sizeFitPrevRef.current !== open;
     sizeFitPrevRef.current = open;
@@ -7360,6 +7384,7 @@ export function App() {
     setDownloadOpen(false);
     if (!mangaEditRef.current) {
       setPanelMask(null);
+      setPanelDisplayAnchor(null);
       panelOriginRef.current = { x: 0, y: 0 };
       setPanelOrigin({ x: 0, y: 0 });
     }

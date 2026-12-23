@@ -296,6 +296,7 @@ export function useProcessLogic(deps: Record<string, any>) {
   const setOutpaintDirPopupOpen = useProcessStore((s) => s.setOutpaintDirPopupOpen);
   const setOutpaintPreview = useProcessStore((s) => s.setOutpaintPreview);
   const setPanelCapacity = useProcessStore((s) => s.setPanelCapacity);
+  const setPanelDisplayAnchor = useProcessStore((s) => s.setPanelDisplayAnchor);
   const setPanelMask = useProcessStore((s) => s.setPanelMask);
   const setPanelOrigin = useProcessStore((s) => s.setPanelOrigin);
   const setToneOpen = useProcessStore((s) => s.setToneOpen);
@@ -610,6 +611,7 @@ function cropCanvasToActiveLayer() {
     panelCapacityRef.current = cap;
     setPanelCapacity(cap);
     setDrawNatural({ w, h });
+    setPanelDisplayAnchor(null);
     processZoom.resetView();
     setDrawPainted(anyDrawLayerPainted());
     syncDrawLayerUI();
@@ -3768,6 +3770,7 @@ function expandWorkingSizeForOutpaint(
     }
     drawReloadPendingRef.current = true;
     setDrawNatural({ w: out.w, h: out.h });
+    setPanelDisplayAnchor(null);
     processZoom.resetView();
     return true;
   }
