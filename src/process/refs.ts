@@ -276,3 +276,17 @@ export const eyedropperRef: { current: {
 };
 export const drawUpperRefs = { current: new Map<number, HTMLCanvasElement>(), };
 export const drawUpperOutlineRefs = { current: new Map<number, HTMLCanvasElement>(), };
+
+export const gradientOverlayRef: { current: HTMLCanvasElement | null } = {
+  current: null,
+};
+export const gradientDragRef: { current: {
+    pointerId: number;
+    which: "black" | "white";
+    // Press-to-point offset kept during the drag, so the
+    // point does not snap to the finger on grab.
+    grabDx: number;
+    grabDy: number;
+  } | null } = {
+  current: null,
+};

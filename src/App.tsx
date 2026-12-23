@@ -2749,7 +2749,7 @@ export function App() {
   // layer's visibility / blend mode / opacity directly; 色調
   // is the suspended tone tool (no menu slot; its sliders live
   // on as the filter's 色補正 with separate state); フィルタ
-  // is the filter panel （色補正 / 焦点深度 / ブラー /
+  // is the filter panel （色補正 / グラデーション / ブラー /
   // モザイク). Toggling a tool off falls
   // back to the draw tool — except toggling draw itself off,
   // which leaves nothing selected.
@@ -2927,7 +2927,7 @@ export function App() {
   const dofPreviewDims = useProcessStore((s) => s.dofPreviewDims);
   const dofPreviewVersion = useProcessStore((s) => s.dofPreviewVersion);
   // Filter functions (keim rework 2026-12-03): the filter
-  // panel's functions — 色補正 / 焦点深度 / ブラー /
+  // panel's functions — 色補正 / グラデーション / ブラー /
   // モザイク — all
   // operate on the ACTIVE layer only, and while one is
   // selected the layer thumbnail rail is hidden so the
@@ -2939,7 +2939,6 @@ export function App() {
   // size when the function was selected); focus depth keeps
   // its own session state above.
   const filterFunc = useProcessStore((s) => s.filterFunc);
-  const setFilterFunc = useProcessStore((s) => s.setFilterFunc);
   // Whether an unconfirmed SD-inpaint result is showing
   // (declared here: the crop-overlay effect reads it to hide
   // the mask checkerboard while the result is displayed).
@@ -2952,12 +2951,13 @@ export function App() {
   const setOutpaintPreview = useProcessStore((s) => s.setOutpaintPreview);
   // Process-inpaint denoise: independent of the main pane's
   // value, initial 0.5 (keim 2026-12-13). Session state.
-  // Inpaint panel functions (keim 2026-12-14): インペイント /
-  // アウトペイント / 顔認識 / 消しゴム. Entering the inpaint
+  // Inpaint panel functions (keim 2026-12-14, focus depth
+  // moved in 2026-12-23): インペイント / 顔認識 / 焦点深度 /
+  // アウトペイント / 消しゴム. Entering the inpaint
   // tool shows the panel with NO popup; selecting a function
   // shows the popup (upper row fixed, lower row per
   // function); 確定 creates the layer and hides the popup.
-  type InpaintFunc = "inpaint" | "outpaint" | "face" | "eraser";
+  type InpaintFunc = "inpaint" | "outpaint" | "face" | "dof" | "eraser";
   const inpaintFunc = useProcessStore((s) => s.inpaintFunc);
   // Face-recognition ranges (keim 2026-12-15): kept apart
   // from the selection, each toggled by its checkbox, valid
@@ -3017,6 +3017,13 @@ export function App() {
     if (dofOpen) renderDofOverlay();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [processZoom.transform, processBox, dofOpen, dofFocal]);
+  // Same for the alpha-gradient drag points (keim
+  // 2026-12-23).
+  const gradientPoints = useProcessStore((s) => s.gradientPoints);
+  useEffect(() => {
+    if (filterFunc === "gradient") processLogic.renderGradientOverlay();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [processZoom.transform, processBox, filterFunc, gradientPoints]);
   // Draw the latest preview result into the mounted preview
   // canvas whenever a recompute lands (or it remounts).
   useEffect(() => {
@@ -3195,15 +3202,15 @@ export function App() {
   // Each AI function remembers its own prompt (keim
   // 2026-12-14); null = starts from the main prompt.
   const [aiPrompts, setAiPrompts] = useState<
-    Record<Exclude<InpaintFunc, "eraser">, string | null>
+    Record<Exclude<InpaintFunc, "eraser" | "dof">, string | null>
   >({ inpaint: null, outpaint: null, face: null });
   const inpaintPrompt =
-    inpaintFunc === "eraser"
+    inpaintFunc === "eraser" || inpaintFunc === "dof"
       ? null
       : aiPrompts[inpaintFunc ?? "inpaint"];
   const setInpaintPrompt = (value: string) => {
     const func = inpaintFunc ?? "inpaint";
-    if (func === "eraser") return;
+    if (func === "eraser" || func === "dof") return;
     setAiPrompts((prev) => ({ ...prev, [func]: value }));
   };
   const [textTarget, setTextTarget] = useState<"main" | "inpaint">("main");
@@ -5170,7 +5177,8 @@ export function App() {
       // inpaint generation result is showing (keim
       // 2026-12-13) — the dashed frame below stays.
       const hideChecker =
-        (filterOpen && (dofOpen || (filterFunc !== null && filterFunc !== "inpaint"))) ||
+        dofOpen ||
+        (filterOpen && filterFunc !== null && filterFunc !== "inpaint") ||
         (inpaintOpen && inpaintHasResult);
       if (!hideChecker && mw > 0 && mh > 0) {
         const tmp = document.createElement("canvas");
@@ -6253,9 +6261,12 @@ export function App() {
         dofDepthRef.current = depth;
         const cx = depth.width / 2;
         const cy = depth.height / 2;
+        // Focus depth is an AI function now (keim
+        // 2026-12-23): if the user already switched away
+        // while the depth was estimating, drop the result.
+        if (useProcessStore.getState().inpaintFunc !== "dof") return;
         setDofFocalBoth({ x: cx, y: cy, depth: sampleDofDepth(cx, cy) });
         setDofOpen(true);
-        setFilterFunc("dof");
         processLogic.updateDofPreview();
       };
       img.onerror = () => showCropNotice("深度推定に失敗しました");

@@ -11,6 +11,7 @@ import { create } from "zustand";
 import type { SetStateAction } from "react";
 import { PANEL_CAPACITY_UNIT, type DrawEffectSpec, type DrawTextSpec } from "../geometry";
 import type { LayerOutlineEffect } from "../outline";
+import type { GradientPoints } from "../gradient";
 
 export type ToneValues = {
   brightness: number;
@@ -18,8 +19,10 @@ export type ToneValues = {
   contrast: number;
   temperature: number;
 };
-export type FilterFunc = "tone" | "dof" | "blur" | "mosaic" | "eraser" | "inpaint";
-export type InpaintFunc = "inpaint" | "outpaint" | "face" | "eraser";
+// Focus depth moved filter -> AI (keim 2026-12-23);
+// gradient took its filter slot (right of 色補正).
+export type FilterFunc = "tone" | "gradient" | "blur" | "mosaic" | "eraser" | "inpaint";
+export type InpaintFunc = "inpaint" | "outpaint" | "face" | "dof" | "eraser";
 export type DrawLayerRow = {
   id: number;
   thumb: string | null;
@@ -154,6 +157,11 @@ export type ProcessState = {
   setFilterPreviewDims: Setter<{ w: number; h: number } | null>;
   filterPreviewVersion: number;
   setFilterPreviewVersion: Setter<number>;
+  // Alpha gradient filter drag points (keim 2026-12-23):
+  // black = 0, white = 1, in layer-canvas coordinates;
+  // null while no gradient session is live.
+  gradientPoints: GradientPoints | null;
+  setGradientPoints: Setter<GradientPoints | null>;
   blurAngle: number;
   setBlurAngle: Setter<number>;
   blurHIdx: number;
@@ -324,6 +332,8 @@ export const useProcessStore = create<ProcessState>()((set, get) => ({
   setFilterPreviewDims: makeSetter<{ w: number; h: number } | null>(set, get, "filterPreviewDims"),
   filterPreviewVersion: 0,
   setFilterPreviewVersion: makeSetter<number>(set, get, "filterPreviewVersion"),
+  gradientPoints: null,
+  setGradientPoints: makeSetter<GradientPoints | null>(set, get, "gradientPoints"),
   blurAngle: 0,
   setBlurAngle: makeSetter<number>(set, get, "blurAngle"),
   blurHIdx: 0,

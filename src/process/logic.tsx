@@ -34,6 +34,7 @@ import {
   type AffineMatrix,
   DRAG_HIT_HALF_PX,
   DRAG_ARM_PX,
+  SNAP_PX,
   ROT_HANDLE_DIST_PX,
   affineIdentity,
   affineCompose,
@@ -71,6 +72,11 @@ import {
   computeStampPlacements,
 } from "../stamp";
 import { useProcessStore, type InpaintFunc } from "./store";
+import {
+  applyGradientAlpha,
+  snapGradientPoint,
+  type GradientPoints,
+} from "../gradient";
 import { renderTextBitmap, textBitmapBBox } from "../manga/textRender";
 import { renderEffectBitmap } from "../manga/effectRender";
 import { DEFAULT_EFFECT_SPEC } from "../manga/model";
@@ -115,6 +121,9 @@ import {
   eyedropperRef,
   filterPreviewResultRef,
   filterSourceRef,
+  gradientDragRef,
+  gradientOverlayRef,
+  processBoxRef,
   inpaintResultRef,
   inpaintRunRef,
   layerDragRef,
@@ -134,9 +143,7 @@ export type ProcessTool =
 export function useProcessLogic(deps: Record<string, any>) {
   const {
     activeLayerFrameQuad,
-    activePainted,
     activeTemplate,
-    activeVisible,
     anyDrawLayerPainted,
     applySelectionMask,
     buildDofResultCanvas,
@@ -270,6 +277,7 @@ export function useProcessLogic(deps: Record<string, any>) {
   const setFilterPreviewDims = useProcessStore((s) => s.setFilterPreviewDims);
   const setFilterPreviewVersion = useProcessStore((s) => s.setFilterPreviewVersion);
   const setFilterTone = useProcessStore((s) => s.setFilterTone);
+  const setGradientPoints = useProcessStore((s) => s.setGradientPoints);
   const setHasDrawClipboard = useProcessStore((s) => s.setHasDrawClipboard);
   const setInpaintDenoise = useProcessStore((s) => s.setInpaintDenoise);
   const setInpaintDenoisePopupOpen = useProcessStore((s) => s.setInpaintDenoisePopupOpen);
@@ -292,6 +300,15 @@ export function useProcessLogic(deps: Record<string, any>) {
   const setPanelOrigin = useProcessStore((s) => s.setPanelOrigin);
   const setToneOpen = useProcessStore((s) => s.setToneOpen);
   const toneOpen = useProcessStore((s) => s.toneOpen);
+  const drawLayersState = useProcessStore((s) => s.drawLayers);
+  const activeDrawLayerIdState = useProcessStore(
+    (s) => s.activeDrawLayerId,
+  );
+  const activeLayerEntryState = drawLayersState.find(
+    (l) => l.id === activeDrawLayerIdState,
+  );
+  const activePainted = activeLayerEntryState?.painted ?? false;
+  const activeVisible = activeLayerEntryState?.visible ?? true;
 
 function onEnterDrawTool() {
     // The draw tool always starts with the pen (the eraser
@@ -2584,6 +2601,9 @@ function insertCutoutLayerAboveActive(cutout: DrawCutout): boolean {
 
 function closeFilterSession() {
     closeDof();
+    gradientDragRef.current = null;
+    setGradientPoints(null);
+    setInpaintFunc(null);
     if (inpaintResultRef.current) discardDrawPreview();
     inpaintResultRef.current = null;
     setInpaintHasResult(false);
@@ -3044,7 +3064,268 @@ function toggleBlurLink() {
     }
   }
 
-function selectFilterFunc(fn: "tone" | "blur" | "mosaic") {
+
+// Alpha gradient filter (keim 2026-12-23): multiply the
+// selected layer's alpha by a linear gradient between the
+// black (0) and white (1) drag points, scoped by the
+// selection like the other filters. Unlike tone/blur/
+// mosaic the result is written back INTO the active layer
+// on confirm — a patch layer above would leave the source
+// visible through the faded area, defeating the fade.
+function buildGradientResultCanvas(
+    scale: number,
+    points: GradientPoints,
+  ): HTMLCanvasElement | null {
+    const src = filterSourceRef.current;
+    if (!src) return null;
+    const w = Math.max(1, Math.round(src.width * scale));
+    const h = Math.max(1, Math.round(src.height * scale));
+    const out = document.createElement("canvas");
+    out.width = w;
+    out.height = h;
+    const ctx = out.getContext("2d");
+    if (!ctx) return null;
+    ctx.drawImage(src, 0, 0, w, h);
+    // Selection alpha at result resolution (white stored
+    // image, alpha = selection).
+    const stored = extractSelectionMaskStored();
+    if (!stored) return null;
+    const mask = document.createElement("canvas");
+    mask.width = w;
+    mask.height = h;
+    const mctx = mask.getContext("2d");
+    if (!mctx) return null;
+    const kx = w / src.width;
+    const ky = h / src.height;
+    mctx.drawImage(
+      stored.image,
+      stored.x * kx,
+      stored.y * ky,
+      stored.w * kx,
+      stored.h * ky,
+    );
+    let img: ImageData;
+    let maskData: ImageData;
+    try {
+      img = ctx.getImageData(0, 0, w, h);
+      maskData = mctx.getImageData(0, 0, w, h);
+    } catch {
+      return null;
+    }
+    const maskAlpha = new Uint8ClampedArray(w * h);
+    for (let i = 0; i < w * h; i++) {
+      maskAlpha[i] = maskData.data[i * 4 + 3] ?? 0;
+    }
+    applyGradientAlpha(
+      img.data,
+      w,
+      h,
+      { x: points.black.x * scale, y: points.black.y * scale },
+      { x: points.white.x * scale, y: points.white.y * scale },
+      maskAlpha,
+    );
+    ctx.putImageData(img, 0, 0);
+    return out;
+  }
+
+function updateGradientPreview(points?: GradientPoints) {
+    const src = filterSourceRef.current;
+    const pts = points ?? useProcessStore.getState().gradientPoints;
+    if (!src || !pts) return;
+    const scale = Math.min(1, 1024 / Math.max(src.width, src.height));
+    const result = buildGradientResultCanvas(scale, pts);
+    if (!result) return;
+    filterPreviewResultRef.current = result;
+    setFilterPreviewDims({ w: result.width, h: result.height });
+    setFilterPreviewVersion((v) => v + 1);
+  }
+
+// The two drag points on a screen-sized overlay: black
+// disc with a white rim, white disc with a black rim
+// (keim 2026-12-23), joined by a thin line. Display-px
+// sized like the focus-depth focal circle.
+function renderGradientOverlay() {
+    const overlay = gradientOverlayRef.current;
+    const area = processBoxRef.current;
+    const disp = drawCurrentRef.current;
+    if (!overlay || !area || !disp) return;
+    const ctx = overlay.getContext("2d");
+    if (!ctx) return;
+    const aw = area.clientWidth;
+    const ah = area.clientHeight;
+    if (aw <= 0 || ah <= 0) return;
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const pw = Math.round(aw * dpr);
+    const ph = Math.round(ah * dpr);
+    if (overlay.width !== pw || overlay.height !== ph) {
+      overlay.width = pw;
+      overlay.height = ph;
+    }
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, aw, ah);
+    const pts = useProcessStore.getState().gradientPoints;
+    if (!pts || disp.width <= 0) return;
+    const aRect = area.getBoundingClientRect();
+    const cRect = disp.getBoundingClientRect();
+    if (cRect.width <= 0) return;
+    const toDisplay = (pt: { x: number; y: number }) => ({
+      x: cRect.left - aRect.left + (pt.x / disp.width) * cRect.width,
+      y: cRect.top - aRect.top + (pt.y / disp.height) * cRect.height,
+    });
+    const b = toDisplay(pts.black);
+    const wpt = toDisplay(pts.white);
+    ctx.beginPath();
+    ctx.moveTo(b.x, b.y);
+    ctx.lineTo(wpt.x, wpt.y);
+    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = "rgba(0, 0, 0, 0.55)";
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(b.x, b.y);
+    ctx.lineTo(wpt.x, wpt.y);
+    ctx.lineWidth = 0.75;
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.85)";
+    ctx.stroke();
+    const disc = (
+      c: { x: number; y: number },
+      fill: string,
+      rim: string,
+    ) => {
+      ctx.beginPath();
+      ctx.arc(c.x, c.y, 11, 0, Math.PI * 2);
+      ctx.fillStyle = fill;
+      ctx.fill();
+      ctx.lineWidth = 2.5;
+      ctx.strokeStyle = rim;
+      ctx.stroke();
+    };
+    disc(b, "#000000", "#ffffff");
+    disc(wpt, "#ffffff", "#000000");
+  }
+
+function moveGradientPointTo(e: { clientX: number; clientY: number }) {
+    const drag = gradientDragRef.current;
+    const pts = useProcessStore.getState().gradientPoints;
+    const disp = drawCurrentRef.current;
+    const point = drawPointFromEvent(e);
+    if (!drag || !pts || !disp || !point) return;
+    const other = drag.which === "black" ? pts.white : pts.black;
+    const raw = {
+      x: Math.min(disp.width, Math.max(0, point.x - drag.grabDx)),
+      y: Math.min(disp.height, Math.max(0, point.y - drag.grabDy)),
+    };
+    // Snap detent (keim 2026-12-23): x / y alignment with
+    // the other point, range SNAP_PX in display px.
+    const snapped = snapGradientPoint(
+      raw,
+      other,
+      SNAP_PX * (point.scale || 1),
+    );
+    const next: GradientPoints =
+      drag.which === "black"
+        ? { black: snapped, white: pts.white }
+        : { black: pts.black, white: snapped };
+    setGradientPoints(next);
+    updateGradientPreview(next);
+    renderGradientOverlay();
+  }
+
+function onGradientPointerDown(e: ReactPointerEvent<HTMLElement>) {
+    if (!e.isPrimary) return;
+    if (gradientDragRef.current) {
+      // A second finger arrived: this is a pinch.
+      gradientDragRef.current = null;
+      return;
+    }
+    const pts = useProcessStore.getState().gradientPoints;
+    const point = drawPointFromEvent(e);
+    if (!pts || !point) return;
+    const tol = DRAG_HIT_HALF_PX * (point.scale || 1);
+    const dist = (pt: { x: number; y: number }) =>
+      Math.hypot(pt.x - point.x, pt.y - point.y);
+    const which =
+      dist(pts.black) <= tol && dist(pts.black) <= dist(pts.white)
+        ? "black"
+        : dist(pts.white) <= tol
+          ? "white"
+          : null;
+    if (!which) return;
+    e.preventDefault();
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // Synthetic or already-released pointer.
+    }
+    gradientDragRef.current = {
+      pointerId: e.pointerId,
+      which,
+      grabDx: point.x - pts[which].x,
+      grabDy: point.y - pts[which].y,
+    };
+  }
+
+function onGradientPointerMove(e: ReactPointerEvent<HTMLElement>) {
+    const drag = gradientDragRef.current;
+    if (!drag || drag.pointerId !== e.pointerId || !e.isPrimary) return;
+    moveGradientPointTo(e);
+  }
+
+function onGradientPointerUp(e: ReactPointerEvent<HTMLElement>) {
+    const drag = gradientDragRef.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    moveGradientPointTo(e);
+    gradientDragRef.current = null;
+  }
+
+function onGradientPointerCancel() {
+    gradientDragRef.current = null;
+  }
+
+// 縦 / 横 buttons (keim 2026-12-23): align the white point
+// to the black point's vertical position (same y) /
+// horizontal position (same x).
+function alignGradientPoint(axis: "vertical" | "horizontal") {
+    const pts = useProcessStore.getState().gradientPoints;
+    if (!pts) return;
+    const next: GradientPoints =
+      axis === "vertical"
+        ? { black: pts.black, white: { x: pts.white.x, y: pts.black.y } }
+        : { black: pts.black, white: { x: pts.black.x, y: pts.white.y } };
+    setGradientPoints(next);
+    updateGradientPreview(next);
+    renderGradientOverlay();
+  }
+
+function confirmGradient() {
+    const pts = useProcessStore.getState().gradientPoints;
+    const cur = drawCurrentRef.current;
+    if (!pts || !cur) return;
+    const out = buildGradientResultCanvas(1, pts);
+    if (!out) {
+      showCropNotice("グラデーションの結果が空でした");
+      return;
+    }
+    // Write back into the active layer (pixel edit:
+    // cutout / text / effect rasterize).
+    const ctx = cur.getContext("2d");
+    if (!ctx) return;
+    ctx.globalCompositeOperation = "source-over";
+    ctx.globalAlpha = 1;
+    ctx.clearRect(0, 0, cur.width, cur.height);
+    ctx.drawImage(out, 0, 0);
+    rasterizeActiveCutout();
+    const data = drawLayerDataRef.current.get(drawActiveLayerRef.current);
+    if (data) {
+      data.text = null;
+      data.effect = null;
+    }
+    noteActiveDrawLayerPainted();
+    markProcessModified();
+    closeFilterSession();
+    selectProcessTool("layer");
+  }
+
+function selectFilterFunc(fn: "tone" | "gradient" | "blur" | "mosaic") {
     if (filterFunc === fn) {
       closeFilterSession();
       return;
@@ -3055,6 +3336,24 @@ function selectFilterFunc(fn: "tone" | "blur" | "mosaic") {
     if (!src) return;
     filterSourceRef.current = src;
     setFilterFunc(fn);
+    if (fn === "gradient") {
+      // Initial points: black left, white right, centered
+      // vertically in the logical frame (panel origin +
+      // natural size), so the first preview is a plain
+      // left-to-right fade.
+      const ox = panelOriginRef.current.x;
+      const oy = panelOriginRef.current.y;
+      const fw = drawNatural?.w ?? src.width;
+      const fh = drawNatural?.h ?? src.height;
+      const pts: GradientPoints = {
+        black: { x: ox + fw * 0.25, y: oy + fh / 2 },
+        white: { x: ox + fw * 0.75, y: oy + fh / 2 },
+      };
+      setGradientPoints(pts);
+      updateGradientPreview(pts);
+      requestAnimationFrame(() => renderGradientOverlay());
+      return;
+    }
     updateFilterPreview(fn);
   }
 
@@ -3083,11 +3382,13 @@ function startDof() {
     if (!cur || estimateDepth.isPending) return;
     if (drawLayerOrderRef.current.length >= DRAW_LAYER_MAX) return;
     ensureFilterSelection();
-    // Selecting focus depth discards any tone/blur session.
+    // Focus depth lives in the AI panel (keim 2026-12-23);
+    // the AI panel keys off filterFunc "inpaint", so keep
+    // it while the depth session runs.
     filterSourceRef.current = null;
     filterPreviewResultRef.current = null;
     setFilterPreviewDims(null);
-    setFilterFunc(null);
+    setFilterFunc("inpaint");
     // The depth is estimated on — and the blur applied to —
     // the ACTIVE layer only.
     const flat = renderActiveLayerCanvas();
@@ -3293,6 +3594,29 @@ function normalizeProcessPreview() {
   }
 
 function selectInpaintFunc(f: InpaintFunc) {
+    if (f === "dof") {
+      if (inpaintFunc === "dof") {
+        closeDof();
+        setInpaintFunc(null);
+        normalizeProcessPreview();
+        return;
+      }
+      if (inpaintResultRef.current) discardDrawPreview();
+      inpaintResultRef.current = null;
+      inpaintRunRef.current = null;
+      setInpaintHasResult(false);
+      setOutpaintPreview(null);
+      setInpaintDenoisePopupOpen(false);
+      setOutpaintDirPopupOpen(false);
+      setFaceBoxes([]);
+      setMaskBlurPopupOpen(false);
+      setMaskBlurChanging(false);
+      setInpaintFunc("dof");
+      startDof();
+      normalizeProcessPreview();
+      return;
+    }
+    closeDof();
     if (inpaintResultRef.current) discardDrawPreview();
     inpaintResultRef.current = null;
     inpaintRunRef.current = null;
@@ -4325,7 +4649,14 @@ const renderInpaintBlurDenoiseCells = () => {
   };
 
 const renderInpaintToolPanel = () => {
-    const tools: { id: InpaintFunc; label: string; icon: ReactNode }[] = [
+    // Order (keim 2026-12-23): focus depth sits between
+    // face recognition and outpaint.
+    const tools: {
+      id: InpaintFunc;
+      label: string;
+      icon: ReactNode;
+      disabled?: boolean;
+    }[] = [
       {
         id: "inpaint",
         label: "インペイント",
@@ -4334,17 +4665,29 @@ const renderInpaintToolPanel = () => {
         ),
       },
       {
-        id: "outpaint",
-        label: "アウトペイント",
-        icon: (
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M15 3h6v6"/><path d="m21 3-7 7"/><path d="M9 21H3v-6"/><path d="m3 21 7-7"/></svg>
-        ),
-      },
-      {
         id: "face",
         label: "顔認識",
         icon: (
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/><circle cx="12" cy="10" r="3"/><path d="M7 21c.6-2.4 2.6-4 5-4s4.4 1.6 5 4"/></svg>
+        ),
+      },
+      {
+        id: "dof",
+        label: "焦点深度",
+        disabled:
+          estimateDepth.isPending ||
+          drawLayerOrderRef.current.length >= DRAW_LAYER_MAX ||
+          !activePainted ||
+          !activeVisible,
+        icon: (
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/><circle cx="12" cy="12" r="3"/></svg>
+        ),
+      },
+      {
+        id: "outpaint",
+        label: "アウトペイント",
+        icon: (
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M15 3h6v6"/><path d="m21 3-7 7"/><path d="M9 21H3v-6"/><path d="m3 21 7-7"/></svg>
         ),
       },
       {
@@ -4360,7 +4703,7 @@ const renderInpaintToolPanel = () => {
         className="grid shrink-0 border-t border-[var(--border)] bg-[var(--surface)]"
         role="group"
         aria-label="AIパネル"
-        style={{ gridTemplateColumns: "1fr 1fr 1fr 1fr" }}
+        style={{ gridTemplateColumns: "1fr 1fr 1fr 1fr 1fr" }}
       >
         {tools.map((t) => {
           const on = inpaintFunc === t.id;
@@ -4370,8 +4713,9 @@ const renderInpaintToolPanel = () => {
               type="button"
               aria-label={`${t.label}機能`}
               aria-pressed={on}
+              disabled={t.disabled}
               onClick={() => selectInpaintFunc(t.id)}
-              className="flex flex-col items-center justify-center gap-0.5 px-1 py-0"
+              className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 disabled:opacity-50"
               style={{
                 minHeight: "3.25rem",
                 backgroundColor: on ? "var(--surface-alt)" : undefined,
@@ -4418,6 +4762,14 @@ const renderInpaintToolPanel = () => {
     onCropPointerMove,
     onCropPointerUp,
     onDofPointerCancel,
+    onGradientPointerCancel,
+    onGradientPointerDown,
+    onGradientPointerMove,
+    onGradientPointerUp,
+    alignGradientPoint,
+    confirmGradient,
+    renderGradientOverlay,
+    updateGradientPreview,
     onDofPointerDown,
     onDofPointerMove,
     onDofPointerUp,

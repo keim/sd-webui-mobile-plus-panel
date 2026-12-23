@@ -40,6 +40,7 @@ import {
   drawUpperOutlineRefs,
   drawUpperRefs,
   filterPreviewCanvasRef,
+  gradientOverlayRef,
   layerDragSwallowRef,
   panelMaskDragRef,
   processBoxRef,
@@ -124,7 +125,6 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
     updateActiveTextLayer,
     addEffectDrawLayer,
     updateActiveEffectLayer,
-    closeFilterSession,
     confirmDof,
     confirmFilter,
     cropAnchorButton,
@@ -150,6 +150,12 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
     onDofPointerDown,
     onDofPointerMove,
     onDofPointerUp,
+    onGradientPointerCancel,
+    onGradientPointerDown,
+    onGradientPointerMove,
+    onGradientPointerUp,
+    alignGradientPoint,
+    confirmGradient,
     onDrawPointerCancel,
     onDrawPointerDown,
     onDrawPointerMove,
@@ -174,7 +180,6 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
     selectProcessTool,
     setDrawLayerAlpha,
     setDrawLayerBlend,
-    startDof,
     switchDrawTool,
     toggleBlurLink,
     toggleDrawLayerVisible,
@@ -224,6 +229,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
   const filterOpen = useProcessStore((s) => s.filterOpen);
   const filterPreviewDims = useProcessStore((s) => s.filterPreviewDims);
   const filterTone = useProcessStore((s) => s.filterTone);
+  const gradientPoints = useProcessStore((s) => s.gradientPoints);
   const hasDrawClipboard = useProcessStore((s) => s.hasDrawClipboard);
   const inpaintDenoisePopupOpen = useProcessStore((s) => s.inpaintDenoisePopupOpen);
   const inpaintFunc = useProcessStore((s) => s.inpaintFunc);
@@ -395,6 +401,13 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
   // composites bake hidden inactive layers out at rebuild time.
   const activeLayerVisible =
     drawLayers.find((l) => l.id === activeDrawLayerId)?.visible ?? true;
+  // Alpha gradient preview replaces the subject (keim
+  // 2026-12-23): the faded result must not show the source
+  // through its transparent side, so the subject canvases
+  // hide while the session runs (the input surface stays —
+  // it carries the drag points' pointer handling).
+  const gradientActive = filterOpen && filterFunc === "gradient";
+  const subjectVisible = activeLayerVisible && !gradientActive;
   // The active layer's blend mode / opacity: the current and
   // input canvases carry them as style (opacity + mix-blend-mode,
   // whose "normal" is canvas's "source-over").
@@ -541,7 +554,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                       pointerEvents: "none",
                       transform: processZoom.transform,
                       transformOrigin: zoomOrigin(contentRect.left, contentRect.top),
-                      visibility: activeLayerVisible
+                      visibility: subjectVisible
                         ? undefined
                         : "hidden",
                     }}
@@ -567,7 +580,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                       // patch over the visible source layer
                       // (keim 2026-12-10), exactly like the
                       // confirmed result layer will sit.
-                      visibility: activeLayerVisible
+                      visibility: subjectVisible
                         ? undefined
                         : "hidden",
                       ...activeBlendStyle,
@@ -590,7 +603,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                       pointerEvents: "none",
                       transform: processZoom.transform,
                       transformOrigin: zoomOrigin(contentRect.left, contentRect.top),
-                      visibility: activeLayerVisible
+                      visibility: subjectVisible
                         ? undefined
                         : "hidden",
                     }}
@@ -604,10 +617,10 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                     width={outpaintPreview?.w ?? panelCapacity.w}
                     height={outpaintPreview?.h ?? panelCapacity.h}
                     data-outpaint-margin={outpaintMargin || undefined}
-                    onPointerDown={dofOpen ? onDofPointerDown : cropOpen || layerOpen || inpaintOpen || (filterOpen && !filterFunc) ? onCropPointerDown : onDrawPointerDown}
-                    onPointerMove={dofOpen ? onDofPointerMove : cropOpen || layerOpen || inpaintOpen || (filterOpen && !filterFunc) ? onCropPointerMove : onDrawPointerMove}
-                    onPointerUp={dofOpen ? onDofPointerUp : cropOpen || layerOpen || inpaintOpen || (filterOpen && !filterFunc) ? onCropPointerUp : onDrawPointerUp}
-                    onPointerCancel={dofOpen ? onDofPointerCancel : cropOpen || layerOpen || inpaintOpen || (filterOpen && !filterFunc) ? onCropPointerCancel : onDrawPointerCancel}
+                    onPointerDown={dofOpen ? onDofPointerDown : gradientActive ? onGradientPointerDown : cropOpen || layerOpen || inpaintOpen || (filterOpen && !filterFunc) ? onCropPointerDown : onDrawPointerDown}
+                    onPointerMove={dofOpen ? onDofPointerMove : gradientActive ? onGradientPointerMove : cropOpen || layerOpen || inpaintOpen || (filterOpen && !filterFunc) ? onCropPointerMove : onDrawPointerMove}
+                    onPointerUp={dofOpen ? onDofPointerUp : gradientActive ? onGradientPointerUp : cropOpen || layerOpen || inpaintOpen || (filterOpen && !filterFunc) ? onCropPointerUp : onDrawPointerUp}
+                    onPointerCancel={dofOpen ? onDofPointerCancel : gradientActive ? onGradientPointerCancel : cropOpen || layerOpen || inpaintOpen || (filterOpen && !filterFunc) ? onCropPointerCancel : onDrawPointerCancel}
                     className="absolute"
                     style={{
                       left: outpaintMargin
@@ -753,6 +766,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                   />
                 )}
                 {(filterFunc === "tone" ||
+                  filterFunc === "gradient" ||
                   filterFunc === "blur" ||
                   filterFunc === "mosaic") &&
                   filterPreviewDims && drawRect && drawNatural && (
@@ -772,6 +786,12 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                       pointerEvents: "none",
                       transform: processZoom.transform,
                       transformOrigin: zoomOrigin(contentRect.left, contentRect.top),
+                      // The gradient preview stands in for
+                      // the subject, so it carries the
+                      // layer's blend / alpha like it.
+                      ...(filterFunc === "gradient"
+                        ? activeBlendStyle
+                        : {}),
                     }}
                   />
                 )}
@@ -1178,6 +1198,17 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                       height: "100%",
                       visibility: dofBypass ? "hidden" : undefined,
                     }}
+                  />
+                )}
+                {gradientActive && gradientPoints && (
+                  <canvas
+                    ref={gradientOverlayRef}
+                    data-gradient-overlay="true"
+                    data-gradient-black={`${gradientPoints.black.x},${gradientPoints.black.y}`}
+                    data-gradient-white={`${gradientPoints.white.x},${gradientPoints.white.y}`}
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-0"
+                    style={{ width: "100%", height: "100%" }}
                   />
                 )}
                 {eyedropperUi && (
@@ -1770,6 +1801,53 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                   </div>
                 </div>
               )}
+              {filterOpen && filterFunc === "gradient" && (
+                <div
+                  className="absolute inset-x-0 z-20 border-t border-[var(--border)] bg-[var(--surface)]"
+                  role="group"
+                  data-filter-popup="true"
+                  aria-label="グラデーションの調整"
+                  style={{ bottom: "7.75rem" }}
+                >
+                  {/* 縦 / 横 align the white point to the
+                      black point's vertical / horizontal
+                      position; 確定 keeps the other filters'
+                      right 20% slot and the remaining width
+                      splits evenly (keim 2026-12-23). */}
+                  <div
+                    className="grid"
+                    style={{ gridTemplateColumns: "2fr 2fr 1fr", minHeight: "2.25rem" }}
+                  >
+                    <button
+                      type="button"
+                      aria-label="縦に合わせる"
+                      onClick={() => alignGradientPoint("vertical")}
+                      className="flex items-center justify-center px-1 py-0 text-xs font-semibold"
+                      style={{ minHeight: "2.25rem" }}
+                    >
+                      縦
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="横に合わせる"
+                      onClick={() => alignGradientPoint("horizontal")}
+                      className="flex items-center justify-center px-1 py-0 text-xs font-semibold"
+                      style={{ minHeight: "2.25rem" }}
+                    >
+                      横
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="グラデーションを確定"
+                      onClick={() => confirmGradient()}
+                      className="flex items-center justify-center px-1 py-0 text-xs font-semibold"
+                      style={{ minHeight: "2rem", margin: "0.25rem", borderRadius: "var(--radius)", background: "var(--accent2)", color: "var(--on-accent2)" }}
+                    >
+                      確定
+                    </button>
+                  </div>
+                </div>
+              )}
               {filterOpen && filterFunc === "blur" && (
                 <div
                   className="absolute inset-x-0 z-20 border-t border-[var(--border)] bg-[var(--surface)]"
@@ -2010,7 +2088,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                       プロンプト/ブラー/デノイズ/生成 at
                       2:1:1:1 （生成 black-inverted), lower
                       row per function with 確定 (red). */}
-                  {inpaintFunc !== null && (
+                  {inpaintFunc !== null && inpaintFunc !== "dof" && (
                     <div
                       className="absolute inset-x-0 border-t border-[var(--border)] bg-[var(--surface)]"
                       role="group"
@@ -2099,7 +2177,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                 <div
                   className="absolute inset-x-0 z-20 border-t border-[var(--border)] bg-[var(--surface)]"
                   role="group"
-                  data-filter-popup="true"
+                  data-ai-popup="true"
                   aria-label="焦点深度の調整"
                   style={{ bottom: "7.75rem" }}
                 >
@@ -2226,30 +2304,26 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                   </button>
                   <button
                     type="button"
-                    aria-label="焦点深度"
-                    aria-pressed={filterFunc === "dof"}
-                    disabled={estimateDepth.isPending || drawLayers.length >= DRAW_LAYER_MAX || !activePainted || !activeVisible}
-                    onClick={() => {
-                      if (dofOpen) closeFilterSession();
-                      else startDof();
-                    }}
+                    aria-label="グラデーション"
+                    aria-pressed={filterFunc === "gradient"}
+                    disabled={!activePainted || !activeVisible}
+                    onClick={() => selectFilterFunc("gradient")}
                     className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 disabled:opacity-50"
                     style={{
                       minHeight: "3.25rem",
                       backgroundColor:
-                        filterFunc === "dof"
+                        filterFunc === "gradient"
                           ? "var(--surface-alt)"
                           : undefined,
                     }}
                   >
                     <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                      <path d="M3 7V5a2 2 0 0 1 2-2h2" />
-                      <path d="M17 3h2a2 2 0 0 1 2 2v2" />
-                      <path d="M21 17v2a2 2 0 0 1-2 2h-2" />
-                      <path d="M7 21H5a2 2 0 0 1-2-2v-2" />
-                      <circle cx="12" cy="12" r="3" />
+                      <rect x="3" y="3" width="18" height="18" rx="2" />
+                      <path d="M3 15h18" opacity="0.35" />
+                      <path d="M3 18h18" opacity="0.6" />
+                      <path d="M3 21h18" />
                     </svg>
-                    <span className="text-[10px] font-semibold leading-none">焦点深度</span>
+                    <span className="text-[10px] font-semibold leading-none">グラデーション</span>
                   </button>
                   <button
                     type="button"
