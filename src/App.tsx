@@ -132,7 +132,7 @@ import {
   filterFitPrevKeyRef,
   aiFitPrevRef,
   drawSourceRef,
-  processMountTabRef,
+  processLoadedCanvasRef,
   drawReloadPendingRef,
   sizeFitPrevRef,
   cropNoticeTimerRef,
@@ -4398,23 +4398,32 @@ export function App() {
   // copy on a fresh pane entry.
   useEffect(() => {
     if (tab !== "process") {
-      processMountTabRef.current = tab;
+      processLoadedCanvasRef.current = null;
       return;
     }
     rebuildDrawComposites();
     initDrawSourceLayer();
     // Returning from a detour (text pane) remounts the canvas
     // elements blank; the active layer's bitmap lives only on
-    // its canvas, so reload it from the stored data. Gated to
-    // the tab change itself: processBox resizes must not
-    // reload, or un-stashed strokes would be lost.
+    // its canvas, so reload it from the stored data. Gated on
+    // the canvas element's identity: processBox resizes keep
+    // the same element and must not reload, or un-stashed
+    // strokes would be lost — but on a first process visit
+    // (e.g. straight from the manga pane, keim 2026-12-24)
+    // the area is unmeasured on the entry render, drawRect is
+    // null and no canvas exists yet; the stack mounts one
+    // render later, after a tab-gated reload already ran
+    // against nothing, leaving the frame visible with no
+    // image until the layer moved.
+    const canvas = drawCurrentRef.current;
     if (
-      processMountTabRef.current !== "process" &&
+      canvas &&
+      canvas !== processLoadedCanvasRef.current &&
       !drawSourceInitPendingRef.current
     ) {
       loadDrawLayerToCanvas(drawActiveLayerRef.current);
+      processLoadedCanvasRef.current = canvas;
     }
-    processMountTabRef.current = tab;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab, drawNatural, processBox]);
 

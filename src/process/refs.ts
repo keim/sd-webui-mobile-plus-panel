@@ -218,7 +218,14 @@ export const aiFitPrevRef = { current: false };
 export const drawSourceRef: { current: string | null } = {
   current: null,
 };
-export const processMountTabRef = { current: "" };
+// The current-layer canvas element the active layer was last
+// loaded onto (keim 2026-12-24): identity, not the tab, gates
+// the reload — on a first process visit the canvas stack
+// mounts only after the area is measured, one render after
+// the mount effect first ran with no canvas at all.
+export const processLoadedCanvasRef: {
+  current: HTMLCanvasElement | null;
+} = { current: null };
 export const drawReloadPendingRef = { current: false };
 export const layerDragRef: { current: {
     id: number;
