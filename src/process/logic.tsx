@@ -2204,9 +2204,15 @@ const clearProcessTapWait = () => {
 const finishProcessTap = () => {
     clearProcessTapWait();
     if (anyProcessToolOpen()) return;
-    // Same save guard as the back button (keim 2026-12-10):
-    // a modifying visit asks first instead of leaving.
-    if (processModifiedRef.current) {
+    // A manga panel edit returns to the manga pane with
+    // no dialog, same as its back button (keim
+    // 2026-12-23).
+    if (deps.isMangaPanelEdit?.()) {
+      deps.openMangaPane();
+    } else if (processModifiedRef.current) {
+      // Same save guard as the back button (keim
+      // 2026-12-10): a modifying visit asks first instead
+      // of leaving.
       setExitConfirmOpen(true);
     } else {
       window.history.back();

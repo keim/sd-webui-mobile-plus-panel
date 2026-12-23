@@ -82,18 +82,6 @@ import { importGenerationJson } from "./importJson";
 import { bytesToBase64 } from "../api";
 import { useImageZoom, type PageViewTransfer } from "../imageZoom";
 
-// A split-line drag handed over from the process pane
-// (keim 2026-12-23): pressing an adjacent split point
-// there returns here as that control's pointerdown, so
-// the drag continues from the original press position.
-export type MangaSplitDragTransfer = {
-  nodeId: string;
-  kind: "line" | "rotate";
-  pointerId: number;
-  clientX: number;
-  clientY: number;
-};
-
 export type MangaCurrentImage = {
   ref: ServerImageRef;
   imageUrl: string | null;
@@ -459,10 +447,9 @@ export function MangaPane(props: {
   ) => void;
   initialDocId?: string | null;
   initialPanelId?: string | null;
-  // View / split drag handed back from the process pane;
-  // applied once after the document loads, then consumed.
+  // View handed back from the process pane; applied once
+  // after the document loads, then consumed.
   initialView?: PageViewTransfer | null;
-  initialSplitDrag?: MangaSplitDragTransfer | null;
   onInitialConsumed?: () => void;
 }) {
   const [dirty, setDirty] = useState(true);
@@ -1202,10 +1189,6 @@ export function MangaPane(props: {
       clearLongPress();
     }
     if (activePointersRef.current.size > 1) return;
-    // A transferred split drag (keim 2026-12-23) seeds the
-    // active set on mount; a stale drag whose pointer is
-    // not active must never move anything.
-    if (!activePointersRef.current.has(e.pointerId)) return;
     const drag = dragRef.current;
     const currentDoc = docRef.current;
     if (!drag || drag.pointerId !== e.pointerId || !currentDoc) return;
@@ -1351,35 +1334,16 @@ export function MangaPane(props: {
     }
   };
 
-  // View / split drag handed back from the process pane
-  // (keim 2026-12-23): reproduce the exact position and
-  // magnification, and continue the split-line drag from
-  // the press that happened over there. The split tool
-  // opens first so its popup layout settles before the
-  // view math reads the area size.
-  const onPointerMoveRef = useRef(onPointerMove);
-  onPointerMoveRef.current = onPointerMove;
-  const onPointerEndRef = useRef(onPointerEnd);
-  onPointerEndRef.current = onPointerEnd;
+  // View handed back from the process pane (keim
+  // 2026-12-23): returning via the manga button or the
+  // back button reproduces the exact position and
+  // magnification the process pane had.
   const initialAppliedRef = useRef(false);
-  const initialCleanupRef = useRef<(() => void) | null>(null);
-  useEffect(() => () => initialCleanupRef.current?.(), []);
   useEffect(() => {
     if (initialAppliedRef.current || !loaded) return;
-    if (!doc || !page) {
-      // Nothing to apply to; still consume so a stale
-      // transfer never replays on a later entry.
-      initialAppliedRef.current = true;
-      props.onInitialConsumed?.();
-      return;
-    }
-    if (props.initialSplitDrag && tool !== "split") {
-      setTool("split");
-      return;
-    }
     initialAppliedRef.current = true;
     const view = props.initialView;
-    if (view) {
+    if (view && doc && page) {
       const area = zoom.areaRef.current;
       if (area) {
         const rect = area.getBoundingClientRect();
@@ -1406,79 +1370,11 @@ export function MangaPane(props: {
         }
       }
     }
-    const transfer = props.initialSplitDrag;
-    if (transfer) {
-      const line = computeSplitTree(page).lines.find(
-        (l) => l.nodeId === transfer.nodeId,
-      );
-      if (line && page.panels[0]) {
-        setSelectedSplitId(line.nodeId);
-        const bb = frameBBox({ points: line.parent, style: "normal" });
-        const handleScale = Math.max(view?.scale ?? displayScale(), 0.01);
-        const rad = (line.angle * Math.PI) / 180;
-        const dist = ROT_HANDLE_DIST_PX / handleScale;
-        dragRef.current = {
-          pointerId: transfer.pointerId,
-          kind: transfer.kind === "rotate" ? "splitRotate" : "splitLine",
-          panelId: "",
-          index: 0,
-          startClientX: transfer.clientX,
-          startClientY: transfer.clientY,
-          origPanel: page.panels[0],
-          armed: false,
-          splitNodeId: line.nodeId,
-          origPage: page,
-          splitDir: line.dir,
-          origRatio: line.ratio,
-          splitCenter: line.center,
-          splitExtent:
-            line.dir === "vertical" ? bb.maxX - bb.minX : bb.maxY - bb.minY,
-          splitHandleVec:
-            line.dir === "vertical"
-              ? { x: -Math.sin(rad) * dist, y: Math.cos(rad) * dist }
-              : { x: Math.cos(rad) * dist, y: Math.sin(rad) * dist },
-        };
-        activePointersRef.current.add(transfer.pointerId);
-        zoom.handlers.onPointerDown({
-          pointerId: transfer.pointerId,
-          clientX: transfer.clientX,
-          clientY: transfer.clientY,
-          preventDefault: () => {},
-        } as React.PointerEvent);
-        // The press began on an element in the other pane,
-        // so move/up may not target this area; forward them
-        // from the window while this drag lives. Forwarding
-        // is idempotent (deltas are computed from the drag
-        // start), so double delivery is harmless.
-        const forwardMove = (ev: PointerEvent) => {
-          if (dragRef.current?.pointerId === ev.pointerId) {
-            onPointerMoveRef.current(
-              ev as unknown as React.PointerEvent<HTMLDivElement>,
-            );
-          }
-        };
-        const forwardEnd = (ev: PointerEvent) => {
-          if (dragRef.current?.pointerId === ev.pointerId) {
-            onPointerEndRef.current(
-              ev as unknown as React.PointerEvent<HTMLDivElement>,
-            );
-          }
-        };
-        window.addEventListener("pointermove", forwardMove);
-        window.addEventListener("pointerup", forwardEnd);
-        window.addEventListener("pointercancel", forwardEnd);
-        initialCleanupRef.current = () => {
-          window.removeEventListener("pointermove", forwardMove);
-          window.removeEventListener("pointerup", forwardEnd);
-          window.removeEventListener("pointercancel", forwardEnd);
-        };
-      }
-    }
     props.onInitialConsumed?.();
-    // Runs once after load (+ split-tool layout); props are
-    // the mount-time transfer.
+    // Runs once after load; props are the mount-time
+    // transfer.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [loaded, doc, page, tool]);
+  }, [loaded, doc, page]);
 
   const currentDirty = dirty;
 

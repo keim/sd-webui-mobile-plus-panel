@@ -54,10 +54,9 @@ import {
 } from "./geometry";
 import { useProcessStore, type ToneValues } from "./process/store";
 import { ProcessPane } from "./process/ProcessPane";
-import { MangaPane, type MangaCurrentImage, type MangaImageCandidate, type MangaSplitDragTransfer } from "./manga/MangaPane";
+import { MangaPane, type MangaCurrentImage, type MangaImageCandidate } from "./manga/MangaPane";
 import { useImageZoom, type PageViewTransfer } from "./imageZoom";
 import {
-  adjacentSplitLines,
   isTreePanel,
   markLayerPixelEdited,
   replacePage,
@@ -68,7 +67,6 @@ import {
   type PanelGroup,
   type TextLayer,
   type EffectLinesLayer,
-  type ComputedSplitLine,
   effectSpecOf,
 } from "./manga/model";
 import { renderTextBitmap, textBitmapBBox } from "./manga/textRender";
@@ -1494,17 +1492,16 @@ export function App() {
     (processSource?.kind === "job" && processSource.jobId != null) ||
     (processSource?.kind === "upload" && processSource.uploadId != null);
 
-  // The process pane's top-right back button: with a
-  // modifying operation on record it asks whether to save
-  // first; otherwise it leaves directly.
-  // Back always lands on the Editor (main pane) — keim
-  // 2026-12-21. Manga panel editing still writes back /
-  // confirms exactly as before; only the destination is
-  // the Editor instead of the manga pane.
+  // The process pane's top-right back button (keim
+  // 2026-12-23): a manga panel edit returns to the manga
+  // pane with no save-confirm dialog — the same action as
+  // the bottom manga button (write-back, position and
+  // magnification kept). A generated-image edit returns
+  // to the Editor (main pane), asking whether to save
+  // first when a modifying operation is on record.
   function onProcessBackButton() {
     if (mangaEditRef.current) {
-      if (processModifiedRef.current) setExitConfirmOpen(true);
-      else void finishMangaPanelEdit(true, "editor");
+      openMangaPane();
     } else if (processModifiedRef.current) {
       setExitConfirmOpen(true);
     } else {
@@ -1519,8 +1516,8 @@ export function App() {
   // (keim 2026-12-21): a panel-group edit writes back to the
   // local document automatically (unsent indicator stays),
   // and a normal process visit is parked as-is and restored
-  // on the way back, modified or not. Only the back button
-  // (to the Editor) still confirms.
+  // on the way back, modified or not. Only the generated-
+  // image back button (to the Editor) still confirms.
   // The process pane's current page view as a transfer
   // (keim 2026-12-23): display scale (anchor scale x zoom)
   // and the screen position of the page origin, so the
@@ -1551,10 +1548,9 @@ export function App() {
 
   function openMangaPane() {
     if (mangaEditRef.current) {
-      // Plain return refits the page as before; only the
-      // split-point press hands the view over (keim
-      // 2026-12-23), so the drag can continue seamlessly.
-      void finishMangaPanelEdit(true, "manga");
+      // Return keeps the position and magnification (keim
+      // 2026-12-23): the current page view rides along.
+      void finishMangaPanelEdit(captureProcessView());
     } else {
       parkProcessVisit();
       switchTab("manga");
@@ -1729,12 +1725,6 @@ export function App() {
   }
   const [mangaEditActive, setMangaEditActive] = useState(false);
   const [mangaFrameLocked, setMangaFrameLocked] = useState(false);
-  // Adjacent split lines of the tree leaf being edited
-  // (keim 2026-12-23): shown as drag points in the process
-  // pane in place of the locked frame handles.
-  const [mangaSplitLines, setMangaSplitLines] = useState<
-    ComputedSplitLine[]
-  >([]);
   // Page view handed from the manga pane (keim 2026-12-23):
   // consumed by the display-anchor effect so the process
   // pane opens at the same position and magnification.
@@ -1743,7 +1733,6 @@ export function App() {
     docId: string;
     panelId: string;
     view?: PageViewTransfer;
-    splitDrag?: MangaSplitDragTransfer;
   } | null>(null);
 
   async function loadMangaLayerCanvas(
@@ -1922,9 +1911,6 @@ export function App() {
     };
     setMangaEditActive(true);
     setMangaFrameLocked(isTreePanel(page, panel.id));
-    setMangaSplitLines(
-      isTreePanel(page, panel.id) ? adjacentSplitLines(page, panel.id) : [],
-    );
     // Open at the manga pane's position and magnification
     // (keim 2026-12-23): the anchor effect consumes the
     // pending view instead of fitting the panel. Clearing
@@ -1959,29 +1945,22 @@ export function App() {
   }
 
   // Write the process layers back into the document (local
-  // only) and return to the manga pane. Discard skips the
-  // write-back; the document in IndexedDB is untouched.
-  async function finishMangaPanelEdit(
-    save: boolean,
-    dest: "editor" | "manga" = "editor",
-    opts?: {
-      view?: PageViewTransfer;
-      splitDrag?: MangaSplitDragTransfer;
-    },
-  ) {
+  // only) and return to the manga pane, keeping the
+  // position and magnification (keim 2026-12-23). No
+  // save-confirm dialog and no discard route: leaving a
+  // manga panel edit always writes back.
+  async function finishMangaPanelEdit(view?: PageViewTransfer) {
     const session = mangaEditRef.current;
     if (!session) return;
     mangaEditRef.current = null;
     setMangaEditActive(false);
     setMangaFrameLocked(false);
-    setMangaSplitLines([]);
     setMangaReturn({
       docId: session.doc.id,
       panelId: session.panel.id,
-      view: dest === "manga" ? opts?.view : undefined,
-      splitDrag: dest === "manga" ? opts?.splitDrag : undefined,
+      view,
     });
-    if (save) {
+    {
       stashActiveDrawLayer();
       const origin = panelOriginRef.current;
       const origById = new Map(session.panel.layers.map((l) => [l.id, l]));
@@ -2194,11 +2173,11 @@ export function App() {
       }
     }
     processModifiedRef.current = false;
-    // A parked normal visit survives the Editor landing too
+    // A parked normal visit survives the manga detour too
     // (keim 2026-12-21): it is restored when the process
     // pane is re-entered for the same source image, and
     // discarded when entered for a different one.
-    switchTab(dest);
+    switchTab("manga");
   }
   // The process pane's current image as a server reference
   // for "現在の画像から1コマ" document creation.
@@ -7612,7 +7591,14 @@ export function App() {
       // Process <-> manga via Android back follows the same
       // no-dialog rule as the capsule button: panel edits
       // write back automatically, normal visits park.
-      if (tabRef.current === "process" && st?.mpPane === "manga") {
+      if (
+        tabRef.current === "process" &&
+        (st?.mpPane === "manga" ||
+          (mangaEditRef.current && st?.mpPane !== "process"))
+      ) {
+        // A manga panel edit always returns to the manga
+        // pane with no dialog (keim 2026-12-23), whatever
+        // entry Android back lands on.
         historyPopRef.current = true;
         void Promise.resolve(openMangaPaneRef.current()).finally(() => {
           historyPopRef.current = false;
@@ -11833,7 +11819,7 @@ export function App() {
     </section>
   );
 
-  const processLogic = useProcessLogic({ activeLayerFrameQuad, activeTemplate, anyDrawLayerPainted, applySelectionMask, buildDofResultCanvas, cancelCropDrag, cancelDrawStrokeForPinch, cfg, clearCropSelection, clearDrawLongPress, composedNegative, compositeDrawLayers, cropLayerImage, cropPolygonBBox, cutoutFrameQuad, detectFaces, detentTranslation, discardDrawPreview, drawHasPaint, drawInactiveLayerData, editorImageName, endEyedropper, ensurePanelCapacity, estimateDepth, exportPanelComposite, extractCropStored, extractSelectionMaskStored, inpaintPrompt, inpaintingFill, insertResultLayerAboveActive, insertStoredLayerAboveActive, invalidateOutline, lamaInpaint, loadDrawLayerToCanvas, makeDrawThumb, markProcessModified, markSettingsImmediate, maskBlur, maskMode, noteActiveDrawLayerPainted, onExitCropTool, outlineCanvasFromBand, paintActiveOutline, paintLayerWithOutline, paintUpperDrawLayers, processZoom, prompt, queryClient, rebuildDrawComposites, removeBg, renderCropOverlay, renderDofOverlay, renderDrawBBoxOverlay, sampleDofDepth, sampler, scheduler, sdInpaint, setDofFocalBoth, setMaskBlur, setMaskMode, showCropNotice, stashActiveDrawLayer, steps, storedFromAlphaCanvas, stylePromptTemplate, syncDrawLayerUI, templateValues, traceCropPath });
+  const processLogic = useProcessLogic({ isMangaPanelEdit: () => !!mangaEditRef.current, openMangaPane, activeLayerFrameQuad, activeTemplate, anyDrawLayerPainted, applySelectionMask, buildDofResultCanvas, cancelCropDrag, cancelDrawStrokeForPinch, cfg, clearCropSelection, clearDrawLongPress, composedNegative, compositeDrawLayers, cropLayerImage, cropPolygonBBox, cutoutFrameQuad, detectFaces, detentTranslation, discardDrawPreview, drawHasPaint, drawInactiveLayerData, editorImageName, endEyedropper, ensurePanelCapacity, estimateDepth, exportPanelComposite, extractCropStored, extractSelectionMaskStored, inpaintPrompt, inpaintingFill, insertResultLayerAboveActive, insertStoredLayerAboveActive, invalidateOutline, lamaInpaint, loadDrawLayerToCanvas, makeDrawThumb, markProcessModified, markSettingsImmediate, maskBlur, maskMode, noteActiveDrawLayerPainted, onExitCropTool, outlineCanvasFromBand, paintActiveOutline, paintLayerWithOutline, paintUpperDrawLayers, processZoom, prompt, queryClient, rebuildDrawComposites, removeBg, renderCropOverlay, renderDofOverlay, renderDrawBBoxOverlay, sampleDofDepth, sampler, scheduler, sdInpaint, setDofFocalBoth, setMaskBlur, setMaskMode, showCropNotice, stashActiveDrawLayer, steps, storedFromAlphaCanvas, stylePromptTemplate, syncDrawLayerUI, templateValues, traceCropPath });
   return (
     <div
       className="grid overflow-hidden bg-[var(--bg)] text-[var(--text)]"
@@ -12755,7 +12741,7 @@ export function App() {
           </section>
         )}
 
-        {tab === "process" && <ProcessPane ctx={{ logic: processLogic, createEditedJob, editorCanSaveEdited: editorCanSaveEdited && !mangaEditActive, mangaEdit: mangaEditActive ? { save: () => void finishMangaPanelEdit(true, "editor"), discard: () => void finishMangaPanelEdit(false, "editor"), frameLocked: mangaFrameLocked, splitLines: mangaSplitLines, onSplitPointDown: (nodeId: string, kind: "line" | "rotate", e: React.PointerEvent) => { void finishMangaPanelEdit(true, "manga", { view: captureProcessView(), splitDrag: { nodeId, kind, pointerId: e.pointerId, clientX: e.clientX, clientY: e.clientY } }); } } : null, editorSource, ensurePanelCapacity, estimateDepth, imageNamePlate, inpaintPrompt, lamaInpaint, onProcessBackButton, openMangaPane, processZoom, removeBg, saveEditedFromProcessPane, archiveProcessPage: () => void archiveProcessPage(), sdInpaint, switchTab, prompt, setTextTarget }} />}
+        {tab === "process" && <ProcessPane ctx={{ logic: processLogic, createEditedJob, editorCanSaveEdited: editorCanSaveEdited && !mangaEditActive, mangaEdit: mangaEditActive ? { frameLocked: mangaFrameLocked } : null, editorSource, ensurePanelCapacity, estimateDepth, imageNamePlate, inpaintPrompt, lamaInpaint, onProcessBackButton, openMangaPane, processZoom, removeBg, saveEditedFromProcessPane, archiveProcessPage: () => void archiveProcessPage(), sdInpaint, switchTab, prompt, setTextTarget }} />}
         {tab === "manga" && (
           <MangaPane
             onBack={closeMangaPaneToEditor}
@@ -12765,7 +12751,6 @@ export function App() {
             initialDocId={mangaReturn?.docId ?? null}
             initialPanelId={mangaReturn?.panelId ?? null}
             initialView={mangaReturn?.view ?? null}
-            initialSplitDrag={mangaReturn?.splitDrag ?? null}
             onInitialConsumed={() => setMangaReturn(null)}
           />
         )}

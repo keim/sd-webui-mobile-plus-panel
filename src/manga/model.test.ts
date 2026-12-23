@@ -29,7 +29,6 @@ import {
   pageSettingsOf,
   percentOfLongSide,
   templatePanels,
-  adjacentSplitLines,
   applyBleedToQuad,
   clampSplitParams,
   computeSplitTree,
@@ -772,24 +771,6 @@ describe("split tree (keim 2026-12-22)", () => {
     const before = topPanels.map((p) => p.frame.points);
     expect(a![1]!.x).not.toBe(before[0]![1]!.x);
     expect(b![0]!.x).not.toBe(before[1]![0]!.x);
-  });
-
-  it("adjacent split lines are the leaf's ancestor splits", () => {
-    const { ids, page } = treePage();
-    const split = splitLeafInPage(page, page.panels[0]!.id, "vertical", ids);
-    // Top leaves border both the root horizontal split and
-    // the new vertical one; the bottom leaf only the root.
-    const top = split.panels.filter((p) => frameBBox(p.frame).minY === 192);
-    const bottom = split.panels.find(
-      (p) => frameBBox(p.frame).minY > 192,
-    )!;
-    for (const p of top) {
-      expect(
-        adjacentSplitLines(split, p.id).map((l) => l.dir).sort(),
-      ).toEqual(["horizontal", "vertical"]);
-    }
-    expect(adjacentSplitLines(split, bottom.id)).toHaveLength(1);
-    expect(adjacentSplitLines(split, "no-such-panel")).toEqual([]);
   });
 
   it("merge keeps every layer and refuses over the cap", () => {

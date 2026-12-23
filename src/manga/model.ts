@@ -1619,30 +1619,6 @@ export function readingOrderOf(page: MangaPage): Map<string, number> {
   );
 }
 
-// Split lines adjacent to a tree leaf (keim 2026-12-23):
-// the ancestor split nodes bounding the leaf's region.
-// The process pane shows their drag points in place of the
-// locked frame handles; pressing one returns to the manga
-// pane as that line's pointerdown.
-export function adjacentSplitLines(
-  page: MangaPage,
-  panelId: string,
-): ComputedSplitLine[] {
-  if (!page.splitTree) return [];
-  const ancestorIds: string[] = [];
-  const walk = (tree: SplitTree): boolean => {
-    if (tree.kind === "leaf") return tree.panelId === panelId;
-    if (walk(tree.first) || walk(tree.second)) {
-      ancestorIds.push(tree.id);
-      return true;
-    }
-    return false;
-  };
-  if (!walk(page.splitTree)) return [];
-  const wanted = new Set(ancestorIds);
-  return computeSplitTree(page).lines.filter((l) => wanted.has(l.nodeId));
-}
-
 // Re-materialize leaf panels from the tree (frames, style,
 // main draw layer, array order leaves-then-free). Free
 // panels pass through with their background / foreground
