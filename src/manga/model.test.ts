@@ -14,6 +14,9 @@ import {
   createTextLayer,
   duplicatePanel,
   frameBBox,
+  frameWidthOf,
+  gapForDirection,
+  setPanelFrameWidth,
   isServerReferenceLayer,
   markLayerPixelEdited,
   panelAtPoint,
@@ -385,25 +388,36 @@ describe("page settings (keim 2026-12-22)", () => {
     expect(percentOfLongSide(1700, 2400, 8)).toBe(192);
     expect(percentOfLongSide(1700, 2400, 2)).toBe(48);
     expect(percentOfLongSide(2400, 1700, 8)).toBe(192);
+    // Defaults (keim 2026-12-23): margin 8%, vertical gap
+    // 2% (48), horizontal gap 0.8% (19), frame width 10px.
     expect(defaultPageSettings(1700, 2400)).toEqual({
       marginPx: 192,
-      gapPx: 48,
-      frameWidthPx: 4,
-    });
-    expect(defaultPageSettings(1700, 2400, 5, 4, 10)).toEqual({
-      marginPx: 120,
-      gapPx: 96,
+      gapVerticalPx: 48,
+      gapHorizontalPx: 19,
       frameWidthPx: 10,
     });
+    expect(defaultPageSettings(1700, 2400, 5, 4, 1, 10)).toEqual({
+      marginPx: 120,
+      gapVerticalPx: 96,
+      gapHorizontalPx: 24,
+      frameWidthPx: 10,
+    });
+    const settings = defaultPageSettings(1700, 2400);
+    // 左右分割 (vertical cut) uses the horizontal gap,
+    // 上下分割 (horizontal cut) the vertical gap.
+    expect(gapForDirection(settings, "vertical")).toBe(19);
+    expect(gapForDirection(settings, "horizontal")).toBe(48);
   });
 
   it("createDocument stores px settings from the spec", () => {
     const doc = createDocument("t", seqIds(), 1, {
       width: 1700, height: 2400, template: "one",
-      marginPercent: 5, gapPercent: 4, frameWidthPx: 10,
+      marginPercent: 5, gapVerticalPercent: 4,
+      gapHorizontalPercent: 1, frameWidthPx: 10,
     });
     expect(doc.pages[0]?.settings).toEqual({
-      marginPx: 120, gapPx: 96, frameWidthPx: 10,
+      marginPx: 120, gapVerticalPx: 96, gapHorizontalPx: 24,
+      frameWidthPx: 10,
     });
   });
 
@@ -415,7 +429,8 @@ describe("page settings (keim 2026-12-22)", () => {
     };
     const migrated = migrateDocument(legacy as typeof doc);
     expect(migrated.pages[0]?.settings).toEqual({
-      marginPx: 192, gapPx: 48, frameWidthPx: 4,
+      marginPx: 192, gapVerticalPx: 48, gapHorizontalPx: 19,
+      frameWidthPx: 10,
     });
     expect(pageSettingsOf(migrated.pages[0]!)).toEqual(
       migrated.pages[0]?.settings,
@@ -465,14 +480,35 @@ describe("page settings (keim 2026-12-22)", () => {
     const ids = seqIds();
     const doc = createDocument("t", ids, 0, {
       width: 1700, height: 2400, template: "one",
-      marginPercent: 8, gapPercent: 2, frameWidthPx: 4,
+      marginPercent: 8, gapVerticalPercent: 2,
+      gapHorizontalPercent: 0.8, frameWidthPx: 10,
     });
     const page = doc.pages[0]!;
+    // 上下分割: vertical gap 2% of 2400 = 48.
     const next = splitPanelInPage(page, page.panels[0]!.id, "horizontal", ids);
     const gap =
       frameBBox(next.panels[1]!.frame).minY -
       frameBBox(next.panels[0]!.frame).maxY;
     expect(gap).toBe(48);
+    // 左右分割: horizontal gap 0.8% of 2400 = 19.
+    const side = splitPanelInPage(page, page.panels[0]!.id, "vertical", ids);
+    const sideGap =
+      frameBBox(side.panels[1]!.frame).minX -
+      frameBBox(side.panels[0]!.frame).maxX;
+    expect(sideGap).toBe(19);
+  });
+
+  it("legacy single gapPx copies to both directions", () => {
+    const doc = createDocument("t", seqIds(), 1);
+    const legacy = JSON.parse(JSON.stringify(doc)) as typeof doc;
+    (legacy.pages[0] as { settings: unknown }).settings = {
+      marginPx: 100, gapPx: 30, frameWidthPx: 4,
+    };
+    const migrated = migrateDocument(legacy);
+    expect(migrated.pages[0]?.settings).toEqual({
+      marginPx: 100, gapVerticalPx: 30, gapHorizontalPx: 30,
+      frameWidthPx: 4,
+    });
   });
 });
 
@@ -481,7 +517,7 @@ describe("split tree (keim 2026-12-22)", () => {
     const ids = seqIds();
     const doc = createDocument("t", ids, 0, {
       width: 1700, height: 2400, template: "split22",
-      marginPercent: 8, gapPercent: 2, frameWidthPx: 4,
+      marginPercent: 8, gapVerticalPercent: 2, gapHorizontalPercent: 0.8, frameWidthPx: 10,
     });
     return { ids, page: doc.pages[0]! };
   };
@@ -529,7 +565,8 @@ describe("split tree (keim 2026-12-22)", () => {
     // Gap between the halves is the page gap setting.
     const gap =
       frameBBox(right.frame).minX - frameBBox(left.frame).maxX;
-    expect(gap).toBe(48);
+    // 左右分割 gap = horizontal 0.8% of 2400 = 19 (keim 2026-12-23).
+    expect(gap).toBe(19);
   });
 
   it("angle clamps to quadrilateral children (dynamic limit)", () => {
@@ -702,7 +739,10 @@ describe("split tree (keim 2026-12-22)", () => {
     });
     const resynced = syncSplitTree({
       ...page,
-      settings: { marginPx: 100, gapPx: 20, frameWidthPx: 4 },
+      settings: {
+        marginPx: 100, gapVerticalPx: 20, gapHorizontalPx: 20,
+        frameWidthPx: 4,
+      },
     });
     expect(frameBBox(resynced.panels[0]!.frame).minX).toBe(100);
     const gap =
@@ -745,5 +785,85 @@ describe("split tree (keim 2026-12-22)", () => {
     if (tree?.kind === "split" && tree.first.kind === "leaf") {
       expect(tree.first.style).toBe("normal");
     }
+  });
+});
+
+describe("per-item gap / frame width (keim 2026-12-23)", () => {
+  const treePage = () => {
+    const ids = seqIds();
+    const doc = createDocument("t", ids, 0, {
+      width: 1700, height: 2400, template: "split22",
+      marginPercent: 8, gapVerticalPercent: 2,
+      gapHorizontalPercent: 0.8, frameWidthPx: 10,
+    });
+    return { ids, page: doc.pages[0]! };
+  };
+
+  it("split line gap override beats the page default, null clears", () => {
+    const { page } = treePage();
+    const line = computeSplitTree(page).lines[0]!;
+    expect(line.gapPx).toBe(48);
+    expect(line.gapOverridden).toBe(false);
+    const widened = updateSplitNode(page, line.nodeId, { gapPx: 100 });
+    const gap =
+      frameBBox(widened.panels[1]!.frame).minY -
+      frameBBox(widened.panels[0]!.frame).maxY;
+    expect(gap).toBe(100);
+    expect(computeSplitTree(widened).lines[0]?.gapOverridden).toBe(true);
+    // Page settings change does not move an overridden line.
+    const resynced = syncSplitTree({
+      ...widened,
+      settings: {
+        marginPx: 192, gapVerticalPx: 20, gapHorizontalPx: 20,
+        frameWidthPx: 10,
+      },
+    });
+    expect(
+      frameBBox(resynced.panels[1]!.frame).minY -
+        frameBBox(resynced.panels[0]!.frame).maxY,
+    ).toBe(100);
+    const cleared = updateSplitNode(widened, line.nodeId, { gapPx: null });
+    expect(
+      frameBBox(cleared.panels[1]!.frame).minY -
+        frameBBox(cleared.panels[0]!.frame).maxY,
+    ).toBe(48);
+  });
+
+  it("directional page gaps apply per split direction in the tree", () => {
+    const { ids, page } = treePage();
+    const split = splitLeafInPage(page, page.panels[0]!.id, "vertical", ids);
+    const topRow = split.panels.filter(
+      (p) => frameBBox(p.frame).minY === 192,
+    );
+    const [left, right] = [...topRow].sort(
+      (a, b) => frameBBox(a.frame).minX - frameBBox(b.frame).minX,
+    );
+    // 左右分割 gap = horizontal 0.8% = 19.
+    expect(frameBBox(right!.frame).minX - frameBBox(left!.frame).maxX).toBe(19);
+  });
+
+  it("per-panel frame width override, leaf and free, null clears", () => {
+    const { page } = treePage();
+    const panel = page.panels[0]!;
+    expect(frameWidthOf(page, panel)).toBe(10);
+    const thick = setPanelFrameWidth(page, panel.id, 24);
+    const thickPanel = thick.panels.find((p) => p.id === panel.id)!;
+    expect(frameWidthOf(thick, thickPanel)).toBe(24);
+    // Survives a resync (held on the leaf).
+    const resynced = syncSplitTree(thick);
+    expect(
+      frameWidthOf(resynced, resynced.panels.find((p) => p.id === panel.id)!),
+    ).toBe(24);
+    const cleared = setPanelFrameWidth(thick, panel.id, null);
+    expect(
+      frameWidthOf(cleared, cleared.panels.find((p) => p.id === panel.id)!),
+    ).toBe(10);
+    // Free panel carries it on the frame.
+    const free = createPanel({ minX: 0, minY: 0, maxX: 100, maxY: 100 }, seqIds());
+    const withFree = { ...page, panels: [...page.panels, free] };
+    const freeThick = setPanelFrameWidth(withFree, free.id, 3);
+    expect(
+      frameWidthOf(freeThick, freeThick.panels.find((p) => p.id === free.id)!),
+    ).toBe(3);
   });
 });

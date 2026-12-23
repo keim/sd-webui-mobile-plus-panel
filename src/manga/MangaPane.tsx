@@ -36,7 +36,9 @@ import {
   duplicateLayer,
   duplicatePanel,
   frameBBox,
+  frameWidthOf,
   pageSettingsOf,
+  setPanelFrameWidth,
   computeSplitTree,
   isTreePanel,
   mergeSplitInPage,
@@ -261,7 +263,7 @@ async function renderPageExport(
       });
       ctx.closePath();
       ctx.strokeStyle = "#000000";
-      ctx.lineWidth = pageSettingsOf(page).frameWidthPx;
+      ctx.lineWidth = frameWidthOf(page, panel);
       if (ctx.lineWidth > 0) ctx.stroke();
     }
   }
@@ -309,7 +311,10 @@ type NewPageSettings = {
   aspectLabel: string | null;
   template: NewPageTemplate;
   marginPercent: string;
-  gapPercent: string;
+  // Directional panel gaps (keim 2026-12-23): vertical =
+  // between upper/lower panels, horizontal = left/right.
+  gapVerticalPercent: string;
+  gapHorizontalPercent: string;
   frameWidthPx: string;
 };
 const NEW_PAGE_SETTINGS_DEFAULT: NewPageSettings = {
@@ -319,15 +324,26 @@ const NEW_PAGE_SETTINGS_DEFAULT: NewPageSettings = {
   aspectLabel: MANGA_DEFAULT_ASPECT_LABEL,
   template: "none",
   marginPercent: "8",
-  gapPercent: "2",
-  frameWidthPx: "4",
+  gapVerticalPercent: "2",
+  gapHorizontalPercent: "0.8",
+  frameWidthPx: "10",
 };
 function loadNewPageSettings(): NewPageSettings {
   try {
     const raw = window.localStorage.getItem(NEW_PAGE_SETTINGS_KEY);
     if (!raw) return NEW_PAGE_SETTINGS_DEFAULT;
-    const parsed = JSON.parse(raw) as Partial<NewPageSettings>;
-    return { ...NEW_PAGE_SETTINGS_DEFAULT, ...parsed };
+    const parsed = JSON.parse(raw) as Partial<NewPageSettings> & {
+      // Legacy single gap (pre-2026-12-23) copies to both.
+      gapPercent?: string;
+    };
+    const { gapPercent: legacyGap, ...rest } = parsed;
+    return {
+      ...NEW_PAGE_SETTINGS_DEFAULT,
+      ...(legacyGap !== undefined
+        ? { gapVerticalPercent: legacyGap, gapHorizontalPercent: legacyGap }
+        : {}),
+      ...rest,
+    };
   } catch {
     return NEW_PAGE_SETTINGS_DEFAULT;
   }
@@ -338,6 +354,71 @@ function saveNewPageSettings(settings: NewPageSettings): void {
   } catch {
     // Storage unavailable: defaults simply do not persist.
   }
+}
+
+// Per-item px override input (keim 2026-12-23): shows the
+// effective value (override or page default); typing a
+// number sets the override, the 既定 button clears it back
+// to the page default. Local text state so the field can
+// be emptied while typing.
+function OverrideInput(props: {
+  label: string;
+  ariaLabel: string;
+  resetAriaLabel: string;
+  value: number | null;
+  overridden: boolean;
+  selectionKey: string | null;
+  onApply: (value: number | null) => void;
+}) {
+  const [text, setText] = useState("");
+  const focusedRef = useRef(false);
+  useEffect(() => {
+    if (!focusedRef.current) {
+      setText(props.value === null ? "" : String(props.value));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [props.value, props.selectionKey]);
+  const disabled = props.value === null;
+  return (
+    <div className="flex items-end justify-center gap-1 px-1 py-1">
+      <label className="flex flex-col items-start gap-0.5 text-[var(--text)]">
+        <span className="text-[10px] leading-none">{props.label}</span>
+        <span className="flex items-center gap-1 text-sm">
+          <input
+            type="number"
+            inputMode="numeric"
+            aria-label={props.ariaLabel}
+            disabled={disabled}
+            value={text}
+            onFocus={() => { focusedRef.current = true; }}
+            onBlur={() => {
+              focusedRef.current = false;
+              setText(props.value === null ? "" : String(props.value));
+            }}
+            onChange={(e) => {
+              setText(e.target.value);
+              const v = Number(e.target.value);
+              if (e.target.value.trim() !== "" && Number.isFinite(v) && v >= 0) {
+                props.onApply(Math.round(v));
+              }
+            }}
+            className="h-7 w-16 border border-[var(--border)] bg-[var(--surface)] px-2 py-0 text-center text-base leading-none text-[var(--text)] rounded-[var(--radius)] disabled:opacity-40"
+          />
+          px
+        </span>
+      </label>
+      <button
+        type="button"
+        aria-label={props.resetAriaLabel}
+        disabled={disabled || !props.overridden}
+        onClick={() => props.onApply(null)}
+        className="flex items-center justify-center px-1 text-[10px] font-semibold disabled:opacity-40"
+        style={{ minHeight: "1.75rem" }}
+      >
+        既定
+      </button>
+    </div>
+  );
 }
 
 export function MangaPane(props: {
@@ -353,8 +434,23 @@ export function MangaPane(props: {
   const [dirty, setDirty] = useState(true);
   const uploadedAssetIdsRef = useRef<string[]>([]);
   const [doc, setDoc] = useState<MangaDocument | null>(null);
-  const [selectedPanelId, setSelectedPanelId] = useState<string | null>(null);
-  const [selectedSplitId, setSelectedSplitId] = useState<string | null>(null);
+  const [selectedPanelId, setSelectedPanelIdState] = useState<string | null>(null);
+  const [selectedSplitId, setSelectedSplitIdState] = useState<string | null>(null);
+  // Exclusive selection (keim 2026-12-23): a split line and
+  // a panel are never selected at once; tapping outside both
+  // panels and drag points clears the selection.
+  const setSelectedPanelId = (id: string | null) => {
+    setSelectedPanelIdState(id);
+    if (id !== null) setSelectedSplitIdState(null);
+  };
+  const setSelectedSplitId = (id: string | null) => {
+    setSelectedSplitIdState(id);
+    if (id !== null) setSelectedPanelIdState(null);
+  };
+  const clearSelection = () => {
+    setSelectedPanelIdState(null);
+    setSelectedSplitIdState(null);
+  };
   const [pageIndex, setPageIndex] = useState(0);
   // Bottom capsule tool (keim 2026-12-22): same exclusive
   // toggle format as the process pane's bottom capsule.
@@ -372,7 +468,8 @@ export function MangaPane(props: {
   const newAspectLabel = newPageSettings.aspectLabel;
   const newTemplate = newPageSettings.template;
   const newMarginText = newPageSettings.marginPercent;
-  const newGapText = newPageSettings.gapPercent;
+  const newGapVerticalText = newPageSettings.gapVerticalPercent;
+  const newGapHorizontalText = newPageSettings.gapHorizontalPercent;
   const newFrameWidthText = newPageSettings.frameWidthPx;
   const updateNewPageSettings = (patch: Partial<NewPageSettings>) => {
     setNewPageSettings((prev) => {
@@ -391,7 +488,10 @@ export function MangaPane(props: {
     updateNewPageSettings({ template: v });
   const setNewMarginText = (v: string) =>
     updateNewPageSettings({ marginPercent: v });
-  const setNewGapText = (v: string) => updateNewPageSettings({ gapPercent: v });
+  const setNewGapVerticalText = (v: string) =>
+    updateNewPageSettings({ gapVerticalPercent: v });
+  const setNewGapHorizontalText = (v: string) =>
+    updateNewPageSettings({ gapHorizontalPercent: v });
   const setNewFrameWidthText = (v: string) =>
     updateNewPageSettings({ frameWidthPx: v });
   // Zoom-area size, measured so the page SVG box matches the
@@ -642,11 +742,13 @@ export function MangaPane(props: {
     const width = Math.round(Number(newWidthText));
     const height = Math.round(Number(newHeightText));
     const marginPercent = Number(newMarginText);
-    const gapPercent = Number(newGapText);
+    const gapVerticalPercent = Number(newGapVerticalText);
+    const gapHorizontalPercent = Number(newGapHorizontalText);
     const frameWidthPx = Number(newFrameWidthText);
     if (!Number.isFinite(width) || !Number.isFinite(height) || width < 20 || height < 20) return;
     if (!(marginPercent >= 0 && marginPercent <= 40)) return;
-    if (!(gapPercent >= 0 && gapPercent <= 40)) return;
+    if (!(gapVerticalPercent >= 0 && gapVerticalPercent <= 40)) return;
+    if (!(gapHorizontalPercent >= 0 && gapHorizontalPercent <= 40)) return;
     if (!(frameWidthPx >= 0 && frameWidthPx <= 64)) return;
     // Unarchived-change confirmation stays, applied at the
     // modal's create action; cancelling it keeps the modal
@@ -657,7 +759,8 @@ export function MangaPane(props: {
       height,
       template: newTemplate,
       marginPercent,
-      gapPercent,
+      gapVerticalPercent,
+      gapHorizontalPercent,
       frameWidthPx,
     });
     setPageIndex(0);
@@ -962,7 +1065,9 @@ export function MangaPane(props: {
         armed: false,
       };
     } else {
-      setSelectedPanelId(null);
+      // Outside panels and drag points: no selection
+      // (keim 2026-12-23).
+      clearSelection();
       return;
     }
     try {
@@ -1208,7 +1313,7 @@ export function MangaPane(props: {
     if (!prev || !doc) return;
     redoStackRef.current.push(JSON.stringify(doc));
     setDoc(JSON.parse(prev) as MangaDocument);
-    setSelectedPanelId(null);
+    clearSelection();
     setHistoryTick((t) => t + 1);
   };
   const redo = () => {
@@ -1216,7 +1321,7 @@ export function MangaPane(props: {
     if (!next || !doc) return;
     undoStackRef.current.push(JSON.stringify(doc));
     setDoc(JSON.parse(next) as MangaDocument);
-    setSelectedPanelId(null);
+    clearSelection();
     setHistoryTick((t) => t + 1);
   };
 
@@ -1225,7 +1330,7 @@ export function MangaPane(props: {
       const { doc: imported, warnings } = importGenerationJson(importText);
       setDoc(imported);
       setPageIndex(0);
-      setSelectedPanelId(null);
+      clearSelection();
       setTool(null);
       setImportText("");
       setImportMessage(
@@ -1428,8 +1533,8 @@ export function MangaPane(props: {
                     }
                     strokeWidth={
                       selected
-                        ? Math.max(pageSettingsOf(page).frameWidthPx * 2, 2)
-                        : pageSettingsOf(page).frameWidthPx
+                        ? Math.max(frameWidthOf(page, panel) * 2, 2)
+                        : frameWidthOf(page, panel)
                     }
                   />
                 </g>
@@ -1513,7 +1618,7 @@ export function MangaPane(props: {
                       y1={line.a.y}
                       x2={line.b.x}
                       y2={line.b.y}
-                      stroke="var(--accent)"
+                      stroke={selectedLine ? "#ff0000" : "var(--accent)"}
                       strokeOpacity={selectedLine ? 1 : 0.5}
                       strokeWidth={
                         (selectedLine ? 4 : 2.5) / Math.max(scale, 0.01)
@@ -1536,7 +1641,7 @@ export function MangaPane(props: {
                       cx={line.center.x}
                       cy={line.center.y}
                       r={handleVisible / (selectedLine ? 2 : 4)}
-                      fill="var(--accent)"
+                      fill={selectedLine ? "#ff0000" : "var(--accent)"}
                       stroke="#ffffff"
                       strokeWidth={2 / Math.max(scale, 0.01)}
                       pointerEvents="none"
@@ -1554,8 +1659,8 @@ export function MangaPane(props: {
                       cx={handle.x}
                       cy={handle.y}
                       r={handleVisible / (selectedLine ? 2 : 4)}
-                      fill="#ffffff"
-                      stroke="var(--accent)"
+                      fill={selectedLine ? "#ff0000" : "#ffffff"}
+                      stroke={selectedLine ? "#ff0000" : "var(--accent)"}
                       strokeWidth={2.5 / Math.max(scale, 0.01)}
                       pointerEvents="none"
                     />
@@ -1665,7 +1770,7 @@ export function MangaPane(props: {
               type="button"
               aria-label="前のページ"
               disabled={pageIndex <= 0}
-              onClick={() => { setPageIndex((i) => Math.max(0, i - 1)); setSelectedPanelId(null); }}
+              onClick={() => { setPageIndex((i) => Math.max(0, i - 1)); clearSelection(); }}
               className={toolbarButton}
               style={{ height: "2.75rem", minHeight: "2.75rem" }}
             >
@@ -1678,7 +1783,7 @@ export function MangaPane(props: {
               type="button"
               aria-label="次のページ"
               disabled={pageIndex >= doc.pages.length - 1}
-              onClick={() => { setPageIndex((i) => i + 1); setSelectedPanelId(null); }}
+              onClick={() => { setPageIndex((i) => i + 1); clearSelection(); }}
               className={toolbarButton}
               style={{ height: "2.75rem", minHeight: "2.75rem" }}
             >
@@ -1741,8 +1846,9 @@ export function MangaPane(props: {
             aria-label="コマ分割パネル"
             style={{ bottom: "4.25rem" }}
           >
-            {/* Split popup (keim 2026-12-22): upper row
-                縦分割 / 横分割 / 分割解除 / コマ削除, lower row
+            {/* Split popup (keim 2026-12-22, labels renamed
+                2026-12-23): upper row
+                左右分割 / 上下分割 / 分割解除 / コマ削除, lower row
                 断ち切り上・下・左・右 / 枠 (toggle). Every
                 button is icon + label at the process popup
                 size (3.25rem rows). The popup stays open
@@ -1750,9 +1856,9 @@ export function MangaPane(props: {
             <div className="grid" style={{ gridTemplateColumns: "repeat(4, 1fr)" }}>
               {(
                 [
-                  ["コマを縦分割", "縦分割", "M4 4h16v16H4zM12 4v16", !selectedPanel,
+                  ["コマを左右分割", "左右分割", "M4 4h16v16H4zM12 4v16", !selectedPanel,
                     () => void splitSelectedPanel("vertical")],
-                  ["コマを横分割", "横分割", "M4 4h16v16H4zM4 12h16", !selectedPanel,
+                  ["コマを上下分割", "上下分割", "M4 4h16v16H4zM4 12h16", !selectedPanel,
                     () => void splitSelectedPanel("horizontal")],
                   ["分割解除", "分割解除",
                     "M4 4h16v16H4zM9 9l3 3-3 3M15 9l-3 3 3 3", !selectedSplitId,
@@ -1848,6 +1954,45 @@ export function MangaPane(props: {
                   </button>
                 );
               })()}
+            </div>
+            {/* Per-item overrides (keim 2026-12-23): gap of
+                the selected split line / frame width of the
+                selected panel, px, page settings as default. */}
+            <div className="grid" style={{ gridTemplateColumns: "1fr 1fr" }}>
+              {(() => {
+                const line =
+                  page?.splitTree && selectedSplitId
+                    ? computeSplitTree(page).lines.find(
+                        (l) => l.nodeId === selectedSplitId,
+                      )
+                    : undefined;
+                return (
+                  <OverrideInput
+                    label="分割線のコマ間隔"
+                    ariaLabel="分割線のコマ間隔ピクセル"
+                    resetAriaLabel="分割線のコマ間隔を既定に戻す"
+                    value={line ? line.gapPx : null}
+                    overridden={!!line?.gapOverridden}
+                    selectionKey={selectedSplitId}
+                    onApply={(v) =>
+                      page && selectedSplitId &&
+                      updatePage(updateSplitNode(page, selectedSplitId, { gapPx: v }))
+                    }
+                  />
+                );
+              })()}
+              <OverrideInput
+                label="コマの枠線幅"
+                ariaLabel="コマの枠線幅ピクセル"
+                resetAriaLabel="コマの枠線幅を既定に戻す"
+                value={page && selectedPanel ? frameWidthOf(page, selectedPanel) : null}
+                overridden={selectedPanel?.frame.widthPx !== undefined}
+                selectionKey={selectedPanelId}
+                onApply={(v) =>
+                  page && selectedPanel &&
+                  updatePage(setPanelFrameWidth(page, selectedPanel.id, v))
+                }
+              />
             </div>
           </div>
         )}
@@ -2163,49 +2308,32 @@ export function MangaPane(props: {
                 </button>
               ))}
             </div>
-            <div className="flex items-end justify-center gap-4">
-              <label className="flex flex-col items-start gap-0.5 text-[var(--text)]">
-                <span className="text-[10px] leading-none">余白</span>
-                <span className="flex items-center gap-1 text-sm">
-                  <input
-                    type="number"
-                    inputMode="decimal"
-                    aria-label="余白パーセント"
-                    value={newMarginText}
-                    onChange={(e) => setNewMarginText(e.target.value)}
-                    className="h-7 w-16 border border-[var(--border)] bg-[var(--surface)] px-2 py-0 text-center text-base leading-none text-[var(--text)] rounded-[var(--radius)]"
-                  />
-                  %
-                </span>
-              </label>
-              <label className="flex flex-col items-start gap-0.5 text-[var(--text)]">
-                <span className="text-[10px] leading-none">コマ間隔</span>
-                <span className="flex items-center gap-1 text-sm">
-                  <input
-                    type="number"
-                    inputMode="decimal"
-                    aria-label="コマ間隔パーセント"
-                    value={newGapText}
-                    onChange={(e) => setNewGapText(e.target.value)}
-                    className="h-7 w-16 border border-[var(--border)] bg-[var(--surface)] px-2 py-0 text-center text-base leading-none text-[var(--text)] rounded-[var(--radius)]"
-                  />
-                  %
-                </span>
-              </label>
-              <label className="flex flex-col items-start gap-0.5 text-[var(--text)]">
-                <span className="text-[10px] leading-none">枠線幅</span>
-                <span className="flex items-center gap-1 text-sm">
-                  <input
-                    type="number"
-                    inputMode="numeric"
-                    aria-label="枠線幅ピクセル"
-                    value={newFrameWidthText}
-                    onChange={(e) => setNewFrameWidthText(e.target.value)}
-                    className="h-7 w-16 border border-[var(--border)] bg-[var(--surface)] px-2 py-0 text-center text-base leading-none text-[var(--text)] rounded-[var(--radius)]"
-                  />
-                  px
-                </span>
-              </label>
+            {/* Margin row, 4 columns (keim 2026-12-23):
+                余白 / コマ間縦 / コマ間横 / 枠線幅. */}
+            <div className="grid grid-cols-4 gap-1">
+              {(
+                [
+                  ["余白", "余白パーセント", newMarginText, setNewMarginText, "%", "decimal"],
+                  ["コマ間縦", "コマ間縦パーセント", newGapVerticalText, setNewGapVerticalText, "%", "decimal"],
+                  ["コマ間横", "コマ間横パーセント", newGapHorizontalText, setNewGapHorizontalText, "%", "decimal"],
+                  ["枠線幅", "枠線幅ピクセル", newFrameWidthText, setNewFrameWidthText, "px", "numeric"],
+                ] as [string, string, string, (v: string) => void, string, string][]
+              ).map(([label, ariaLabel, value, setter, unit, inputMode]) => (
+                <label key={ariaLabel} className="flex flex-col items-start gap-0.5 text-[var(--text)]">
+                  <span className="text-[10px] leading-none">{label}</span>
+                  <span className="flex items-center gap-1 text-sm">
+                    <input
+                      type="number"
+                      inputMode={inputMode as "decimal" | "numeric"}
+                      aria-label={ariaLabel}
+                      value={value}
+                      onChange={(e) => setter(e.target.value)}
+                      className="h-7 w-full min-w-0 border border-[var(--border)] bg-[var(--surface)] px-1 py-0 text-center text-base leading-none text-[var(--text)] rounded-[var(--radius)]"
+                    />
+                    {unit}
+                  </span>
+                </label>
+              ))}
             </div>
             <div className="grid grid-cols-5 gap-1" role="group" aria-label="コマ割りテンプレート">
               {NEW_PAGE_TEMPLATES.map((t) => (
@@ -2244,7 +2372,8 @@ export function MangaPane(props: {
                 disabled={
                   !(Number(newWidthText) >= 20) || !(Number(newHeightText) >= 20) ||
                   !(Number(newMarginText) >= 0 && Number(newMarginText) <= 40) ||
-                  !(Number(newGapText) >= 0 && Number(newGapText) <= 40) ||
+                  !(Number(newGapVerticalText) >= 0 && Number(newGapVerticalText) <= 40) ||
+                  !(Number(newGapHorizontalText) >= 0 && Number(newGapHorizontalText) <= 40) ||
                   !(Number(newFrameWidthText) >= 0 && Number(newFrameWidthText) <= 64)
                 }
                 onClick={createNewPage}

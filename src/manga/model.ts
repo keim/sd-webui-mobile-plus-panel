@@ -103,19 +103,28 @@ export type MangaDocument = {
   updatedAt: number;
 };
 
-// Page settings (keim 2026-12-22): margin / panel gap /
-// frame line width, held in page px. The new-page modal
-// inputs margin and gap as % of the long side and converts
-// to px at creation; new frame generation and panel split
-// (gap) use these px values.
+// Page settings (keim 2026-12-22, directional gaps
+// 2026-12-23): margin / panel gaps / frame line width, held
+// in page px. The new-page modal inputs margin and gaps as
+// % of the long side and converts to px at creation; new
+// frame generation and panel split (gap) use these px
+// values. gapVerticalPx is the vertical gap between
+// upper/lower panels (上下分割), gapHorizontalPx the
+// horizontal gap between left/right panels (左右分割).
+// The legacy single gapPx is read-only migration input:
+// pages saved before 2026-12-23 copy it to both directions.
 export type MangaPageSettings = {
   marginPx: number;
-  gapPx: number;
+  gapVerticalPx: number;
+  gapHorizontalPx: number;
   frameWidthPx: number;
+  // Legacy (pre-2026-12-23) single gap; never written.
+  gapPx?: number;
 };
 export const MANGA_DEFAULT_MARGIN_PERCENT = 8;
-export const MANGA_DEFAULT_GAP_PERCENT = 2;
-export const MANGA_DEFAULT_FRAME_WIDTH_PX = 4;
+export const MANGA_DEFAULT_GAP_VERTICAL_PERCENT = 2;
+export const MANGA_DEFAULT_GAP_HORIZONTAL_PERCENT = 0.8;
+export const MANGA_DEFAULT_FRAME_WIDTH_PX = 10;
 
 export function percentOfLongSide(
   width: number,
@@ -130,14 +139,28 @@ export function defaultPageSettings(
   width: number,
   height: number,
   marginPercent: number = MANGA_DEFAULT_MARGIN_PERCENT,
-  gapPercent: number = MANGA_DEFAULT_GAP_PERCENT,
+  gapVerticalPercent: number = MANGA_DEFAULT_GAP_VERTICAL_PERCENT,
+  gapHorizontalPercent: number = MANGA_DEFAULT_GAP_HORIZONTAL_PERCENT,
   frameWidthPx: number = MANGA_DEFAULT_FRAME_WIDTH_PX,
 ): MangaPageSettings {
   return {
     marginPx: percentOfLongSide(width, height, marginPercent),
-    gapPx: percentOfLongSide(width, height, gapPercent),
+    gapVerticalPx: percentOfLongSide(width, height, gapVerticalPercent),
+    gapHorizontalPx: percentOfLongSide(width, height, gapHorizontalPercent),
     frameWidthPx: Math.min(64, Math.max(0, Math.round(frameWidthPx))),
   };
+}
+
+// Page-default gap for a split direction (keim 2026-12-23):
+// a vertical cut line separates left/right panels, so the
+// gap between them is the horizontal one, and vice versa.
+export function gapForDirection(
+  settings: MangaPageSettings,
+  dir: PanelSplitDirection,
+): number {
+  return dir === "vertical"
+    ? settings.gapHorizontalPx
+    : settings.gapVerticalPx;
 }
 
 // Settings with defaults filled (pages saved before page
@@ -148,9 +171,15 @@ export function pageSettingsOf(page: MangaPage): MangaPageSettings {
   if (!s) return d;
   const num = (v: unknown, fallback: number) =>
     typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : fallback;
+  // Legacy single gapPx copies to both directions.
+  const legacyGap =
+    typeof s.gapPx === "number" && Number.isFinite(s.gapPx) && s.gapPx >= 0
+      ? s.gapPx
+      : undefined;
   return {
     marginPx: num(s.marginPx, d.marginPx),
-    gapPx: num(s.gapPx, d.gapPx),
+    gapVerticalPx: num(s.gapVerticalPx, legacyGap ?? d.gapVerticalPx),
+    gapHorizontalPx: num(s.gapHorizontalPx, legacyGap ?? d.gapHorizontalPx),
     frameWidthPx: Math.min(64, num(s.frameWidthPx, d.frameWidthPx)),
   };
 }
@@ -191,7 +220,21 @@ export type PanelFrame = {
   // "none" = breakout / frameless panel. Bleed is not stored:
   // an edge touching the page border draws no frame line.
   style: PanelFrameStyle;
+  // Per-panel frame line width (keim 2026-12-23); absent =
+  // page settings frameWidthPx. For split-tree leaves this
+  // is materialized from the leaf's own value by
+  // syncSplitTree; free panels carry it directly.
+  widthPx?: number;
 };
+
+// Effective frame line width of a panel (per-panel override
+// or page default, keim 2026-12-23).
+export function frameWidthOf(page: MangaPage, panel: PanelGroup): number {
+  const w = panel.frame.widthPx;
+  return typeof w === "number" && Number.isFinite(w) && w >= 0
+    ? Math.min(64, w)
+    : pageSettingsOf(page).frameWidthPx;
+}
 
 export type PanelGroup = {
   id: string;
@@ -358,10 +401,12 @@ export type NewPageSpec = {
   width: number;
   height: number;
   template: NewPageTemplate;
-  // Margin / panel-gap as % of the long side (keim
-  // 2026-12-22, defaults 8 / 2).
+  // Margin / panel gaps as % of the long side (keim
+  // 2026-12-22, directional 2026-12-23, defaults
+  // 8 / vertical 2 / horizontal 0.8).
   marginPercent?: number;
-  gapPercent?: number;
+  gapVerticalPercent?: number;
+  gapHorizontalPercent?: number;
   frameWidthPx?: number;
 };
 
@@ -395,20 +440,23 @@ export function createPage(
       width,
       height,
       spec?.marginPercent,
-      spec?.gapPercent,
+      spec?.gapVerticalPercent,
+      spec?.gapHorizontalPercent,
       spec?.frameWidthPx,
     ),
     ...(spec && spec.template !== "none"
       ? (() => {
           const settings = defaultPageSettings(
-            width, height, spec.marginPercent, spec.gapPercent, spec.frameWidthPx,
+            width, height, spec.marginPercent,
+            spec.gapVerticalPercent, spec.gapHorizontalPercent,
+            spec.frameWidthPx,
           );
           const built = templateSplitTree(width, height, spec.template, settings, idGen);
           return { splitTree: built.tree, panels: built.panels };
         })()
       : {
           panels: spec
-            ? templatePanels(width, height, spec.template, idGen, spec.marginPercent, spec.gapPercent)
+            ? templatePanels(width, height, spec.template, idGen, spec.marginPercent, spec.gapVerticalPercent)
             : [],
         }),
     pageLayers: [],
@@ -419,7 +467,7 @@ export function createPage(
 // "none" is one frameless panel covering the whole page.
 // Framed templates inset by marginPercent (default 8) of
 // the long side on every side; two-panel templates leave a
-// gapPercent (default 2) gap and split the remaining height
+// vertical gapPercent (default 2) gap and split the remaining height
 // by the template ratio (top: bottom). Percents clamp to
 // 0..40 so the inner rect stays positive.
 export function templatePanels(
@@ -924,7 +972,7 @@ export function splitPanel(
       : [cutB[0], cutB[1], br, bl];
   const half = (points: LayerQuad, keepId: boolean): PanelGroup => ({
     id: keepId ? panel.id : idGen("panel"),
-    frame: { points, style: panel.frame.style },
+    frame: { points, style: panel.frame.style, widthPx: panel.frame.widthPx },
     layers: panel.layers.map(duplicate),
     contentVersion: panel.contentVersion + 1,
   });
@@ -939,7 +987,7 @@ export function splitPanelInPage(
   direction: PanelSplitDirection,
   idGen: IdGen = defaultIdGen,
   duplicate?: (layer: Layer) => Layer,
-  gapPx: number = pageSettingsOf(page).gapPx,
+  gapPx: number = gapForDirection(pageSettingsOf(page), direction),
 ): MangaPage {
   const index = page.panels.findIndex((p) => p.id === panelId);
   if (index < 0) return page;
@@ -1065,6 +1113,9 @@ export type SplitLeaf = {
   panelId: string;
   bleed?: BleedSides;
   style?: PanelFrameStyle;
+  // Per-panel frame line width (keim 2026-12-23); absent =
+  // page settings frameWidthPx.
+  frameWidthPx?: number;
 };
 export type SplitNode = {
   kind: "split";
@@ -1077,6 +1128,9 @@ export type SplitNode = {
   // Line angle in degrees from the split axis, clockwise
   // on screen. 0 = axis-aligned.
   angle: number;
+  // Per-split-line panel gap (keim 2026-12-23); absent =
+  // the page settings gap for this direction.
+  gapPx?: number;
   first: SplitTree;
   second: SplitTree;
 };
@@ -1088,7 +1142,12 @@ export function validSplitTree(tree: unknown): tree is SplitTree {
   if (tree == null || typeof tree !== "object") return false;
   const t = tree as Record<string, unknown>;
   if (typeof t.id !== "string") return false;
-  if (t.kind === "leaf") return typeof t.panelId === "string";
+  const sanePx = (v: unknown) =>
+    v === undefined ||
+    (typeof v === "number" && Number.isFinite(v) && v >= 0);
+  if (t.kind === "leaf") {
+    return typeof t.panelId === "string" && sanePx(t.frameWidthPx);
+  }
   if (t.kind === "split") {
     return (
       (t.dir === "vertical" || t.dir === "horizontal") &&
@@ -1096,6 +1155,7 @@ export function validSplitTree(tree: unknown): tree is SplitTree {
       Number.isFinite(t.ratio) &&
       typeof t.angle === "number" &&
       Number.isFinite(t.angle) &&
+      sanePx(t.gapPx) &&
       validSplitTree(t.first) &&
       validSplitTree(t.second)
     );
@@ -1296,6 +1356,9 @@ export type ComputedSplitLine = {
   dir: PanelSplitDirection;
   ratio: number;
   angle: number;
+  // Effective gap (per-line override or page default).
+  gapPx: number;
+  gapOverridden: boolean;
   center: QuadPoint;
   a: QuadPoint;
   b: QuadPoint;
@@ -1333,11 +1396,12 @@ export function computeSplitTree(page: MangaPage): {
       leaves.push({ leaf: tree, points: pts, order: 0 });
       return;
     }
+    const gapPx = tree.gapPx ?? gapForDirection(settings, tree.dir);
     const clamped = clampSplitParams(
-      quad, tree.dir, tree.ratio, tree.angle, settings.gapPx,
+      quad, tree.dir, tree.ratio, tree.angle, gapPx,
     );
     const geo = splitLineGeometry(
-      quad, tree.dir, clamped.ratio, clamped.angle, settings.gapPx,
+      quad, tree.dir, clamped.ratio, clamped.angle, gapPx,
     );
     if (!geo) {
       // Degenerate parent: both subtrees share the quad.
@@ -1350,6 +1414,8 @@ export function computeSplitTree(page: MangaPage): {
       dir: tree.dir,
       ratio: clamped.ratio,
       angle: clamped.angle,
+      gapPx,
+      gapOverridden: tree.gapPx !== undefined,
       center: geo.center,
       a: geo.a,
       b: geo.b,
@@ -1397,16 +1463,18 @@ export function syncSplitTree(page: MangaPage): MangaPage {
   const leafPanels = leaves.map(({ leaf, points }) => {
     const existing = byId.get(leaf.panelId);
     const style = normalizeFrameStyle(leaf.style ?? existing?.frame.style);
+    const widthPx = leaf.frameWidthPx;
     if (!existing) {
       return {
         id: leaf.panelId,
-        frame: { points, style },
+        frame: { points, style, widthPx },
         layers: [],
         contentVersion: 1,
       } satisfies PanelGroup;
     }
     const same =
       existing.frame.style === style &&
+      existing.frame.widthPx === widthPx &&
       existing.frame.points.every(
         (p, i) => p.x === points[i]?.x && p.y === points[i]?.y,
       );
@@ -1414,7 +1482,7 @@ export function syncSplitTree(page: MangaPage): MangaPage {
       ? existing
       : {
           ...existing,
-          frame: { points, style },
+          frame: { points, style, widthPx },
           contentVersion: existing.contentVersion + 1,
         };
   });
@@ -1462,7 +1530,13 @@ export function splitLeafInPage(
           ratio: 0.5,
           angle: 0,
           first: node,
-          second: { kind: "leaf", id: idGen("leaf"), panelId: newPanel.id },
+          second: {
+            kind: "leaf",
+            id: idGen("leaf"),
+            panelId: newPanel.id,
+            style: node.style,
+            frameWidthPx: node.frameWidthPx,
+          },
         }
       : null,
   );
@@ -1478,24 +1552,68 @@ export function splitLeafInPage(
 export function updateSplitNode(
   page: MangaPage,
   nodeId: string,
-  patch: { ratio?: number; angle?: number },
+  // gapPx: number sets the per-line override, null clears
+  // it back to the page default (keim 2026-12-23).
+  patch: { ratio?: number; angle?: number; gapPx?: number | null },
 ): MangaPage {
   if (!page.splitTree) return page;
   const line = computeSplitTree(page).lines.find((l) => l.nodeId === nodeId);
   if (!line) return page;
+  const gapPx =
+    patch.gapPx === undefined
+      ? line.gapPx
+      : patch.gapPx === null
+        ? gapForDirection(pageSettingsOf(page), line.dir)
+        : Math.max(0, patch.gapPx);
   const clamped = clampSplitParams(
     line.parent,
     line.dir,
     patch.ratio ?? line.ratio,
     patch.angle ?? line.angle,
-    pageSettingsOf(page).gapPx,
+    gapPx,
   );
   const tree = mapTree(page.splitTree, (node) =>
     node.kind === "split" && node.id === nodeId
-      ? { ...node, ratio: clamped.ratio, angle: clamped.angle }
+      ? {
+          ...node,
+          ratio: clamped.ratio,
+          angle: clamped.angle,
+          ...(patch.gapPx === undefined
+            ? {}
+            : { gapPx: patch.gapPx === null ? undefined : gapPx }),
+        }
       : null,
   );
   return syncSplitTree({ ...page, splitTree: tree });
+}
+
+// Per-panel frame line width (keim 2026-12-23): tree leaves
+// hold it on the leaf (materialized by syncSplitTree), free
+// panels on the frame itself. null clears back to the page
+// default.
+export function setPanelFrameWidth(
+  page: MangaPage,
+  panelId: string,
+  widthPx: number | null,
+): MangaPage {
+  const value =
+    widthPx === null ? undefined : Math.min(64, Math.max(0, widthPx));
+  if (page.splitTree && isTreePanel(page, panelId)) {
+    const tree = mapTree(page.splitTree, (node) =>
+      node.kind === "leaf" && node.panelId === panelId
+        ? { ...node, frameWidthPx: value }
+        : null,
+    );
+    return syncSplitTree({ ...page, splitTree: tree });
+  }
+  return {
+    ...page,
+    panels: page.panels.map((p) =>
+      p.id === panelId
+        ? { ...p, frame: { ...p.frame, widthPx: value } }
+        : p,
+    ),
+  };
 }
 
 export function setLeafBleed(
@@ -1554,7 +1672,14 @@ export function mergeSplitInPage(
   );
   if (layers.length > MANGA_LAYER_MAX) return null;
   const keep = subtreeLeaves[0] as SplitLeaf;
-  const mergedLeaf: SplitLeaf = { kind: "leaf", id: keep.id, panelId: keep.panelId };
+  const mergedLeaf: SplitLeaf = {
+    kind: "leaf",
+    id: keep.id,
+    panelId: keep.panelId,
+    bleed: keep.bleed,
+    style: keep.style,
+    frameWidthPx: keep.frameWidthPx,
+  };
   const tree = mapTree(page.splitTree, (n) =>
     n.kind === "split" && n.id === nodeId ? mergedLeaf : null,
   );
@@ -1635,11 +1760,12 @@ export function templateSplitTree(
   const ratios = { split13: [1, 3], split22: [2, 2], split31: [3, 1] } as const;
   const [topRatio, bottomRatio] = ratios[template];
   const innerH = height - settings.marginPx * 2;
-  const available = innerH - settings.gapPx;
+  const available = innerH - settings.gapVerticalPx;
   const topHeight = Math.round(
     (available * topRatio) / (topRatio + bottomRatio),
   );
-  const ratio = (topHeight + settings.gapPx / 2) / Math.max(1, innerH);
+  const ratio =
+    (topHeight + settings.gapVerticalPx / 2) / Math.max(1, innerH);
   const top = leaf();
   const bottom = leaf();
   const tree: SplitTree = {
