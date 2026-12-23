@@ -44,7 +44,6 @@ import {
   isTreePanel,
   paintOrderPanels,
   setPanelDrawLayer,
-  mergeSplitInPage,
   removeLeafInPage,
   replacePage,
   replacePanel,
@@ -55,7 +54,6 @@ import {
   updateSplitNode,
   withFramePoints,
   type BleedSides,
-  type FreePanelDrawLayer,
   type Layer,
   type MangaDocument,
   type MangaPage,
@@ -520,16 +518,9 @@ export function MangaPane(props: {
   // not the area size (keim 2026-12-22).
   const [areaSize, setAreaSize] = useState<{ w: number; h: number } | null>(null);
   const [tool, setTool] = useState<
-    "newPanel" | "split" | "image" | "json" | "save" | null
+    "split" | "image" | "json" | "save" | null
   >(null);
   const [downloadName, setDownloadName] = useState("");
-  // Draw layer for newly created standalone panels (keim
-  // 2026-12-23): background or foreground, chosen in the
-  // new-panel popup; foreground matches the former paint
-  // position of free panels. Existing panels are changed
-  // from the split popup instead.
-  const [newPanelDrawLayer, setNewPanelDrawLayer] =
-    useState<FreePanelDrawLayer>("foreground");
   const [importText, setImportText] = useState("");
   const [importMessage, setImportMessage] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
@@ -819,9 +810,9 @@ export function MangaPane(props: {
 
   const addNewPanel = () => {
     if (!page) {
-      // No page yet: the popup's コマ追加 creates the
-      // temporary document with one panel (the capsule
-      // button itself only opens the popup, keim 2026-12-22).
+      // No page yet: コマ生成 creates the temporary
+      // document with one foreground panel (keim
+      // 2026-12-24).
       const fresh = createDocument("無題の漫画");
       const freshPage = fresh.pages[0]!;
       const margin = pageSettingsOf(freshPage).marginPx;
@@ -829,7 +820,7 @@ export function MangaPane(props: {
         minX: margin, minY: margin,
         maxX: freshPage.width - margin,
         maxY: Math.min(freshPage.height - margin, margin + 496),
-      }, undefined, newPanelDrawLayer);
+      }, undefined, "foreground");
       setDoc(replacePage(fresh, addPanel(freshPage, panel)));
       setPageIndex(0);
       setSelectedPanelId(panel.id);
@@ -844,14 +835,30 @@ export function MangaPane(props: {
       minY: margin + offset,
       maxX: page.width - margin + offset,
       maxY: Math.min(page.height - margin, margin + 496) + offset,
-    }, undefined, newPanelDrawLayer);
+    }, undefined, "foreground");
     updatePage(addPanel(page, panel));
     setSelectedPanelId(panel.id);
   };
 
-  const duplicateSelectedPanel = () => {
+  // Panel duplication (keim 2026-12-24): the copy is a
+  // standalone foreground panel with independently
+  // duplicated layers; local asset blobs are copied to
+  // fresh ids so editing the copy never touches the
+  // original (same rule as panel split).
+  const duplicateSelectedPanel = async () => {
     if (!page || !selectedPanel) return;
     const copy = duplicatePanel(selectedPanel, 40, 40);
+    copy.drawLayer = "foreground";
+    for (const layer of copy.layers) {
+      if (layer.kind === "image" && layer.source.type === "local") {
+        const blob = await getAssetLocal(layer.source.assetId).catch(() => null);
+        if (blob) {
+          const copyId = `${layer.source.assetId}-dup-${Date.now().toString(36)}-${layer.id}`;
+          await putAssetLocal(copyId, blob).catch(() => {});
+          layer.source = { ...layer.source, assetId: copyId };
+        }
+      }
+    }
     updatePage(addPanel(page, copy));
     setSelectedPanelId(copy.id);
   };
@@ -863,27 +870,10 @@ export function MangaPane(props: {
     setSelectedPanelId(null);
   };
 
-  // Overall frame (keim 2026-12-22): a frame-only free panel
-  // over the margin inset. Its draw layer is the new-panel
-  // popup's background / foreground choice (keim
-  // 2026-12-23; foreground keeps the former on-top position).
-  const addOverallFrame = () => {
-    if (!page) return;
-    const margin = pageSettingsOf(page).marginPx;
-    const panel = createPanel({
-      minX: margin,
-      minY: margin,
-      maxX: page.width - margin,
-      maxY: page.height - margin,
-    }, undefined, newPanelDrawLayer);
-    updatePage(addPanel(page, panel));
-    setSelectedPanelId(panel.id);
-  };
-
   // Capsule tool selection, process-pane format: selecting
-  // opens its popup, selecting again closes it. 新規コマ
-  // only opens its popup (keim 2026-12-22); panel creation
-  // is the popup's コマ追加 button.
+  // opens its popup, selecting again closes it. Panel
+  // creation / duplication live in the split popup (keim
+  // 2026-12-24); there is no new-panel capsule button.
   const selectTool = (next: typeof tool) => {
     if (tool === next) {
       setTool(null);
@@ -939,19 +929,6 @@ export function MangaPane(props: {
     // selected (keim 2026-12-22), including after a split.
   };
 
-  // Split deletion = merge (keim 2026-12-22): layers of the
-  // whole subtree are kept; over the cap it is refused.
-  const mergeSelectedSplit = () => {
-    if (!page || !selectedSplitId) return;
-    const merged = mergeSplitInPage(page, selectedSplitId);
-    if (!merged) {
-      setImportMessage("レイヤー上限（10枚）を超えるため分割を削除できません。");
-      return;
-    }
-    updatePage(merged);
-    setSelectedSplitId(null);
-  };
-
   // Image placement (approved plan): into the selected panel
   // as a new top layer, or a fresh panel when none selected.
   const placeImageLayer = (layer: Layer) => {
@@ -970,7 +947,7 @@ export function MangaPane(props: {
       const panel = createPanel({
         minX: margin, minY: margin,
         maxX: page.width - margin, maxY: page.height - margin,
-      }, undefined, newPanelDrawLayer);
+      }, undefined, "foreground");
       updatePage(addPanel(page, { ...panel, layers: [layer] }));
       setSelectedPanelId(panel.id);
     }
@@ -2035,60 +2012,12 @@ export function MangaPane(props: {
           floating pill, 3rem round icon buttons, exclusive
           toggle, popups above it in the process popup format
           (full-width bar at bottom 4.25rem). Columns:
-          コマ分割 / 新規コマ / 画像設置 / 空白 /
-          json読み込み / ファイル保存 / コマ編集. */}
+          コマ分割 / 空白 / 画像設置 / 空白 /
+          json読み込み / ファイル保存 / コマ編集 (the
+          new-panel button was deleted 2026-12-24; its
+          column stays blank so the other buttons keep
+          their positions). */}
       <div className="relative" style={{ height: "4.25rem" }}>
-        {tool === "newPanel" && (
-          <div
-            className="absolute inset-x-0 z-20 grid border-t bg-[var(--surface)]"
-            role="group"
-            aria-label="新規コマパネル"
-            style={{ bottom: "4.25rem" }}
-          >
-            <div className="grid" style={{ gridTemplateColumns: "1fr 1fr 1fr 1fr" }}>
-            <button type="button" aria-label="コマを追加"
-              onClick={addNewPanel}
-              className="flex items-center justify-center px-1 py-0 text-xs font-semibold disabled:opacity-40"
-              style={{ minHeight: "3.25rem" }}>コマ追加</button>
-            <button type="button" aria-label="全体枠を追加" disabled={!page}
-              onClick={addOverallFrame}
-              className="flex items-center justify-center px-1 py-0 text-xs font-semibold disabled:opacity-40"
-              style={{ minHeight: "3.25rem" }}>全体枠</button>
-            <button type="button" aria-label="コマを複写" disabled={!selectedPanel}
-              onClick={duplicateSelectedPanel}
-              className="flex items-center justify-center px-1 py-0 text-xs font-semibold disabled:opacity-40"
-              style={{ minHeight: "3.25rem" }}>複写</button>
-            <button type="button" aria-label="コマを削除" disabled={!selectedPanel}
-              onClick={deleteSelectedPanel}
-              className="flex items-center justify-center px-1 py-0 text-xs font-semibold disabled:opacity-40"
-              style={{ minHeight: "3.25rem" }}>削除</button>
-            </div>
-            {/* Draw layer for panels created from here (and
-                by image placement with no selection): a
-                standalone panel is background or foreground
-                only (keim 2026-12-23). Changing an existing
-                panel is in the split popup. */}
-            <div className="grid" style={{ gridTemplateColumns: "1fr 1fr" }}>
-              {(
-                [
-                  ["background", "生成するコマを背景コマにする", "背景コマで生成"],
-                  ["foreground", "生成するコマを前景コマにする", "前景コマで生成"],
-                ] as [FreePanelDrawLayer, string, string][]
-              ).map(([layer, label, text]) => (
-                <button key={layer} type="button" aria-label={label}
-                  aria-pressed={newPanelDrawLayer === layer}
-                  onClick={() => setNewPanelDrawLayer(layer)}
-                  className="flex items-center justify-center px-1 py-0 text-xs font-semibold"
-                  style={{
-                    minHeight: "3.25rem",
-                    ...(newPanelDrawLayer === layer
-                      ? { backgroundColor: "var(--accent)", color: "var(--accent-text)" }
-                      : {}),
-                  }}>{text}</button>
-              ))}
-            </div>
-          </div>
-        )}
         {tool === "split" && (
           <div
             className="absolute inset-x-0 z-20 grid border-t bg-[var(--surface)]"
@@ -2098,23 +2027,29 @@ export function MangaPane(props: {
           >
             {/* Split popup (keim 2026-12-22, labels renamed
                 2026-12-23): upper row
-                左右分割 / 上下分割 / 分割解除 / コマ削除, then
+                左右分割 / 上下分割 / コマ生成 / コマ複製 /
+                コマ削除 (merge deleted and panel
+                creation / duplication moved here, both
+                foreground, keim 2026-12-24), then
                 断ち切り上・下・左・右, then the panel type
                 three-way choice 通常 / 枠無し / 非表示 (keim
                 2026-12-23). Every button is icon + label at
                 the process popup size (3.25rem rows). The
                 popup stays open until another tool is
                 selected. */}
-            <div className="grid" style={{ gridTemplateColumns: "repeat(4, 1fr)" }}>
+            <div className="grid" style={{ gridTemplateColumns: "repeat(5, 1fr)" }}>
               {(
                 [
                   ["コマを左右分割", "左右分割", "M4 4h16v16H4zM12 4v16", !selectedPanel,
                     () => void splitSelectedPanel("vertical")],
                   ["コマを上下分割", "上下分割", "M4 4h16v16H4zM4 12h16", !selectedPanel,
                     () => void splitSelectedPanel("horizontal")],
-                  ["分割解除", "分割解除",
-                    "M4 4h16v16H4zM9 9l3 3-3 3M15 9l-3 3 3 3", !selectedSplitId,
-                    mergeSelectedSplit],
+                  ["コマを生成", "コマ生成",
+                    "M4 4h16v16H4zM12 9v6M9 12h6", false,
+                    addNewPanel],
+                  ["コマを複製", "コマ複製",
+                    "M8 8h12v12H8zM4 4h12v12", !selectedPanel,
+                    () => void duplicateSelectedPanel()],
                   ["コマを削除", "コマ削除",
                     "M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6",
                     !selectedPanel, deleteSelectedPanel],
@@ -2473,7 +2408,31 @@ export function MangaPane(props: {
           {(
             [
               ["split", "コマ分割", "M4 4h16v16H4zM12 4v16"],
-              ["newPanel", "新規コマ", "M4 4h16v16H4zM12 9v6M9 12h6"],
+            ] as const
+          ).map(([key, label, d]) => (
+            <button
+              key={key}
+              type="button"
+              aria-label={label}
+              aria-pressed={tool === key}
+              onClick={() => selectTool(key)}
+              className="flex items-center justify-center rounded-full disabled:opacity-50"
+              style={{
+                width: "3rem",
+                height: "3rem",
+                ...(tool === key
+                  ? { backgroundColor: "var(--accent)", color: "var(--accent-text)" }
+                  : {}),
+              }}
+            >
+              <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d={d} />
+              </svg>
+            </button>
+          ))}
+          <div aria-hidden="true" style={{ width: "3rem", height: "3rem" }} />
+          {(
+            [
               ["image", "画像設置", "M4 5h16v14H4zM4 16l5-5 3 3 3-3 5 5M9 9h.01"],
             ] as const
           ).map(([key, label, d]) => (

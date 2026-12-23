@@ -36,7 +36,6 @@ import {
   isTreePanel,
   paintOrderPanels,
   setPanelDrawLayer,
-  mergeSplitInPage,
   readingOrderOf,
   removeLeafInPage,
   setLeafBleed,
@@ -771,42 +770,6 @@ describe("split tree (keim 2026-12-22)", () => {
     const before = topPanels.map((p) => p.frame.points);
     expect(a![1]!.x).not.toBe(before[0]![1]!.x);
     expect(b![0]!.x).not.toBe(before[1]![0]!.x);
-  });
-
-  it("merge keeps every layer and refuses over the cap", () => {
-    const { ids, page } = treePage();
-    const layer = createTextLayer(
-      { ...DEFAULT_TEXT_PARAMS, text: "a" },
-      { minX: 0, minY: 0, maxX: 100, maxY: 100 },
-      null,
-      ids,
-    );
-    const withLayer = {
-      ...page,
-      panels: page.panels.map((p, i) =>
-        i === 0 ? { ...p, layers: [layer] } : p,
-      ),
-    };
-    const split = splitLeafInPage(withLayer, page.panels[0]!.id, "vertical", ids);
-    const line = computeSplitTree(split).lines.find(
-      (l) => l.dir === "vertical",
-    )!;
-    const merged = mergeSplitInPage(split, line.nodeId)!;
-    expect(merged.panels).toHaveLength(2);
-    // Duplicated layer from the split is kept on merge.
-    const top = merged.panels.find(
-      (p) => frameBBox(p.frame).minY === 192,
-    )!;
-    expect(top.layers).toHaveLength(2);
-    // Over-cap merge refused.
-    const many = {
-      ...split,
-      panels: split.panels.map((p) => ({
-        ...p,
-        layers: Array.from({ length: 6 }, () => layer),
-      })),
-    };
-    expect(mergeSplitInPage(many, line.nodeId)).toBeNull();
   });
 
   it("leaf deletion promotes the sibling; settings resync frames", () => {

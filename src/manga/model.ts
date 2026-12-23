@@ -1843,60 +1843,10 @@ export function setPanelStyle(
   };
 }
 
-function findSplitNode(tree: SplitTree, nodeId: string): SplitNode | null {
-  if (tree.kind === "leaf") return null;
-  if (tree.id === nodeId) return tree;
-  return findSplitNode(tree.first, nodeId) ?? findSplitNode(tree.second, nodeId);
-}
-
-// Merge a split subtree back into one leaf (split deletion):
-// every leaf layer in the subtree is kept, in reading
-// order; over the layer cap the merge is refused (keim
-// 2026-12-22) and null is returned.
-export function mergeSplitInPage(
-  page: MangaPage,
-  nodeId: string,
-): MangaPage | null {
-  if (!page.splitTree) return null;
-  const node = findSplitNode(page.splitTree, nodeId);
-  if (!node) return null;
-  const order = readingOrderOf(page);
-  const subtreeLeaves = splitLeaves(node).sort(
-    (a, b) => (order.get(a.panelId) ?? 0) - (order.get(b.panelId) ?? 0),
-  );
-  const byId = new Map(page.panels.map((p) => [p.id, p]));
-  const layers = subtreeLeaves.flatMap(
-    (leaf) => byId.get(leaf.panelId)?.layers ?? [],
-  );
-  if (layers.length > MANGA_LAYER_MAX) return null;
-  const keep = subtreeLeaves[0] as SplitLeaf;
-  const mergedLeaf: SplitLeaf = {
-    kind: "leaf",
-    id: keep.id,
-    panelId: keep.panelId,
-    bleed: keep.bleed,
-    style: keep.style,
-    frameWidthPx: keep.frameWidthPx,
-  };
-  const tree = mapTree(page.splitTree, (n) =>
-    n.kind === "split" && n.id === nodeId ? mergedLeaf : null,
-  );
-  const dropIds = new Set(
-    subtreeLeaves.slice(1).map((l) => l.panelId),
-  );
-  const panels = page.panels
-    .filter((p) => !dropIds.has(p.id))
-    .map((p) =>
-      p.id === keep.panelId
-        ? { ...p, layers, contentVersion: p.contentVersion + 1 }
-        : p,
-    );
-  return syncSplitTree({ ...page, splitTree: tree, panels });
-}
-
 // Delete a tree leaf: the sibling subtree is promoted and
-// the leaf's layers are discarded (panel deletion; merging
-// is mergeSplitInPage). Root leaf deletion clears the tree.
+// the leaf's layers are discarded (panel deletion; split
+// merging was deleted 2026-12-24). Root leaf deletion
+// clears the tree.
 export function removeLeafInPage(page: MangaPage, panelId: string): MangaPage {
   if (!page.splitTree || !isTreePanel(page, panelId)) {
     return removePanel(page, panelId);
