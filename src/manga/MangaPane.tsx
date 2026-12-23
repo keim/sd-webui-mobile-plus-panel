@@ -49,7 +49,7 @@ import {
   replacePage,
   replacePanel,
   setLeafBleed,
-  setLeafStyle,
+  setPanelStyle,
   splitLeafInPage,
   translatePanel,
   updateSplitNode,
@@ -60,6 +60,7 @@ import {
   type MangaDocument,
   type MangaPage,
   type NewPageTemplate,
+  type PanelFrameStyle,
   type PanelGroup,
   type PanelSplitDirection,
   type ServerImageRef,
@@ -237,7 +238,8 @@ async function renderPanelComposite(
 // Whole-page export composite (phase 5): white page, panels
 // in draw-layer paint order (background -> main ->
 // foreground, keim 2026-12-23; composite + frame line,
-// frameless panels draw no line), then pageLayers on top.
+// frameless panels draw no line, hidden panels are not
+// drawn at all), then pageLayers on top.
 // The archive display.jpg / thumb.jpg come from this same
 // composite, so they follow the same order.
 async function renderPageExport(
@@ -252,6 +254,7 @@ async function renderPageExport(
   ctx.fillStyle = "#ffffff";
   ctx.fillRect(0, 0, page.width, page.height);
   for (const panel of paintOrderPanels(page)) {
+    if (panel.frame.style === "none") continue;
     const blob = await renderPanelComposite(doc, panel);
     const bbox = frameBBox(panel.frame);
     if (blob) {
@@ -262,7 +265,7 @@ async function renderPageExport(
       }
       URL.revokeObjectURL(url);
     }
-    if (panel.frame.style !== "none") {
+    if (panel.frame.style === "normal") {
       ctx.beginPath();
       panel.frame.points.forEach((pt, i) => {
         if (i === 0) ctx.moveTo(pt.x, pt.y);
@@ -1010,8 +1013,16 @@ export function MangaPane(props: {
     const vertexAttr = target.getAttribute("data-manga-vertex");
     const edgeAttr = target.getAttribute("data-manga-edge");
     const panelAttr = target.getAttribute("data-manga-panel");
+    const badgeAttr = target.getAttribute("data-manga-badge-hit");
     const splitLineAttr = target.getAttribute("data-manga-split-line");
     const splitRotateAttr = target.getAttribute("data-manga-split-rotate");
+    if (badgeAttr) {
+      // Number badge tap selects the panel (keim
+      // 2026-12-23): the only selection route for hidden
+      // panels, which have no panel tap判定 of their own.
+      setSelectedPanelId(badgeAttr);
+      return;
+    }
     if (splitLineAttr || splitRotateAttr) {
       const nodeId = (splitLineAttr ?? splitRotateAttr) as string;
       const line = computeSplitTree(page).lines.find(
@@ -1522,9 +1533,17 @@ export function MangaPane(props: {
                 .map((p) => `${p.x},${p.y}`)
                 .join(" ");
               const selected = panel.id === selectedPanelId;
+              const hidden = panel.frame.style === "none";
+              // Hidden panel (keim 2026-12-23): area and
+              // layers are kept but nothing is drawn; no
+              // tap判定 either, so taps reach the panel
+              // below. Selected (via its number badge) it
+              // shows a red dashed outline only (judgment),
+              // still without tap判定.
+              if (hidden && !selected) return null;
               return (
                 <g key={panel.id}>
-                  {composite && (
+                  {!hidden && composite && (
                     <image
                       href={composite.url}
                       x={bbox.minX}
@@ -1536,15 +1555,22 @@ export function MangaPane(props: {
                     />
                   )}
                   <polygon
-                    data-manga-panel={panel.id}
+                    data-manga-panel={hidden ? undefined : panel.id}
+                    data-manga-hidden-panel={hidden ? panel.id : undefined}
                     data-manga-draw-layer={drawLayerOf(page, panel)}
                     data-manga-selected={selected ? "true" : "false"}
                     points={pts}
-                    fill={composite ? "transparent" : "rgba(128,128,128,0.08)"}
+                    fill={
+                      hidden
+                        ? "transparent"
+                        : composite
+                          ? "transparent"
+                          : "rgba(128,128,128,0.08)"
+                    }
                     stroke={
                       selected
                         ? "#ff0000"
-                        : panel.frame.style === "none"
+                        : panel.frame.style === "frameless"
                           ? "transparent"
                           : "#000000"
                     }
@@ -1553,6 +1579,12 @@ export function MangaPane(props: {
                         ? Math.max(frameWidthOf(page, panel) * 2, 2)
                         : frameWidthOf(page, panel)
                     }
+                    strokeDasharray={
+                      hidden
+                        ? `${12 / Math.max(scale, 0.01)} ${8 / Math.max(scale, 0.01)}`
+                        : undefined
+                    }
+                    pointerEvents={hidden ? "none" : undefined}
                   />
                 </g>
               );
@@ -1573,39 +1605,86 @@ export function MangaPane(props: {
               ) : null,
             )}
             {/* Reading-order badges (keim 2026-12-22):
-                split-tree leaves numbered by traversal. */}
-            {page.splitTree &&
-              computeSplitTree(page).leaves.map(({ leaf, points, order }) => {
-                // Relative to the top-right vertex (not the
-                // bbox corner), 0.6x the former size
-                // (keim 2026-12-22).
-                const tr = points[1] as { x: number; y: number };
-                const r = (13 * 0.6) / Math.max(scale, 0.01);
-                const cx = tr.x - r - 4 / Math.max(scale, 0.01);
-                const cy = tr.y + r + 4 / Math.max(scale, 0.01);
-                return (
-                  <g key={leaf.id} pointerEvents="none">
-                    <circle
-                      data-manga-order-badge={leaf.panelId}
-                      cx={cx}
-                      cy={cy}
-                      r={r}
-                      fill="rgba(0,0,0,0.65)"
-                    />
-                    <text
-                      data-manga-order={leaf.panelId}
-                      x={cx}
-                      y={cy}
-                      fontSize={(15 * 0.6) / Math.max(scale, 0.01)}
-                      fill="#ffffff"
-                      textAnchor="middle"
-                      dominantBaseline="central"
-                    >
-                      {order}
-                    </text>
-                  </g>
-                );
-              })}
+                split-tree leaves numbered by traversal.
+                Hidden panels keep only this badge, and its
+                tap is their selection route (keim
+                2026-12-23); the hit circle follows the
+                common 40 display px drag rule. Hidden free
+                panels have no reading order, so they show a
+                非 badge instead (judgment). */}
+            {[
+              ...(page.splitTree
+                ? computeSplitTree(page).leaves.map(
+                    ({ leaf, points, order }) => ({
+                      panelId: leaf.panelId,
+                      points,
+                      label: String(order),
+                      orderBadge: true,
+                    }),
+                  )
+                : []),
+              ...page.panels
+                .filter(
+                  (panel) =>
+                    panel.frame.style === "none" &&
+                    !isTreePanel(page, panel.id),
+                )
+                .map((panel) => ({
+                  panelId: panel.id,
+                  points: panel.frame.points,
+                  label: "非",
+                  orderBadge: false,
+                })),
+            ].map(({ panelId, points, label, orderBadge }) => {
+              // Relative to the top-right vertex (not the
+              // bbox corner), 0.6x the former size
+              // (keim 2026-12-22).
+              const tr = points[1] as { x: number; y: number };
+              const r = (13 * 0.6) / Math.max(scale, 0.01);
+              const cx = tr.x - r - 4 / Math.max(scale, 0.01);
+              const cy = tr.y + r + 4 / Math.max(scale, 0.01);
+              const badgeSelected = panelId === selectedPanelId;
+              return (
+                <g key={panelId}>
+                  <circle
+                    data-manga-order-badge={
+                      orderBadge ? panelId : undefined
+                    }
+                    data-manga-hidden-badge={
+                      orderBadge ? undefined : panelId
+                    }
+                    cx={cx}
+                    cy={cy}
+                    r={r}
+                    fill={
+                      badgeSelected
+                        ? "rgba(255,0,0,0.85)"
+                        : "rgba(0,0,0,0.65)"
+                    }
+                    pointerEvents="none"
+                  />
+                  <text
+                    data-manga-order={orderBadge ? panelId : undefined}
+                    x={cx}
+                    y={cy}
+                    fontSize={(15 * 0.6) / Math.max(scale, 0.01)}
+                    fill="#ffffff"
+                    textAnchor="middle"
+                    dominantBaseline="central"
+                    pointerEvents="none"
+                  >
+                    {label}
+                  </text>
+                  <circle
+                    data-manga-badge-hit={panelId}
+                    cx={cx}
+                    cy={cy}
+                    r={handleHit / 2}
+                    fill="transparent"
+                  />
+                </g>
+              );
+            })}
             {/* Split-line editing (keim 2026-12-22): shown
                 while the split tool is open. Drag the line
                 to move it in parallel; drag the round handle
@@ -1891,11 +1970,13 @@ export function MangaPane(props: {
           >
             {/* Split popup (keim 2026-12-22, labels renamed
                 2026-12-23): upper row
-                左右分割 / 上下分割 / 分割解除 / コマ削除, lower row
-                断ち切り上・下・左・右 / 枠 (toggle). Every
-                button is icon + label at the process popup
-                size (3.25rem rows). The popup stays open
-                until another tool is selected. */}
+                左右分割 / 上下分割 / 分割解除 / コマ削除, then
+                断ち切り上・下・左・右, then the panel type
+                three-way choice 通常 / 枠無し / 非表示 (keim
+                2026-12-23). Every button is icon + label at
+                the process popup size (3.25rem rows). The
+                popup stays open until another tool is
+                selected. */}
             <div className="grid" style={{ gridTemplateColumns: "repeat(4, 1fr)" }}>
               {(
                 [
@@ -1923,7 +2004,7 @@ export function MangaPane(props: {
                 </button>
               ))}
             </div>
-            <div className="grid" style={{ gridTemplateColumns: "repeat(5, 1fr)" }}>
+            <div className="grid" style={{ gridTemplateColumns: "repeat(4, 1fr)" }}>
               {(
                 [
                   ["top", "断ち切り上", "M4 3h16M6 7h12v14H6z"],
@@ -1961,42 +2042,45 @@ export function MangaPane(props: {
                   </button>
                 );
               })}
-              {(() => {
-                const leaf =
-                  page?.splitTree && selectedPanel
-                    ? computeSplitTree(page).leaves.find(
-                        (l) => l.leaf.panelId === selectedPanel.id,
-                      )?.leaf
-                    : undefined;
-                const frameOn = (leaf?.style ?? "normal") !== "none";
+            </div>
+            {/* Panel type three-way choice (keim
+                2026-12-23): normal / frameless / hidden.
+                Applies to tree leaves and free panels
+                alike (judgment: the style is common). */}
+            <div className="grid" style={{ gridTemplateColumns: "repeat(3, 1fr)" }}>
+              {(
+                [
+                  ["normal", "コマタイプ通常", "通常", "M4 4h16v16H4z"],
+                  ["frameless", "コマタイプ枠無し", "枠無し",
+                    "M4 4h16v16H4zM4 12h16"],
+                  ["none", "コマタイプ非表示", "非表示",
+                    "M3 12s3.5-6 9-6 9 6 9 6-3.5 6-9 6-9-6-9-6zM4 4l16 16"],
+                ] as [PanelFrameStyle, string, string, string][]
+              ).map(([style, label, text, d]) => {
+                const current = selectedPanel?.frame.style ?? null;
+                const on = current === style;
                 return (
-                  <button type="button" aria-label="枠"
-                    aria-pressed={!!leaf && frameOn}
-                    disabled={!leaf}
+                  <button key={style} type="button" aria-label={label}
+                    aria-pressed={on}
+                    disabled={!selectedPanel}
                     onClick={() =>
                       page && selectedPanel &&
-                      updatePage(
-                        setLeafStyle(
-                          page,
-                          selectedPanel.id,
-                          frameOn ? "none" : "normal",
-                        ),
-                      )
+                      updatePage(setPanelStyle(page, selectedPanel.id, style))
                     }
                     className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 disabled:opacity-40"
                     style={{
                       minHeight: "3.25rem",
-                      ...(leaf && frameOn
+                      ...(on
                         ? { backgroundColor: "var(--accent)", color: "var(--accent-text)" }
                         : {}),
                     }}>
                     <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                      <path d="M4 4h16v16H4z" />
+                      <path d={d} />
                     </svg>
-                    <span className="text-[10px] font-semibold leading-none">枠</span>
+                    <span className="text-[10px] font-semibold leading-none">{text}</span>
                   </button>
                 );
-              })()}
+              })}
             </div>
             {/* Per-item overrides (keim 2026-12-23): gap of
                 the selected split line / frame width of the

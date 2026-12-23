@@ -205,9 +205,13 @@ export function importGenerationJson(
         continue;
       }
       const frame = asString(p.frame);
-      // Frame presence only (keim 2026-12-22): a generation
-      // "cloud" frame imports as a normal frame.
-      if (frame === "none") panel.frame.style = frame;
+      // Generation JSON frame values (keim 2026-12-23):
+      // "none" / "frameless" import as frameless (the
+      // generation side has no hidden panel); a "cloud"
+      // frame imports as a normal frame.
+      if (frame === "none" || frame === "frameless") {
+        panel.frame.style = "frameless";
+      }
       const bbox = frameBBox(panel.frame);
       const imagePath = asString(p.image);
       if (imagePath) {
@@ -223,7 +227,7 @@ export function importGenerationJson(
         const bRect = b ? rectOf(b.rect) : null;
         if (!b || !bRect) continue;
         const breakout = createPanel(bRect, idGen);
-        breakout.frame.style = "none";
+        breakout.frame.style = "frameless";
         const bImage = asString(b.image);
         if (bImage) {
           const layer = imageLayerFromPath(bImage, bRect, idGen, warnings, `${genId} 飛び出し`);

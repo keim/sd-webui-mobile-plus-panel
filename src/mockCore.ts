@@ -1138,13 +1138,13 @@ const ACTIONS: Record<string, (args: Rec) => Promise<unknown>> = {
     if (state.archivePages.has(pageId)) pageId = `${pageId}-${Date.now().toString(36)}`;
     const width = src.width ?? 768, height = src.height ?? 1024;
     const doc = {
-      version: 1, id: pageId, title: name, storage: "page",
+      version: 2, id: pageId, title: name, storage: "page",
       archive: { counter, seed, sourceKind: args.sourceKind,
         sourceId: src.id, params: paramsSnapshotOf(src, isJob),
         createdAt: nowIso() },
       pages: [{ id: "page-1", width, height, direction: "rtl",
         panels: [{ id: "panel-1",
-          frame: { points: [{x:0,y:0},{x:width,y:0},{x:width,y:height},{x:0,y:height}], style: "none" },
+          frame: { points: [{x:0,y:0},{x:width,y:0},{x:width,y:height},{x:0,y:height}], style: "frameless" },
           layers: [{ id: "layer-1", name: "画像", visible: true, blend: "source-over",
             alpha: 100, outline: null, contentVersion: 1, kind: "image",
             source: { type: "server", ref: { kind: args.sourceKind, id: src.id }, imageUrl: fileUrl(src.imageKey) },

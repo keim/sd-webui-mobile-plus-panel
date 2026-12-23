@@ -39,6 +39,7 @@ import {
   readingOrderOf,
   removeLeafInPage,
   setLeafBleed,
+  setPanelStyle,
   splitLeafInPage,
   splitLineGeometry,
   syncSplitTree,
@@ -337,7 +338,7 @@ describe("new page size + templates (keim 2026-12-22)", () => {
   it("none template is one frameless full-page panel", () => {
     const panels = templatePanels(1700, 2400, "none", seqIds());
     expect(panels).toHaveLength(1);
-    expect(panels[0]!.frame.style).toBe("none");
+    expect(panels[0]!.frame.style).toBe("frameless");
     expect(frameBBox(panels[0]!.frame)).toEqual({ minX: 0, minY: 0, maxX: 1700, maxY: 2400 });
   });
 
@@ -543,7 +544,7 @@ describe("split tree (keim 2026-12-22)", () => {
       width: 1700, height: 2400, template: "none",
     });
     expect(doc.pages[0]!.splitTree ?? null).toBeNull();
-    expect(doc.pages[0]!.panels[0]!.frame.style).toBe("none");
+    expect(doc.pages[0]!.panels[0]!.frame.style).toBe("frameless");
   });
 
   it("reading order is right-first for vertical splits in rtl", () => {
@@ -684,13 +685,21 @@ describe("split tree (keim 2026-12-22)", () => {
     expect(geo.second[3].y).toBe(800);
   });
 
-  it("bleed extends the leaf edge to the page border", () => {
+  it("bleed pushes vertices frameWidth/2 + 10px past the page border", () => {
     const { page } = treePage();
     const top = page.panels[0]!;
+    // Page frame width 10px: out = 10/2 + 10 = 15.
     const bled = setLeafBleed(page, top.id, "top", true);
     const panel = bled.panels.find((p) => p.id === top.id)!;
-    expect(panel.frame.points[0]!.y).toBe(0);
-    expect(panel.frame.points[1]!.y).toBe(0);
+    expect(panel.frame.points[0]!.y).toBe(-15);
+    expect(panel.frame.points[1]!.y).toBe(-15);
+    // Per-panel frame width drives the expansion.
+    const wide = setLeafBleed(
+      setPanelFrameWidth(page, top.id, 20), top.id, "left", true,
+    );
+    const widePanel = wide.panels.find((p) => p.id === top.id)!;
+    expect(widePanel.frame.points[0]!.x).toBe(-20);
+    expect(widePanel.frame.points[3]!.x).toBe(-20);
     const restored = setLeafBleed(bled, top.id, "top", false);
     expect(
       restored.panels.find((p) => p.id === top.id)!.frame.points[0]!.y,
@@ -1000,5 +1009,73 @@ describe("panel draw layers (keim 2026-12-23)", () => {
     expect(b.drawLayer).toBe("background");
     // Default standalone creation is foreground.
     expect(createPanel(rect, ids).drawLayer).toBe("foreground");
+  });
+});
+
+describe("panel type three states (keim 2026-12-23)", () => {
+  const treePage = () => {
+    const ids = seqIds();
+    const doc = createDocument("t", ids, 0, {
+      width: 1700, height: 2400, template: "split22",
+      marginPercent: 8, gapVerticalPercent: 2,
+      gapHorizontalPercent: 0.8, frameWidthPx: 10,
+    });
+    return { ids, doc, page: doc.pages[0]! };
+  };
+
+  it("new documents are version 2", () => {
+    expect(treePage().doc.version).toBe(2);
+  });
+
+  it("v1 style none migrates to frameless and stamps version 2", () => {
+    const { doc, page } = treePage();
+    const raw = JSON.parse(JSON.stringify({ ...doc, pages: [page] }));
+    raw.version = 1;
+    raw.pages[0].splitTree.first.style = "none";
+    raw.pages[0].panels[0].frame.style = "none";
+    raw.pages[0].panels.push({
+      ...raw.pages[0].panels[1], id: "free-1",
+      frame: { ...raw.pages[0].panels[1].frame, style: "none" },
+    });
+    const migrated = migrateDocument(raw);
+    expect(migrated.version).toBe(2);
+    expect(migrated.pages[0]!.panels[0]!.frame.style).toBe("frameless");
+    expect(
+      migrated.pages[0]!.panels.find((p) => p.id === "free-1")!.frame.style,
+    ).toBe("frameless");
+  });
+
+  it("v2 style none (hidden) survives migration", () => {
+    const { doc, page } = treePage();
+    const hidden = setPanelStyle(page, page.panels[0]!.id, "none");
+    const migrated = migrateDocument(
+      JSON.parse(JSON.stringify({ ...doc, pages: [hidden] })),
+    );
+    expect(migrated.pages[0]!.panels[0]!.frame.style).toBe("none");
+  });
+
+  it("setPanelStyle works for tree leaves and free panels", () => {
+    const { ids, page } = treePage();
+    const leaf = page.panels[0]!;
+    const hidden = setPanelStyle(page, leaf.id, "none");
+    expect(hidden.panels.find((p) => p.id === leaf.id)!.frame.style)
+      .toBe("none");
+    // Area is kept: same frame points, still in the tree.
+    expect(hidden.panels.find((p) => p.id === leaf.id)!.frame.points)
+      .toEqual(leaf.frame.points);
+    expect(isTreePanel(hidden, leaf.id)).toBe(true);
+    const free = createPanel(rect, ids);
+    const withFree = { ...page, panels: [...page.panels, free] };
+    const hiddenFree = setPanelStyle(withFree, free.id, "none");
+    expect(hiddenFree.panels.find((p) => p.id === free.id)!.frame.style)
+      .toBe("none");
+    // Hidden panels have no tap判定: the panel below wins.
+    const over = { ...page, panels: [...page.panels, free] };
+    expect(panelAtPoint(over, 300, 250)?.id).toBe(free.id);
+    const overHidden = setPanelStyle(over, free.id, "none");
+    expect(panelAtPoint(overHidden, 300, 250)?.id).not.toBe(free.id);
+    const back = setPanelStyle(hiddenFree, free.id, "frameless");
+    expect(back.panels.find((p) => p.id === free.id)!.frame.style)
+      .toBe("frameless");
   });
 });

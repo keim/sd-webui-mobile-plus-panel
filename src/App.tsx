@@ -7139,7 +7139,7 @@ export function App() {
             ]
       ) as LayerQuad;
       const doc: MangaDocument = {
-        version: 1,
+        version: 2,
         id: docId,
         title: name,
         storage: "page",
@@ -7170,7 +7170,7 @@ export function App() {
                 drawLayer: "foreground",
                 frame: {
                   points: framePoints,
-                  style: panelMask ? "normal" : "none",
+                  style: panelMask ? "normal" : "frameless",
                 },
                 layers: layers.slice(0, 10),
                 contentVersion: 1,

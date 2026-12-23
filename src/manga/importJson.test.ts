@@ -51,7 +51,7 @@ describe("importGenerationJson", () => {
     const sfx = c1.layers[2]!;
     if (sfx.kind !== "text") throw new Error("kind");
     expect(sfx.balloon).toBeNull();
-    expect(c2.frame.style).toBe("none");
+    expect(c2.frame.style).toBe("frameless");
     expect(c2.layers[0]?.kind).toBe("effect_lines");
     // title text without a panel lands in pageLayers
     expect(page.pageLayers).toHaveLength(1);

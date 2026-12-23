@@ -80,7 +80,11 @@ export const NEW_PAGE_TEMPLATES: { key: NewPageTemplate; label: string }[] = [
 export const MANGA_LAYER_MAX = DRAW_LAYER_MAX;
 
 export type MangaDocument = {
-  version: 1;
+  // Version 2 (keim 2026-12-23): panel style gained the
+  // hidden state, so "none" changed meaning from frameless
+  // (v1) to hidden and frameless got its own value.
+  // migrateDocument converts v1 documents and stamps 2.
+  version: 1 | 2;
   id: string;
   title: string;
   pages: MangaPage[];
@@ -207,21 +211,30 @@ export type MangaPage = {
   pageLayers: Layer[];
 };
 
-// Frame presence only (keim 2026-12-22): the former "cloud"
-// style was name-only (rendered as a normal frame) and is
-// removed; stored "cloud" values normalize to "normal".
-export type PanelFrameStyle = "normal" | "none";
+// Panel type, three states (keim 2026-12-23): "normal"
+// (framed), "frameless" (no frame line, the former v1
+// "none"), "none" (hidden: the area and layers are kept
+// but the panel itself is not drawn, in the pane or in
+// exports; only its number badge shows). The former
+// "cloud" style was name-only and reads as "normal".
+export type PanelFrameStyle = "normal" | "frameless" | "none";
 
-export function normalizeFrameStyle(style: unknown): PanelFrameStyle {
-  return style === "none" ? "none" : "normal";
+export function normalizeFrameStyle(
+  style: unknown,
+  // Legacy v1 documents: "none" meant frameless there.
+  legacy = false,
+): PanelFrameStyle {
+  if (style === "frameless") return "frameless";
+  if (style === "none") return legacy ? "frameless" : "none";
+  return "normal";
 }
 
 export type PanelFrame = {
   // Four vertices TL, TR, BR, BL in page coordinates (the
   // current panel-mask shape; generalizable to a polygon).
   points: LayerQuad;
-  // "none" = breakout / frameless panel. Bleed is not stored:
-  // an edge touching the page border draws no frame line.
+  // "frameless" = breakout panel (no frame line); "none" =
+  // hidden panel (kept area/layers, not drawn).
   style: PanelFrameStyle;
   // Per-panel frame line width (keim 2026-12-23); absent =
   // page settings frameWidthPx. For split-tree leaves this
@@ -434,7 +447,7 @@ export function createDocument(
   spec?: NewPageSpec,
 ): MangaDocument {
   return {
-    version: 1,
+    version: 2,
     id: idGen("doc"),
     title,
     pages: [createPage(idGen, spec)],
@@ -497,7 +510,7 @@ export function templatePanels(
 ): PanelGroup[] {
   if (template === "none") {
     const panel = createPanel({ minX: 0, minY: 0, maxX: width, maxY: height }, idGen);
-    return [{ ...panel, frame: { ...panel.frame, style: "none" } }];
+    return [{ ...panel, frame: { ...panel.frame, style: "frameless" } }];
   }
   const margin = percentOfLongSide(width, height, marginPercent);
   const inner: DrawBBox = {
@@ -683,6 +696,9 @@ export function withTextParams(layer: TextLayer, params: TextLayerParams): TextL
 // (rect = text rect, balloon inflated by padding) load with
 // the rect expanded by that padding, preserving appearance.
 export function migrateDocument(doc: MangaDocument): MangaDocument {
+  // v1 style "none" meant frameless; v2 "none" is hidden
+  // (keim 2026-12-23). Convert on the way in, stamp v2.
+  const legacyStyle = (doc.version ?? 1) < 2;
   const fixLayer = (layer: Layer): Layer => {
     if (layer.kind !== "text" || !layer.balloon) return layer;
     const legacy = (layer.balloon as { padding?: unknown }).padding;
@@ -703,13 +719,17 @@ export function migrateDocument(doc: MangaDocument): MangaDocument {
   };
   return {
     ...doc,
+    version: 2,
     pages: doc.pages.map((page) => {
       // Invalid / absent tree = free panels only (legacy
       // pages and generation-JSON imports stay readable).
       const splitTree = validSplitTree(page.splitTree)
         ? mapTree(page.splitTree, (node) =>
             node.kind === "leaf"
-              ? { ...node, style: normalizeFrameStyle(node.style) }
+              ? {
+                  ...node,
+                  style: normalizeFrameStyle(node.style, legacyStyle),
+                }
               : null,
           )
         : null;
@@ -734,7 +754,7 @@ export function migrateDocument(doc: MangaDocument): MangaDocument {
               : "foreground",
           frame: {
             ...panel.frame,
-            style: normalizeFrameStyle(panel.frame.style),
+            style: normalizeFrameStyle(panel.frame.style, legacyStyle),
           },
           layers: panel.layers.map(fixLayer),
         })),
@@ -852,6 +872,9 @@ export function panelAtPoint(page: MangaPage, x: number, y: number): PanelGroup 
   const ordered = paintOrderPanels(page);
   for (let i = ordered.length - 1; i >= 0; i--) {
     const panel = ordered[i] as PanelGroup;
+    // Hidden panels have no tap判定 (keim 2026-12-23):
+    // the panel below wins.
+    if (panel.frame.style === "none") continue;
     if (pointInQuad(panel.frame.points, { x, y })) return panel;
   }
   return null;
@@ -1458,10 +1481,13 @@ export type ComputedSplitLine = {
 };
 
 // Materialize the tree into leaf quads + split lines. The
-// root quad is the page rect inset by marginPx; bleed sides
-// extend the leaf edge to the page border (axis projection,
-// judgment). Invalid stored params are clamped on the fly
-// so a hand-edited page.json still renders quadrilaterals.
+// root quad is the page rect inset by marginPx; a bleed
+// side pushes its vertices past the page border by
+// frameWidth/2 + 10px, so a 10px margin area sits outside
+// the page and the frame line is not clipped at the edge
+// (keim 2026-12-23; axis projection). Invalid stored
+// params are clamped on the fly so a hand-edited page.json
+// still renders quadrilaterals.
 export function computeSplitTree(page: MangaPage): {
   leaves: ComputedLeaf[];
   lines: ComputedSplitLine[];
@@ -1481,10 +1507,21 @@ export function computeSplitTree(page: MangaPage): {
     if (tree.kind === "leaf") {
       const pts = quad.map((p) => ({ ...p })) as LayerQuad;
       const bleed = tree.bleed ?? {};
-      if (bleed.top) { pts[0].y = 0; pts[1].y = 0; }
-      if (bleed.bottom) { pts[2].y = page.height; pts[3].y = page.height; }
-      if (bleed.left) { pts[0].x = 0; pts[3].x = 0; }
-      if (bleed.right) { pts[1].x = page.width; pts[2].x = page.width; }
+      const frameWidth = Math.min(
+        64,
+        Math.max(0, tree.frameWidthPx ?? settings.frameWidthPx),
+      );
+      const out = frameWidth / 2 + 10;
+      if (bleed.top) { pts[0].y = -out; pts[1].y = -out; }
+      if (bleed.bottom) {
+        pts[2].y = page.height + out;
+        pts[3].y = page.height + out;
+      }
+      if (bleed.left) { pts[0].x = -out; pts[3].x = -out; }
+      if (bleed.right) {
+        pts[1].x = page.width + out;
+        pts[2].x = page.width + out;
+      }
       leaves.push({ leaf: tree, points: pts, order: 0 });
       return;
     }
@@ -1737,18 +1774,34 @@ export function setLeafBleed(
   return syncSplitTree({ ...page, splitTree: tree });
 }
 
-export function setLeafStyle(
+// Panel type (keim 2026-12-23): normal / frameless /
+// hidden. Tree leaves hold it on the leaf (materialized by
+// syncSplitTree); free panels carry it on the frame.
+export function setPanelStyle(
   page: MangaPage,
   panelId: string,
   style: PanelFrameStyle,
 ): MangaPage {
-  if (!page.splitTree) return page;
-  const tree = mapTree(page.splitTree, (node) =>
-    node.kind === "leaf" && node.panelId === panelId
-      ? { ...node, style }
-      : null,
-  );
-  return syncSplitTree({ ...page, splitTree: tree });
+  if (page.splitTree && isTreePanel(page, panelId)) {
+    const tree = mapTree(page.splitTree, (node) =>
+      node.kind === "leaf" && node.panelId === panelId
+        ? { ...node, style }
+        : null,
+    );
+    return syncSplitTree({ ...page, splitTree: tree });
+  }
+  return {
+    ...page,
+    panels: page.panels.map((p) =>
+      p.id === panelId
+        ? {
+            ...p,
+            frame: { ...p.frame, style },
+            contentVersion: p.contentVersion + 1,
+          }
+        : p,
+    ),
+  };
 }
 
 function findSplitNode(tree: SplitTree, nodeId: string): SplitNode | null {
