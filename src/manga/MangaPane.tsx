@@ -520,6 +520,10 @@ export function MangaPane(props: {
   const [tool, setTool] = useState<
     "split" | "image" | "json" | "save" | null
   >(null);
+  // Bleed sub-popup of the split popup (keim 2026-12-24):
+  // opened by the 断ち切り button, only for a selected
+  // main (split-tree) panel.
+  const [bleedOpen, setBleedOpen] = useState(false);
   const [downloadName, setDownloadName] = useState("");
   const [importText, setImportText] = useState("");
   const [importMessage, setImportMessage] = useState<string | null>(null);
@@ -611,6 +615,11 @@ export function MangaPane(props: {
     doc?.pages[Math.min(pageIndex, Math.max(0, doc.pages.length - 1))] ?? null;
   const selectedPanel =
     page?.panels.find((p) => p.id === selectedPanelId) ?? null;
+  const selectedTreePanel =
+    !!page && !!selectedPanel && isTreePanel(page, selectedPanel.id);
+  useEffect(() => {
+    if (tool !== "split" || !selectedTreePanel) setBleedOpen(false);
+  }, [tool, selectedTreePanel]);
 
   useEffect(() => () => clearLongPress(), []);
 
@@ -2026,24 +2035,53 @@ export function MangaPane(props: {
             style={{ bottom: "4.25rem" }}
           >
             {/* Split popup (keim 2026-12-22, labels renamed
-                2026-12-23): upper row
-                左右分割 / 上下分割 / コマ生成 / コマ複製 /
-                コマ削除 (merge deleted and panel
-                creation / duplication moved here, both
-                foreground, keim 2026-12-24), then
-                断ち切り上・下・左・右, then the panel type
-                three-way choice 通常 / 枠無し / 非表示 (keim
-                2026-12-23). Every button is icon + label at
-                the process popup size (3.25rem rows). The
-                popup stays open until another tool is
-                selected. */}
-            <div className="grid" style={{ gridTemplateColumns: "repeat(5, 1fr)" }}>
+                2026-12-23): upper row 左右分割 / 上下分割 /
+                断ち切り (or the background/foreground toggle
+                for a free panel) / コマ生成 / コマ複製 /
+                コマ削除 (keim 2026-12-24), then the panel
+                type three-way choice 通常 / 枠無し / 非表示
+                (keim 2026-12-23). The bleed sides live in a
+                sub-popup opened by the 断ち切り button. Every
+                button is icon + label at the process popup
+                size (3.25rem rows). The popup stays open
+                until another tool is selected. */}
+            <div className="grid" style={{ gridTemplateColumns: "repeat(6, 1fr)" }}>
               {(
                 [
                   ["コマを左右分割", "左右分割", "M4 4h16v16H4zM12 4v16", !selectedPanel,
                     () => void splitSelectedPanel("vertical")],
                   ["コマを上下分割", "上下分割", "M4 4h16v16H4zM4 12h16", !selectedPanel,
                     () => void splitSelectedPanel("horizontal")],
+                  ...((): [string, string, string, boolean, () => void][] => {
+                    // Slot left of コマ生成 (keim 2026-12-24):
+                    // a free (independent) panel swaps the
+                    // 断ち切り button for a background /
+                    // foreground toggle showing the current
+                    // layer; a main (tree) panel shows the
+                    // 断ち切り button, enabled only then.
+                    if (page && selectedPanel && !selectedTreePanel) {
+                      const current = drawLayerOf(page, selectedPanel);
+                      const next =
+                        current === "background" ? "foreground" : "background";
+                      return [[
+                        "背景前景切り替え",
+                        current === "background" ? "背景コマ" : "前景コマ",
+                        current === "background"
+                          ? "M7 4h13v13H7zM4 7v13h13"
+                          : "M7 7h13v13H7zM4 17V4h13",
+                        false,
+                        () => updatePage(
+                          setPanelDrawLayer(page, selectedPanel.id, next)),
+                      ]];
+                    }
+                    return [[
+                      "断ち切り",
+                      "断ち切り",
+                      "M6 6h12v12H6zM12 2v3M12 19v3M2 12h3M19 12h3",
+                      !selectedTreePanel,
+                      () => setBleedOpen((o) => !o),
+                    ]];
+                  })(),
                   ["コマを生成", "コマ生成",
                     "M4 4h16v16H4zM12 9v6M9 12h6", false,
                     addNewPanel],
@@ -2056,10 +2094,17 @@ export function MangaPane(props: {
                 ] as [string, string, string, boolean, () => void][]
               ).map(([label, text, d, disabled, onClick]) => (
                 <button key={label} type="button" aria-label={label}
+                  aria-pressed={label === "断ち切り" ? bleedOpen : undefined}
+                  aria-expanded={label === "断ち切り" ? bleedOpen : undefined}
                   disabled={disabled}
                   onClick={onClick}
                   className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 disabled:opacity-40"
-                  style={{ minHeight: "3.25rem" }}>
+                  style={{
+                    minHeight: "3.25rem",
+                    ...(label === "断ち切り" && bleedOpen
+                      ? { backgroundColor: "var(--accent)", color: "var(--accent-text)" }
+                      : {}),
+                  }}>
                   <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                     <path d={d} />
                   </svg>
@@ -2067,7 +2112,13 @@ export function MangaPane(props: {
                 </button>
               ))}
             </div>
-            <div className="grid" style={{ gridTemplateColumns: "repeat(4, 1fr)" }}>
+            {bleedOpen && selectedTreePanel && (
+            <div
+              className="absolute inset-x-0 z-30 grid border-t bg-[var(--surface)]"
+              role="group"
+              aria-label="断ち切りパネル"
+              style={{ bottom: "100%", gridTemplateColumns: "repeat(4, 1fr)" }}
+            >
               {(
                 [
                   ["top", "断ち切り上", "M4 3h16M6 7h12v14H6z"],
@@ -2112,6 +2163,7 @@ export function MangaPane(props: {
                 );
               })}
             </div>
+            )}
             {/* Panel type three-way choice (keim
                 2026-12-23): normal / frameless / hidden.
                 Applies to tree leaves and free panels
@@ -2189,49 +2241,6 @@ export function MangaPane(props: {
                   updatePage(setPanelFrameWidth(page, selectedPanel.id, v))
                 }
               />
-            </div>
-            {/* Selected panel's draw layer (keim 2026-12-23):
-                background / foreground. Tree panels are
-                main only, so both choices are disabled for
-                them; the pressed button shows the current
-                layer. No main button: it can never be
-                selected here (keim 2026-12-24). */}
-            <div className="grid" style={{ gridTemplateColumns: "repeat(2, 1fr)" }}>
-              {(
-                [
-                  ["background", "選択コマを背景コマにする", "背景コマ",
-                    "M7 4h13v13H7zM4 7v13h13"],
-                  ["foreground", "選択コマを前景コマにする", "前景コマ",
-                    "M7 7h13v13H7zM4 17V4h13"],
-                ] as const
-              ).map(([layer, label, text, d]) => {
-                const treePanel =
-                  !!page && !!selectedPanel && isTreePanel(page, selectedPanel.id);
-                const current =
-                  page && selectedPanel ? drawLayerOf(page, selectedPanel) : null;
-                const disabled = !selectedPanel || treePanel;
-                return (
-                  <button key={layer} type="button" aria-label={label}
-                    aria-pressed={current === layer}
-                    disabled={disabled}
-                    onClick={() =>
-                      page && selectedPanel &&
-                      updatePage(setPanelDrawLayer(page, selectedPanel.id, layer))
-                    }
-                    className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 disabled:opacity-40"
-                    style={{
-                      minHeight: "3.25rem",
-                      ...(current === layer
-                        ? { backgroundColor: "var(--accent)", color: "var(--accent-text)" }
-                        : {}),
-                    }}>
-                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                      <path d={d} />
-                    </svg>
-                    <span className="text-[10px] font-semibold leading-none">{text}</span>
-                  </button>
-                );
-              })}
             </div>
           </div>
         )}
