@@ -13,10 +13,12 @@ import {
   DRAG_HIT_HALF_PX,
   DRAW_BLEND_MODES,
   DRAW_LAYER_MAX,
+  ROT_HANDLE_DIST_PX,
   SNAP_PX,
   panelLogicalSize,
   panelMaskBBox,
 } from "../geometry";
+import type { ComputedSplitLine } from "../manga/model";
 import {
   BLUR_PX_LIST,
   DRAW_BRUSH_SIZES,
@@ -66,6 +68,16 @@ export type ProcessPaneCtx = {
     // Split-tree leaf: frame derived from the tree, frame
     // editing disabled (keim 2026-12-22).
     frameLocked?: boolean;
+    // Adjacent split lines (keim 2026-12-23): their drag
+    // points are shown in place of the frame handles, not
+    // operable here — pointerdown returns to the manga
+    // pane as that control's pointerdown.
+    splitLines?: ComputedSplitLine[];
+    onSplitPointDown?: (
+      nodeId: string,
+      kind: "line" | "rotate",
+      e: React.PointerEvent,
+    ) => void;
   } | null;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   editorSource: any;
@@ -899,6 +911,27 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                       pointerEvents: "none",
                     }}
                     onPointerDown={(e) => {
+                      const splitTarget = e.target as Element;
+                      const splitLineAttr = splitTarget.getAttribute(
+                        "data-process-split-line",
+                      );
+                      const splitRotateAttr = splitTarget.getAttribute(
+                        "data-process-split-rotate",
+                      );
+                      if (splitLineAttr || splitRotateAttr) {
+                        // Adjacent split point (keim
+                        // 2026-12-23): not operable here;
+                        // return to the manga pane as that
+                        // control's pointerdown.
+                        e.stopPropagation();
+                        e.preventDefault();
+                        mangaEdit?.onSplitPointDown?.(
+                          (splitLineAttr ?? splitRotateAttr) as string,
+                          splitRotateAttr ? "rotate" : "line",
+                          e,
+                        );
+                        return;
+                      }
                       if (mangaEdit?.frameLocked) return;
                       const target = e.target as Element;
                       const vertexAttr =
@@ -1118,6 +1151,104 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                             strokeWidth={frame}
                             pointerEvents="none"
                           />
+                          {/* Adjacent split-line drag points
+                              (keim 2026-12-23): shown in
+                              place of the locked frame
+                              handles, same dress as the manga
+                              pane's split controls. Pressing
+                              one returns to the manga pane as
+                              that control's pointerdown (see
+                              the svg onPointerDown above).
+                              Line coordinates are page
+                              coordinates; process coords are
+                              page + panelOrigin. */}
+                          {mangaEdit?.frameLocked &&
+                            (mangaEdit.splitLines ?? []).map((line) => {
+                              const totalScale = Math.max(
+                                displayScale * processZoom.scale,
+                                0.01,
+                              );
+                              const rad = (line.angle * Math.PI) / 180;
+                              const dist =
+                                ROT_HANDLE_DIST_PX / totalScale;
+                              const cx = line.center.x + panelOrigin.x;
+                              const cy = line.center.y + panelOrigin.y;
+                              const handle =
+                                line.dir === "vertical"
+                                  ? {
+                                      x: cx - Math.sin(rad) * dist,
+                                      y: cy + Math.cos(rad) * dist,
+                                    }
+                                  : {
+                                      x: cx + Math.cos(rad) * dist,
+                                      y: cy + Math.sin(rad) * dist,
+                                    };
+                              const hitR = DRAG_HIT_HALF_PX / totalScale;
+                              const visR = 12 / totalScale;
+                              return (
+                                <g key={line.nodeId}>
+                                  <line
+                                    data-process-split-dash={line.nodeId}
+                                    x1={line.a.x + panelOrigin.x}
+                                    y1={line.a.y + panelOrigin.y}
+                                    x2={line.b.x + panelOrigin.x}
+                                    y2={line.b.y + panelOrigin.y}
+                                    stroke="var(--accent)"
+                                    strokeOpacity={0.5}
+                                    strokeWidth={2.5 / totalScale}
+                                    strokeDasharray={`${8 / totalScale} ${6 / totalScale}`}
+                                    pointerEvents="none"
+                                  />
+                                  <line
+                                    data-process-split-line={line.nodeId}
+                                    x1={line.a.x + panelOrigin.x}
+                                    y1={line.a.y + panelOrigin.y}
+                                    x2={line.b.x + panelOrigin.x}
+                                    y2={line.b.y + panelOrigin.y}
+                                    stroke="transparent"
+                                    strokeWidth={hitR * 2}
+                                    pointerEvents="all"
+                                    style={{
+                                      cursor:
+                                        line.dir === "vertical"
+                                          ? "ew-resize"
+                                          : "ns-resize",
+                                    }}
+                                  />
+                                  <circle
+                                    data-process-split-center={line.nodeId}
+                                    cx={cx}
+                                    cy={cy}
+                                    r={visR}
+                                    fill="var(--accent)"
+                                    stroke="#ffffff"
+                                    strokeWidth={2 / totalScale}
+                                    pointerEvents="none"
+                                  />
+                                  <circle
+                                    data-process-split-rotate={line.nodeId}
+                                    cx={handle.x}
+                                    cy={handle.y}
+                                    r={hitR}
+                                    fill="transparent"
+                                    pointerEvents="all"
+                                    style={{ cursor: "grab" }}
+                                  />
+                                  <circle
+                                    data-process-split-rotate-visible={
+                                      line.nodeId
+                                    }
+                                    cx={handle.x}
+                                    cy={handle.y}
+                                    r={visR}
+                                    fill="#ffffff"
+                                    stroke="var(--accent)"
+                                    strokeWidth={2.5 / totalScale}
+                                    pointerEvents="none"
+                                  />
+                                </g>
+                              );
+                            })}
                           {!mangaEdit?.frameLocked && points.map((pt, i) => {
                             const next = points[(i + 1) % 4]!;
                             const mx = mid(pt.x, next.x);

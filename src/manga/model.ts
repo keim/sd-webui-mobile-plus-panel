@@ -1480,12 +1480,59 @@ export type ComputedSplitLine = {
   parent: LayerQuad;
 };
 
+// Bleed vertex calculation (keim 2026-12-23): a bleed
+// side's edge line is replaced by the page border pushed
+// out by frameWidth/2 + 10px (a 10px margin area outside
+// the page, so the frame line is not clipped at the edge),
+// and each vertex is the intersection of its two edge
+// lines. A slanted frame edge therefore continues along
+// its own extension line to the pushed-out border instead
+// of being axis-projected, so neighbouring frames stay
+// parallel across an angled split.
+export function applyBleedToQuad(
+  quad: LayerQuad,
+  bleed: BleedSides,
+  pageWidth: number,
+  pageHeight: number,
+  out: number,
+): LayerQuad {
+  const [tl, tr, br, bl] = quad;
+  type EdgeLine = { a: QuadPoint; b: QuadPoint };
+  const top: EdgeLine = bleed.top
+    ? { a: { x: 0, y: -out }, b: { x: 1, y: -out } }
+    : { a: tl, b: tr };
+  const bottom: EdgeLine = bleed.bottom
+    ? { a: { x: 0, y: pageHeight + out }, b: { x: 1, y: pageHeight + out } }
+    : { a: bl, b: br };
+  const left: EdgeLine = bleed.left
+    ? { a: { x: -out, y: 0 }, b: { x: -out, y: 1 } }
+    : { a: tl, b: bl };
+  const right: EdgeLine = bleed.right
+    ? { a: { x: pageWidth + out, y: 0 }, b: { x: pageWidth + out, y: 1 } }
+    : { a: tr, b: br };
+  const intersect = (l1: EdgeLine, l2: EdgeLine, fallback: QuadPoint) => {
+    const d1 = { x: l1.b.x - l1.a.x, y: l1.b.y - l1.a.y };
+    const d2 = { x: l2.b.x - l2.a.x, y: l2.b.y - l2.a.y };
+    const denom = d1.x * d2.y - d1.y * d2.x;
+    if (Math.abs(denom) < 1e-9) return { ...fallback };
+    const t =
+      ((l2.a.x - l1.a.x) * d2.y - (l2.a.y - l1.a.y) * d2.x) / denom;
+    return {
+      x: Math.round(l1.a.x + d1.x * t),
+      y: Math.round(l1.a.y + d1.y * t),
+    };
+  };
+  return [
+    intersect(top, left, tl),
+    intersect(top, right, tr),
+    intersect(bottom, right, br),
+    intersect(bottom, left, bl),
+  ];
+}
+
 // Materialize the tree into leaf quads + split lines. The
-// root quad is the page rect inset by marginPx; a bleed
-// side pushes its vertices past the page border by
-// frameWidth/2 + 10px, so a 10px margin area sits outside
-// the page and the frame line is not clipped at the edge
-// (keim 2026-12-23; axis projection). Invalid stored
+// root quad is the page rect inset by marginPx; bleed
+// sides go through applyBleedToQuad above. Invalid stored
 // params are clamped on the fly so a hand-edited page.json
 // still renders quadrilaterals.
 export function computeSplitTree(page: MangaPage): {
@@ -1505,23 +1552,15 @@ export function computeSplitTree(page: MangaPage): {
   ];
   const walk = (tree: SplitTree, quad: LayerQuad) => {
     if (tree.kind === "leaf") {
-      const pts = quad.map((p) => ({ ...p })) as LayerQuad;
       const bleed = tree.bleed ?? {};
       const frameWidth = Math.min(
         64,
         Math.max(0, tree.frameWidthPx ?? settings.frameWidthPx),
       );
       const out = frameWidth / 2 + 10;
-      if (bleed.top) { pts[0].y = -out; pts[1].y = -out; }
-      if (bleed.bottom) {
-        pts[2].y = page.height + out;
-        pts[3].y = page.height + out;
-      }
-      if (bleed.left) { pts[0].x = -out; pts[3].x = -out; }
-      if (bleed.right) {
-        pts[1].x = page.width + out;
-        pts[2].x = page.width + out;
-      }
+      const pts = applyBleedToQuad(
+        quad, bleed, page.width, page.height, out,
+      );
       leaves.push({ leaf: tree, points: pts, order: 0 });
       return;
     }
@@ -1578,6 +1617,30 @@ export function readingOrderOf(page: MangaPage): Map<string, number> {
   return new Map(
     computeSplitTree(page).leaves.map((l) => [l.leaf.panelId, l.order]),
   );
+}
+
+// Split lines adjacent to a tree leaf (keim 2026-12-23):
+// the ancestor split nodes bounding the leaf's region.
+// The process pane shows their drag points in place of the
+// locked frame handles; pressing one returns to the manga
+// pane as that line's pointerdown.
+export function adjacentSplitLines(
+  page: MangaPage,
+  panelId: string,
+): ComputedSplitLine[] {
+  if (!page.splitTree) return [];
+  const ancestorIds: string[] = [];
+  const walk = (tree: SplitTree): boolean => {
+    if (tree.kind === "leaf") return tree.panelId === panelId;
+    if (walk(tree.first) || walk(tree.second)) {
+      ancestorIds.push(tree.id);
+      return true;
+    }
+    return false;
+  };
+  if (!walk(page.splitTree)) return [];
+  const wanted = new Set(ancestorIds);
+  return computeSplitTree(page).lines.filter((l) => wanted.has(l.nodeId));
 }
 
 // Re-materialize leaf panels from the tree (frames, style,

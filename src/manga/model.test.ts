@@ -29,6 +29,8 @@ import {
   pageSettingsOf,
   percentOfLongSide,
   templatePanels,
+  adjacentSplitLines,
+  applyBleedToQuad,
   clampSplitParams,
   computeSplitTree,
   drawLayerOf,
@@ -704,6 +706,90 @@ describe("split tree (keim 2026-12-22)", () => {
     expect(
       restored.panels.find((p) => p.id === top.id)!.frame.points[0]!.y,
     ).toBe(192);
+  });
+
+  it("angled bleed vertices follow the frame extension lines", () => {
+    // keim 2026-12-23: the vertex is the slanted frame
+    // edge's extension meeting the pushed-out page border,
+    // so the two frames sharing an angled split stay
+    // parallel instead of bending at the border.
+    const quad = [
+      { x: 200, y: 200 }, { x: 800, y: 200 },
+      { x: 900, y: 1000 }, { x: 200, y: 1000 },
+    ] as Parameters<typeof applyBleedToQuad>[0];
+    const bled = applyBleedToQuad(quad, { top: true }, 1700, 2400, 15);
+    expect(bled[0]).toEqual({ x: 200, y: -15 });
+    // Right edge direction (100, 800): extended from y=200
+    // to y=-15 it shifts x by -100 * 215 / 800 = -26.875.
+    expect(bled[1]!.y).toBe(-15);
+    expect(bled[1]!.x).toBe(773);
+    // The extended edge stays collinear with the original.
+    const cross =
+      (900 - 800) * (bled[1]!.y - 200) - (1000 - 200) * (bled[1]!.x - 800);
+    expect(Math.abs(cross)).toBeLessThan(1000);
+    // Corner bleed on two sides lands on the pushed-out
+    // corner; the other vertices follow their extensions.
+    const corner = applyBleedToQuad(
+      quad, { top: true, right: true }, 1700, 2400, 15,
+    );
+    expect(corner[1]).toEqual({ x: 1715, y: -15 });
+    expect(corner[2]!.x).toBe(1715);
+    expect(corner[2]!.y).toBe(1000);
+  });
+
+  it("angled split bleed keeps the shared frames parallel", () => {
+    const { ids, page } = treePage();
+    const split = splitLeafInPage(page, page.panels[0]!.id, "vertical", ids);
+    const line = computeSplitTree(split).lines.find(
+      (l) => l.dir === "vertical",
+    )!;
+    const angled = updateSplitNode(split, line.nodeId, { angle: 20 });
+    const topPanels = angled.panels
+      .filter((p) => frameBBox(p.frame).minY === 192)
+      .sort((x, y) => frameBBox(x.frame).minX - frameBBox(y.frame).minX);
+    expect(topPanels).toHaveLength(2);
+    let bled = angled;
+    for (const p of topPanels) bled = setLeafBleed(bled, p.id, "top", true);
+    const [a, b] = topPanels.map(
+      (p) => bled.panels.find((q) => q.id === p.id)!.frame.points,
+    );
+    // Both top vertices sit on the pushed-out border.
+    for (const pts of [a!, b!]) {
+      expect(pts[0]!.y).toBe(-15);
+      expect(pts[1]!.y).toBe(-15);
+    }
+    // The facing cut edges (a: TR->BR, b: TL->BL) stay
+    // parallel: direction cross product ~0 relative to the
+    // edge lengths (rounding only).
+    const da = { x: a![2]!.x - a![1]!.x, y: a![2]!.y - a![1]!.y };
+    const db = { x: b![3]!.x - b![0]!.x, y: b![3]!.y - b![0]!.y };
+    const cross = Math.abs(da.x * db.y - da.y * db.x);
+    expect(cross).toBeLessThan(
+      Math.hypot(da.x, da.y) * Math.hypot(db.x, db.y) * 0.01,
+    );
+    // Extension, not axis projection: the cut vertices moved
+    // sideways from their pre-bleed x.
+    const before = topPanels.map((p) => p.frame.points);
+    expect(a![1]!.x).not.toBe(before[0]![1]!.x);
+    expect(b![0]!.x).not.toBe(before[1]![0]!.x);
+  });
+
+  it("adjacent split lines are the leaf's ancestor splits", () => {
+    const { ids, page } = treePage();
+    const split = splitLeafInPage(page, page.panels[0]!.id, "vertical", ids);
+    // Top leaves border both the root horizontal split and
+    // the new vertical one; the bottom leaf only the root.
+    const top = split.panels.filter((p) => frameBBox(p.frame).minY === 192);
+    const bottom = split.panels.find(
+      (p) => frameBBox(p.frame).minY > 192,
+    )!;
+    for (const p of top) {
+      expect(
+        adjacentSplitLines(split, p.id).map((l) => l.dir).sort(),
+      ).toEqual(["horizontal", "vertical"]);
+    }
+    expect(adjacentSplitLines(split, bottom.id)).toHaveLength(1);
+    expect(adjacentSplitLines(split, "no-such-panel")).toEqual([]);
   });
 
   it("merge keeps every layer and refuses over the cap", () => {

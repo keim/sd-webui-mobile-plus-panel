@@ -80,7 +80,19 @@ import { renderEffectBitmap } from "./effectRender";
 import { effectSpecOf } from "./model";
 import { importGenerationJson } from "./importJson";
 import { bytesToBase64 } from "../api";
-import { useImageZoom } from "../imageZoom";
+import { useImageZoom, type PageViewTransfer } from "../imageZoom";
+
+// A split-line drag handed over from the process pane
+// (keim 2026-12-23): pressing an adjacent split point
+// there returns here as that control's pointerdown, so
+// the drag continues from the original press position.
+export type MangaSplitDragTransfer = {
+  nodeId: string;
+  kind: "line" | "rotate";
+  pointerId: number;
+  clientX: number;
+  clientY: number;
+};
 
 export type MangaCurrentImage = {
   ref: ServerImageRef;
@@ -436,10 +448,22 @@ export function MangaPane(props: {
   currentImage: MangaCurrentImage;
   imageCandidates?: MangaImageCandidate[];
   // Phase 2: expand the selected PanelGroup into the
-  // process pane (App owns the mapping / write-back).
-  onEditPanel: (doc: MangaDocument, panel: PanelGroup) => void;
+  // process pane (App owns the mapping / write-back). The
+  // current page view rides along so the process pane
+  // opens at the same position and magnification (keim
+  // 2026-12-23).
+  onEditPanel: (
+    doc: MangaDocument,
+    panel: PanelGroup,
+    view?: PageViewTransfer,
+  ) => void;
   initialDocId?: string | null;
   initialPanelId?: string | null;
+  // View / split drag handed back from the process pane;
+  // applied once after the document loads, then consumed.
+  initialView?: PageViewTransfer | null;
+  initialSplitDrag?: MangaSplitDragTransfer | null;
+  onInitialConsumed?: () => void;
 }) {
   const [dirty, setDirty] = useState(true);
   const uploadedAssetIdsRef = useRef<string[]>([]);
@@ -543,6 +567,22 @@ export function MangaPane(props: {
   // just by being opened.
   const persistedJsonRef = useRef<string | null>(null);
   const dragRef = useRef<DragState | null>(null);
+  // Panel long-press (keim 2026-12-23): 500ms held still on
+  // a panel opens its process-pane edit, the same timing
+  // as the other long-presses; moving past the common drag
+  // arm distance, lifting, or a second finger cancels it.
+  const longPressRef = useRef<{
+    timer: number;
+    pointerId: number;
+    startX: number;
+    startY: number;
+  } | null>(null);
+  const clearLongPress = () => {
+    if (longPressRef.current) {
+      window.clearTimeout(longPressRef.current.timer);
+      longPressRef.current = null;
+    }
+  };
   const svgRef = useRef<SVGSVGElement | null>(null);
   const docRef = useRef<MangaDocument | null>(null);
   docRef.current = doc;
@@ -554,6 +594,7 @@ export function MangaPane(props: {
   // for a pinch.
   const activePointersRef = useRef(new Set<number>());
   const cancelDragForPinch = () => {
+    clearLongPress();
     const drag = dragRef.current;
     dragRef.current = null;
     const currentDoc = docRef.current;
@@ -592,6 +633,8 @@ export function MangaPane(props: {
     doc?.pages[Math.min(pageIndex, Math.max(0, doc.pages.length - 1))] ?? null;
   const selectedPanel =
     page?.panels.find((p) => p.id === selectedPanelId) ?? null;
+
+  useEffect(() => () => clearLongPress(), []);
 
   // Initial load: the one temporary local page, if any.
   // No server traffic.
@@ -1002,6 +1045,23 @@ export function MangaPane(props: {
     return rect.width / page.width;
   };
 
+  // The current page view as a transfer (keim 2026-12-23):
+  // display scale + screen position of the page origin,
+  // read off the transformed SVG box (preserveAspectRatio
+  // meet letterboxing inside the fitted box included).
+  const captureView = (): PageViewTransfer | undefined => {
+    const svg = svgRef.current;
+    if (!svg || !page) return undefined;
+    const rect = svg.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return undefined;
+    const scale = Math.min(rect.width / page.width, rect.height / page.height);
+    return {
+      scale,
+      originX: rect.left + (rect.width - page.width * scale) / 2,
+      originY: rect.top + (rect.height - page.height * scale) / 2,
+    };
+  };
+
   const onPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     activePointersRef.current.add(e.pointerId);
     zoom.handlers.onPointerDown(e);
@@ -1020,6 +1080,8 @@ export function MangaPane(props: {
       // Number badge tap selects the panel (keim
       // 2026-12-23): the only selection route for hidden
       // panels, which have no panel tap判定 of their own.
+      clearLongPress();
+      dragRef.current = null;
       setSelectedPanelId(badgeAttr);
       return;
     }
@@ -1078,6 +1140,28 @@ export function MangaPane(props: {
       const panel = page.panels.find((p) => p.id === panelAttr);
       if (!panel) return;
       setSelectedPanelId(panel.id);
+      // Long-press opens the panel's process edit at the
+      // same position and magnification (keim 2026-12-23).
+      // A move drag starting first (past the arm distance)
+      // or a pinch cancels it in onPointerMove /
+      // cancelDragForPinch.
+      clearLongPress();
+      const pointerId = e.pointerId;
+      longPressRef.current = {
+        pointerId,
+        startX: e.clientX,
+        startY: e.clientY,
+        timer: window.setTimeout(() => {
+          if (longPressRef.current?.pointerId !== pointerId) return;
+          longPressRef.current = null;
+          if (!activePointersRef.current.has(pointerId)) return;
+          const currentDoc = docRef.current;
+          if (!currentDoc) return;
+          dragRef.current = null;
+          flushPendingSave();
+          props.onEditPanel(currentDoc, panel, captureView());
+        }, 500),
+      };
       // Split-tree leaves are placed by the tree: selecting
       // only, no move drag (keim 2026-12-22).
       if (isTreePanel(page, panel.id)) return;
@@ -1094,6 +1178,8 @@ export function MangaPane(props: {
     } else {
       // Outside panels and drag points: no selection
       // (keim 2026-12-23).
+      clearLongPress();
+      dragRef.current = null;
       clearSelection();
       return;
     }
@@ -1106,7 +1192,20 @@ export function MangaPane(props: {
 
   const onPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     zoom.handlers.onPointerMove(e);
+    const lp = longPressRef.current;
+    if (
+      lp &&
+      lp.pointerId === e.pointerId &&
+      Math.hypot(e.clientX - lp.startX, e.clientY - lp.startY) >=
+        DRAG_ARM_PX
+    ) {
+      clearLongPress();
+    }
     if (activePointersRef.current.size > 1) return;
+    // A transferred split drag (keim 2026-12-23) seeds the
+    // active set on mount; a stale drag whose pointer is
+    // not active must never move anything.
+    if (!activePointersRef.current.has(e.pointerId)) return;
     const drag = dragRef.current;
     const currentDoc = docRef.current;
     if (!drag || drag.pointerId !== e.pointerId || !currentDoc) return;
@@ -1243,11 +1342,143 @@ export function MangaPane(props: {
   const onPointerEnd = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.type === "pointercancel") zoom.handlers.onPointerCancel(e);
     else zoom.handlers.onPointerUp(e);
+    if (longPressRef.current?.pointerId === e.pointerId) {
+      clearLongPress();
+    }
     activePointersRef.current.delete(e.pointerId);
     if (dragRef.current?.pointerId === e.pointerId) {
       dragRef.current = null;
     }
   };
+
+  // View / split drag handed back from the process pane
+  // (keim 2026-12-23): reproduce the exact position and
+  // magnification, and continue the split-line drag from
+  // the press that happened over there. The split tool
+  // opens first so its popup layout settles before the
+  // view math reads the area size.
+  const onPointerMoveRef = useRef(onPointerMove);
+  onPointerMoveRef.current = onPointerMove;
+  const onPointerEndRef = useRef(onPointerEnd);
+  onPointerEndRef.current = onPointerEnd;
+  const initialAppliedRef = useRef(false);
+  const initialCleanupRef = useRef<(() => void) | null>(null);
+  useEffect(() => () => initialCleanupRef.current?.(), []);
+  useEffect(() => {
+    if (initialAppliedRef.current || !loaded) return;
+    if (!doc || !page) {
+      // Nothing to apply to; still consume so a stale
+      // transfer never replays on a later entry.
+      initialAppliedRef.current = true;
+      props.onInitialConsumed?.();
+      return;
+    }
+    if (props.initialSplitDrag && tool !== "split") {
+      setTool("split");
+      return;
+    }
+    initialAppliedRef.current = true;
+    const view = props.initialView;
+    if (view) {
+      const area = zoom.areaRef.current;
+      if (area) {
+        const rect = area.getBoundingClientRect();
+        const fit = Math.min(rect.width / page.width, rect.height / page.height);
+        const fittedW = Math.floor(page.width * fit);
+        const fittedH = Math.floor(page.height * fit);
+        const fitScale = Math.min(
+          fittedW / page.width,
+          fittedH / page.height,
+        );
+        if (fitScale > 0) {
+          const zoomScale = view.scale / fitScale;
+          zoom.applyView({
+            scale: zoomScale,
+            tx:
+              view.originX -
+              (rect.left + rect.width / 2) +
+              (view.scale * page.width) / 2,
+            ty:
+              view.originY -
+              (rect.top + rect.height / 2) +
+              (view.scale * page.height) / 2,
+          });
+        }
+      }
+    }
+    const transfer = props.initialSplitDrag;
+    if (transfer) {
+      const line = computeSplitTree(page).lines.find(
+        (l) => l.nodeId === transfer.nodeId,
+      );
+      if (line && page.panels[0]) {
+        setSelectedSplitId(line.nodeId);
+        const bb = frameBBox({ points: line.parent, style: "normal" });
+        const handleScale = Math.max(view?.scale ?? displayScale(), 0.01);
+        const rad = (line.angle * Math.PI) / 180;
+        const dist = ROT_HANDLE_DIST_PX / handleScale;
+        dragRef.current = {
+          pointerId: transfer.pointerId,
+          kind: transfer.kind === "rotate" ? "splitRotate" : "splitLine",
+          panelId: "",
+          index: 0,
+          startClientX: transfer.clientX,
+          startClientY: transfer.clientY,
+          origPanel: page.panels[0],
+          armed: false,
+          splitNodeId: line.nodeId,
+          origPage: page,
+          splitDir: line.dir,
+          origRatio: line.ratio,
+          splitCenter: line.center,
+          splitExtent:
+            line.dir === "vertical" ? bb.maxX - bb.minX : bb.maxY - bb.minY,
+          splitHandleVec:
+            line.dir === "vertical"
+              ? { x: -Math.sin(rad) * dist, y: Math.cos(rad) * dist }
+              : { x: Math.cos(rad) * dist, y: Math.sin(rad) * dist },
+        };
+        activePointersRef.current.add(transfer.pointerId);
+        zoom.handlers.onPointerDown({
+          pointerId: transfer.pointerId,
+          clientX: transfer.clientX,
+          clientY: transfer.clientY,
+          preventDefault: () => {},
+        } as React.PointerEvent);
+        // The press began on an element in the other pane,
+        // so move/up may not target this area; forward them
+        // from the window while this drag lives. Forwarding
+        // is idempotent (deltas are computed from the drag
+        // start), so double delivery is harmless.
+        const forwardMove = (ev: PointerEvent) => {
+          if (dragRef.current?.pointerId === ev.pointerId) {
+            onPointerMoveRef.current(
+              ev as unknown as React.PointerEvent<HTMLDivElement>,
+            );
+          }
+        };
+        const forwardEnd = (ev: PointerEvent) => {
+          if (dragRef.current?.pointerId === ev.pointerId) {
+            onPointerEndRef.current(
+              ev as unknown as React.PointerEvent<HTMLDivElement>,
+            );
+          }
+        };
+        window.addEventListener("pointermove", forwardMove);
+        window.addEventListener("pointerup", forwardEnd);
+        window.addEventListener("pointercancel", forwardEnd);
+        initialCleanupRef.current = () => {
+          window.removeEventListener("pointermove", forwardMove);
+          window.removeEventListener("pointerup", forwardEnd);
+          window.removeEventListener("pointercancel", forwardEnd);
+        };
+      }
+    }
+    props.onInitialConsumed?.();
+    // Runs once after load (+ split-tool layout); props are
+    // the mount-time transfer.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loaded, doc, page, tool]);
 
   const currentDirty = dirty;
 
@@ -1495,6 +1726,7 @@ export function MangaPane(props: {
         onPointerUp={onPointerEnd}
         onPointerCancel={onPointerEnd}
         onDoubleClick={zoom.handlers.onDoubleClick}
+        onContextMenu={(e) => e.preventDefault()}
       >
         {page ? (
           <svg
@@ -2404,7 +2636,7 @@ export function MangaPane(props: {
             onClick={() => {
               if (doc && selectedPanel) {
                 flushPendingSave();
-                props.onEditPanel(doc, selectedPanel);
+                props.onEditPanel(doc, selectedPanel, captureView());
               }
             }}
             className="flex items-center justify-center rounded-full disabled:opacity-50"

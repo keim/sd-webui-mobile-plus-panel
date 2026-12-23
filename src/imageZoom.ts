@@ -1,5 +1,16 @@
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 
+// A page-coordinate view handed between panes (keim
+// 2026-12-23): the display scale (display px per page px)
+// and the screen (client) position of the page origin, so
+// the receiving pane can reproduce the exact position and
+// magnification instead of refitting.
+export type PageViewTransfer = {
+  scale: number;
+  originX: number;
+  originY: number;
+};
+
 // Pinch zoom for a full-area image (the Preview, 画像加工,
 // Inpaint and 漫画 panes). Movement comes only from the pinch gesture
 // itself — two fingers travelling together pan the view; a
@@ -183,6 +194,17 @@ export function useImageZoom(
     areaRef,
     handlers,
     scale: view.scale,
+    view,
+    // Install a view computed from a PageViewTransfer: the
+    // scale is clamped to the pinch range, the translation
+    // is taken as-is so the transferred position matches
+    // exactly (the next pinch re-clamps as usual).
+    applyView: (v: { scale: number; tx: number; ty: number }) =>
+      setView({
+        scale: Math.min(8, Math.max(0.5, v.scale)),
+        tx: v.tx,
+        ty: v.ty,
+      }),
     transform: `translate(${view.tx}px, ${view.ty}px) scale(${view.scale})`,
     // Back to the identity view: the content fitted and
     // centered inside the CURRENT area (which is how the
