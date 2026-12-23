@@ -2048,7 +2048,7 @@ export function MangaPane(props: {
                     "M4 4h16v16H4zM12 9v6M9 12h6", false,
                     addNewPanel],
                   ["コマを複製", "コマ複製",
-                    "M8 8h12v12H8zM4 4h12v12", !selectedPanel,
+                    "M8 8h12v12H8zM4 16V4h12", !selectedPanel,
                     () => void duplicateSelectedPanel()],
                   ["コマを削除", "コマ削除",
                     "M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6",
@@ -2076,17 +2076,23 @@ export function MangaPane(props: {
                   ["right", "断ち切り右", "M21 4v16M3 6h14v12H3z"],
                 ] as [keyof BleedSides, string, string][]
               ).map(([side, label, d]) => {
-                const leaf =
+                const computed =
                   page?.splitTree && selectedPanel
                     ? computeSplitTree(page).leaves.find(
                         (l) => l.leaf.panelId === selectedPanel.id,
-                      )?.leaf
+                      )
                     : undefined;
+                const leaf = computed?.leaf;
                 const on = !!leaf?.bleed?.[side];
+                // Only sides adjacent to the page edge are
+                // enabled (keim 2026-12-24). A stored bleed
+                // on a non-adjacent side is left as data;
+                // the button just cannot toggle it here.
+                const available = !!computed?.bleedAvailable[side];
                 return (
                   <button key={side} type="button" aria-label={label}
                     aria-pressed={on}
-                    disabled={!leaf}
+                    disabled={!leaf || !available}
                     onClick={() =>
                       page && selectedPanel &&
                       updatePage(setLeafBleed(page, selectedPanel.id, side, !on))
@@ -2185,27 +2191,25 @@ export function MangaPane(props: {
               />
             </div>
             {/* Selected panel's draw layer (keim 2026-12-23):
-                background / main / foreground. Tree panels
-                are main only and free panels cannot become
-                main, so the impossible choices are disabled;
-                the pressed button shows the current layer. */}
-            <div className="grid" style={{ gridTemplateColumns: "repeat(3, 1fr)" }}>
+                background / foreground. Tree panels are
+                main only, so both choices are disabled for
+                them; the pressed button shows the current
+                layer. No main button: it can never be
+                selected here (keim 2026-12-24). */}
+            <div className="grid" style={{ gridTemplateColumns: "repeat(2, 1fr)" }}>
               {(
                 [
                   ["background", "選択コマを背景コマにする", "背景コマ",
-                    "M4 6h13v13H4zM8 3h13v13"],
-                  ["main", "選択コマをメインコマにする", "メインコマ",
-                    "M6 6h12v12H6zM3 3h18v18H3z"],
+                    "M7 4h13v13H7zM4 7v13h13"],
                   ["foreground", "選択コマを前景コマにする", "前景コマ",
-                    "M7 7h13v13H7zM4 4h13v13"],
+                    "M7 7h13v13H7zM4 17V4h13"],
                 ] as const
               ).map(([layer, label, text, d]) => {
                 const treePanel =
                   !!page && !!selectedPanel && isTreePanel(page, selectedPanel.id);
                 const current =
                   page && selectedPanel ? drawLayerOf(page, selectedPanel) : null;
-                const disabled =
-                  !selectedPanel || treePanel || layer === "main";
+                const disabled = !selectedPanel || treePanel;
                 return (
                   <button key={layer} type="button" aria-label={label}
                     aria-pressed={current === layer}

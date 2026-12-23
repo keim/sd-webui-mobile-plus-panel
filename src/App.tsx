@@ -3218,6 +3218,15 @@ export function App() {
     // display scale, and ox/oy place the page origin
     // (process coord = page + panelOrigin) at the handed
     // screen position.
+    // Read the origin from the ref, not state (keim
+    // 2026-12-24): a bleed top/left panel's mask points sit
+    // outside the page, so ensurePanelCapacity shifts every
+    // process coordinate by a capacity unit in the effect
+    // just above and updates panelOriginRef synchronously,
+    // while this effect's closure still holds the pre-shift
+    // state. Anchoring with the stale origin shifted the
+    // whole view by that unit (512px x display scale).
+    const originNow = panelOriginRef.current;
     const pendingView = pendingMangaViewRef.current;
     if (pendingView && mangaEditRef.current) {
       const area = processBoxRef.current;
@@ -3229,16 +3238,21 @@ export function App() {
           ox:
             pendingView.originX -
             rect.left -
-            panelOrigin.x * pendingView.scale,
+            originNow.x * pendingView.scale,
           oy:
             pendingView.originY -
             rect.top -
-            panelOrigin.y * pendingView.scale,
+            originNow.y * pendingView.scale,
         });
         return;
       }
     }
-    const bb = panelMaskBBox(panelMask, drawNatural, panelOrigin);
+    const bbRaw = panelMaskBBox(panelMask, drawNatural, panelOrigin);
+    const bb = {
+      ...bbRaw,
+      minX: bbRaw.minX + (originNow.x - panelOrigin.x),
+      minY: bbRaw.minY + (originNow.y - panelOrigin.y),
+    };
     const logical = panelLogicalSize(panelMask, drawNatural, panelOrigin);
     const scale = Math.min(
       processBox.w / logical.w,

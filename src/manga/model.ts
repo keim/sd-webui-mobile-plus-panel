@@ -1465,6 +1465,12 @@ export type ComputedLeaf = {
   leaf: SplitLeaf;
   points: LayerQuad;
   order: number;
+  // Sides whose pre-bleed edge lies on the root (margin
+  // inset) border, i.e. adjacent to the page edge. The
+  // bleed buttons enable only these sides (keim
+  // 2026-12-24); a stored bleed on another side stays as
+  // data and is not validated away.
+  bleedAvailable: Record<keyof BleedSides, boolean>;
 };
 export type ComputedSplitLine = {
   nodeId: string;
@@ -1561,7 +1567,23 @@ export function computeSplitTree(page: MangaPage): {
       const pts = applyBleedToQuad(
         quad, bleed, page.width, page.height, out,
       );
-      leaves.push({ leaf: tree, points: pts, order: 0 });
+      // Adjacency is judged on the pre-bleed quad: both
+      // endpoints of a side on the root border line (an
+      // angled split still leaves the outer side collinear
+      // with the border). 1px tolerance for rounding.
+      const near = (a: number, b: number) => Math.abs(a - b) <= 1;
+      const [tl, tr, br, bl] = quad;
+      leaves.push({
+        leaf: tree,
+        points: pts,
+        order: 0,
+        bleedAvailable: {
+          top: near(tl.y, m) && near(tr.y, m),
+          bottom: near(bl.y, page.height - m) && near(br.y, page.height - m),
+          left: near(tl.x, m) && near(bl.x, m),
+          right: near(tr.x, page.width - m) && near(br.x, page.width - m),
+        },
+      });
       return;
     }
     const gapPx = tree.gapPx ?? gapForDirection(settings, tree.dir);

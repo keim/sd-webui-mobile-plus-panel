@@ -706,6 +706,38 @@ describe("split tree (keim 2026-12-22)", () => {
     ).toBe(192);
   });
 
+  it("bleed availability follows page-edge adjacency", () => {
+    // keim 2026-12-24: the bleed buttons enable only the
+    // sides adjacent to the page edge. treePage is a
+    // top/bottom split: the top leaf touches top/left/
+    // right, the bottom leaf bottom/left/right.
+    const { ids, page } = treePage();
+    const leaves = computeSplitTree(page).leaves;
+    expect(leaves[0]!.bleedAvailable).toEqual({
+      top: true, bottom: false, left: true, right: true,
+    });
+    expect(leaves[1]!.bleedAvailable).toEqual({
+      top: false, bottom: true, left: true, right: true,
+    });
+    // After a left/right split of the top leaf, the right
+    // half (reading order 1) no longer touches the left
+    // edge; an angled cut keeps top adjacency.
+    const split = splitLeafInPage(page, page.panels[0]!.id, "vertical", ids);
+    const line = computeSplitTree(split).lines.find(
+      (l) => l.dir === "vertical",
+    )!;
+    const angled = updateSplitNode(split, line.nodeId, { angle: 20 });
+    const topRight = computeSplitTree(angled).leaves[0]!;
+    expect(topRight.bleedAvailable).toEqual({
+      top: true, bottom: false, left: false, right: true,
+    });
+    // A stored bleed on a non-adjacent side is kept as
+    // data (no validation): the vertices still expand.
+    const stored = setLeafBleed(page, page.panels[0]!.id, "bottom", true);
+    const panel = stored.panels.find((p) => p.id === page.panels[0]!.id)!;
+    expect(panel.frame.points[2]!.y).toBe(2400 + 15);
+  });
+
   it("angled bleed vertices follow the frame extension lines", () => {
     // keim 2026-12-23: the vertex is the slanted frame
     // edge's extension meeting the pushed-out page border,
