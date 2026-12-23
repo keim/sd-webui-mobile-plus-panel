@@ -7153,6 +7153,10 @@ export function App() {
             panels: [
               {
                 id: "panel-1",
+                // Standalone archive panel: foreground draw
+                // layer (keim 2026-12-23), its former paint
+                // position as a free panel.
+                drawLayer: "foreground",
                 frame: {
                   points: framePoints,
                   style: panelMask ? "normal" : "none",

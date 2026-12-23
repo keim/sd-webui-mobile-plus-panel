@@ -40,7 +40,10 @@ import {
   pageSettingsOf,
   setPanelFrameWidth,
   computeSplitTree,
+  drawLayerOf,
   isTreePanel,
+  paintOrderPanels,
+  setPanelDrawLayer,
   mergeSplitInPage,
   removeLeafInPage,
   replacePage,
@@ -52,6 +55,7 @@ import {
   updateSplitNode,
   withFramePoints,
   type BleedSides,
+  type FreePanelDrawLayer,
   type Layer,
   type MangaDocument,
   type MangaPage,
@@ -231,8 +235,11 @@ async function renderPanelComposite(
 }
 
 // Whole-page export composite (phase 5): white page, panels
-// in paint order (composite + frame line; frameless panels
-// draw no line), then pageLayers on top.
+// in draw-layer paint order (background -> main ->
+// foreground, keim 2026-12-23; composite + frame line,
+// frameless panels draw no line), then pageLayers on top.
+// The archive display.jpg / thumb.jpg come from this same
+// composite, so they follow the same order.
 async function renderPageExport(
   doc: MangaDocument,
   page: MangaPage,
@@ -244,7 +251,7 @@ async function renderPageExport(
   if (!ctx) return canvas;
   ctx.fillStyle = "#ffffff";
   ctx.fillRect(0, 0, page.width, page.height);
-  for (const panel of page.panels) {
+  for (const panel of paintOrderPanels(page)) {
     const blob = await renderPanelComposite(doc, panel);
     const bbox = frameBBox(panel.frame);
     if (blob) {
@@ -502,6 +509,13 @@ export function MangaPane(props: {
     "newPanel" | "split" | "image" | "json" | "save" | null
   >(null);
   const [downloadName, setDownloadName] = useState("");
+  // Draw layer for newly created standalone panels (keim
+  // 2026-12-23): background or foreground, chosen in the
+  // new-panel popup; foreground matches the former paint
+  // position of free panels. Existing panels are changed
+  // from the split popup instead.
+  const [newPanelDrawLayer, setNewPanelDrawLayer] =
+    useState<FreePanelDrawLayer>("foreground");
   const [importText, setImportText] = useState("");
   const [importMessage, setImportMessage] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
@@ -782,7 +796,7 @@ export function MangaPane(props: {
         minX: margin, minY: margin,
         maxX: freshPage.width - margin,
         maxY: Math.min(freshPage.height - margin, margin + 496),
-      });
+      }, undefined, newPanelDrawLayer);
       setDoc(replacePage(fresh, addPanel(freshPage, panel)));
       setPageIndex(0);
       setSelectedPanelId(panel.id);
@@ -797,7 +811,7 @@ export function MangaPane(props: {
       minY: margin + offset,
       maxX: page.width - margin + offset,
       maxY: Math.min(page.height - margin, margin + 496) + offset,
-    });
+    }, undefined, newPanelDrawLayer);
     updatePage(addPanel(page, panel));
     setSelectedPanelId(panel.id);
   };
@@ -817,7 +831,9 @@ export function MangaPane(props: {
   };
 
   // Overall frame (keim 2026-12-22): a frame-only free panel
-  // over the margin inset, painted after float panels.
+  // over the margin inset. Its draw layer is the new-panel
+  // popup's background / foreground choice (keim
+  // 2026-12-23; foreground keeps the former on-top position).
   const addOverallFrame = () => {
     if (!page) return;
     const margin = pageSettingsOf(page).marginPx;
@@ -826,7 +842,7 @@ export function MangaPane(props: {
       minY: margin,
       maxX: page.width - margin,
       maxY: page.height - margin,
-    });
+    }, undefined, newPanelDrawLayer);
     updatePage(addPanel(page, panel));
     setSelectedPanelId(panel.id);
   };
@@ -921,7 +937,7 @@ export function MangaPane(props: {
       const panel = createPanel({
         minX: margin, minY: margin,
         maxX: page.width - margin, maxY: page.height - margin,
-      });
+      }, undefined, newPanelDrawLayer);
       updatePage(addPanel(page, { ...panel, layers: [layer] }));
       setSelectedPanelId(panel.id);
     }
@@ -1499,7 +1515,7 @@ export function MangaPane(props: {
               height={page.height}
               fill="#ffffff"
             />
-            {page.panels.map((panel) => {
+            {paintOrderPanels(page).map((panel) => {
               const bbox = frameBBox(panel.frame);
               const composite = composites[panel.id];
               const pts = panel.frame.points
@@ -1521,6 +1537,7 @@ export function MangaPane(props: {
                   )}
                   <polygon
                     data-manga-panel={panel.id}
+                    data-manga-draw-layer={drawLayerOf(page, panel)}
                     data-manga-selected={selected ? "true" : "false"}
                     points={pts}
                     fill={composite ? "transparent" : "rgba(128,128,128,0.08)"}
@@ -1819,8 +1836,9 @@ export function MangaPane(props: {
             className="absolute inset-x-0 z-20 grid border-t bg-[var(--surface)]"
             role="group"
             aria-label="新規コマパネル"
-            style={{ bottom: "4.25rem", gridTemplateColumns: "1fr 1fr 1fr 1fr" }}
+            style={{ bottom: "4.25rem" }}
           >
+            <div className="grid" style={{ gridTemplateColumns: "1fr 1fr 1fr 1fr" }}>
             <button type="button" aria-label="コマを追加"
               onClick={addNewPanel}
               className="flex items-center justify-center px-1 py-0 text-xs font-semibold disabled:opacity-40"
@@ -1837,6 +1855,31 @@ export function MangaPane(props: {
               onClick={deleteSelectedPanel}
               className="flex items-center justify-center px-1 py-0 text-xs font-semibold disabled:opacity-40"
               style={{ minHeight: "3.25rem" }}>削除</button>
+            </div>
+            {/* Draw layer for panels created from here (and
+                by image placement with no selection): a
+                standalone panel is background or foreground
+                only (keim 2026-12-23). Changing an existing
+                panel is in the split popup. */}
+            <div className="grid" style={{ gridTemplateColumns: "1fr 1fr" }}>
+              {(
+                [
+                  ["background", "生成するコマを背景コマにする", "背景コマで生成"],
+                  ["foreground", "生成するコマを前景コマにする", "前景コマで生成"],
+                ] as [FreePanelDrawLayer, string, string][]
+              ).map(([layer, label, text]) => (
+                <button key={layer} type="button" aria-label={label}
+                  aria-pressed={newPanelDrawLayer === layer}
+                  onClick={() => setNewPanelDrawLayer(layer)}
+                  className="flex items-center justify-center px-1 py-0 text-xs font-semibold"
+                  style={{
+                    minHeight: "3.25rem",
+                    ...(newPanelDrawLayer === layer
+                      ? { backgroundColor: "var(--accent)", color: "var(--accent-text)" }
+                      : {}),
+                  }}>{text}</button>
+              ))}
+            </div>
           </div>
         )}
         {tool === "split" && (
@@ -1993,6 +2036,51 @@ export function MangaPane(props: {
                   updatePage(setPanelFrameWidth(page, selectedPanel.id, v))
                 }
               />
+            </div>
+            {/* Selected panel's draw layer (keim 2026-12-23):
+                background / main / foreground. Tree panels
+                are main only and free panels cannot become
+                main, so the impossible choices are disabled;
+                the pressed button shows the current layer. */}
+            <div className="grid" style={{ gridTemplateColumns: "repeat(3, 1fr)" }}>
+              {(
+                [
+                  ["background", "選択コマを背景コマにする", "背景コマ",
+                    "M4 6h13v13H4zM8 3h13v13"],
+                  ["main", "選択コマをメインコマにする", "メインコマ",
+                    "M6 6h12v12H6zM3 3h18v18H3z"],
+                  ["foreground", "選択コマを前景コマにする", "前景コマ",
+                    "M7 7h13v13H7zM4 4h13v13"],
+                ] as const
+              ).map(([layer, label, text, d]) => {
+                const treePanel =
+                  !!page && !!selectedPanel && isTreePanel(page, selectedPanel.id);
+                const current =
+                  page && selectedPanel ? drawLayerOf(page, selectedPanel) : null;
+                const disabled =
+                  !selectedPanel || treePanel || layer === "main";
+                return (
+                  <button key={layer} type="button" aria-label={label}
+                    aria-pressed={current === layer}
+                    disabled={disabled}
+                    onClick={() =>
+                      page && selectedPanel &&
+                      updatePage(setPanelDrawLayer(page, selectedPanel.id, layer))
+                    }
+                    className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 disabled:opacity-40"
+                    style={{
+                      minHeight: "3.25rem",
+                      ...(current === layer
+                        ? { backgroundColor: "var(--accent)", color: "var(--accent-text)" }
+                        : {}),
+                    }}>
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      <path d={d} />
+                    </svg>
+                    <span className="text-[10px] font-semibold leading-none">{text}</span>
+                  </button>
+                );
+              })}
             </div>
           </div>
         )}

@@ -197,8 +197,11 @@ export type MangaPage = {
   // (float / overall frame, not referenced by the tree).
   // Absent/null = free panels only (legacy / JSON import).
   splitTree?: SplitTree | null;
-  // Array order is paint order (later = on top): split-tree
-  // leaves first, then free panels (fixed, keim 2026-12-22).
+  // Array order is the within-draw-layer paint order
+  // (later = on top): split-tree leaves in reading order,
+  // free panels in creation order. The three panel draw
+  // layers (background / main / foreground, keim
+  // 2026-12-23) order across groups via paintOrderPanels.
   panels: PanelGroup[];
   // Page-level layers (titles, page numbers).
   pageLayers: Layer[];
@@ -236,8 +239,22 @@ export function frameWidthOf(page: MangaPage, panel: PanelGroup): number {
     : pageSettingsOf(page).frameWidthPx;
 }
 
+// Panel draw layers (keim 2026-12-23): panels paint in
+// background -> main -> foreground order; within one layer
+// the `panels` array order holds (tree leaves in reading
+// order, free panels in creation order). Split-tree panels
+// are main only; free (standalone) panels are background or
+// foreground only, chosen at creation and changeable later.
+export type PanelDrawLayer = "background" | "main" | "foreground";
+export type FreePanelDrawLayer = "background" | "foreground";
+
 export type PanelGroup = {
   id: string;
+  // Draw layer (keim 2026-12-23). Absent in legacy data:
+  // tree leaves read as main, free panels as foreground
+  // (their former paint position, after the leaves), and
+  // migrateDocument materializes the value.
+  drawLayer?: PanelDrawLayer;
   frame: PanelFrame;
   // Array order is paint order (later = on top).
   layers: Layer[];
@@ -516,9 +533,14 @@ export function frameFromRect(rect: DrawBBox): PanelFrame {
 export function createPanel(
   rect: DrawBBox,
   idGen: IdGen = defaultIdGen,
+  // Standalone panels are background or foreground only
+  // (keim 2026-12-23); foreground is the default, matching
+  // the former paint position of free panels.
+  drawLayer: FreePanelDrawLayer = "foreground",
 ): PanelGroup {
   return {
     id: idGen("panel"),
+    drawLayer,
     frame: frameFromRect(rect),
     layers: [],
     contentVersion: 1,
@@ -682,20 +704,34 @@ export function migrateDocument(doc: MangaDocument): MangaDocument {
   return {
     ...doc,
     pages: doc.pages.map((page) => {
+      // Invalid / absent tree = free panels only (legacy
+      // pages and generation-JSON imports stay readable).
+      const splitTree = validSplitTree(page.splitTree)
+        ? mapTree(page.splitTree, (node) =>
+            node.kind === "leaf"
+              ? { ...node, style: normalizeFrameStyle(node.style) }
+              : null,
+          )
+        : null;
+      const leafIds = new Set(
+        splitTree ? splitLeaves(splitTree).map((l) => l.panelId) : [],
+      );
       const migrated: MangaPage = {
         ...page,
         settings: pageSettingsOf(page),
-        // Invalid / absent tree = free panels only (legacy
-        // pages and generation-JSON imports stay readable).
-        splitTree: validSplitTree(page.splitTree)
-          ? mapTree(page.splitTree, (node) =>
-              node.kind === "leaf"
-                ? { ...node, style: normalizeFrameStyle(node.style) }
-                : null,
-            )
-          : null,
+        splitTree,
         panels: page.panels.map((panel) => ({
           ...panel,
+          // Draw layers (keim 2026-12-23): tree leaves are
+          // main; free panels keep background / foreground
+          // and anything else (absent legacy value, or an
+          // invalid main) reads as foreground, their former
+          // paint position after the leaves.
+          drawLayer: leafIds.has(panel.id)
+            ? "main"
+            : panel.drawLayer === "background"
+              ? "background"
+              : "foreground",
           frame: {
             ...panel.frame,
             style: normalizeFrameStyle(panel.frame.style),
@@ -809,10 +845,13 @@ export function withFramePoints(panel: PanelGroup, points: LayerQuad): PanelGrou
   };
 }
 
-// Topmost panel whose frame contains the page point, or null.
+// Topmost panel whose frame contains the page point, or
+// null. Hit priority is the reverse paint order, so a
+// foreground panel wins over main / background ones.
 export function panelAtPoint(page: MangaPage, x: number, y: number): PanelGroup | null {
-  for (let i = page.panels.length - 1; i >= 0; i--) {
-    const panel = page.panels[i] as PanelGroup;
+  const ordered = paintOrderPanels(page);
+  for (let i = ordered.length - 1; i >= 0; i--) {
+    const panel = ordered[i] as PanelGroup;
     if (pointInQuad(panel.frame.points, { x, y })) return panel;
   }
   return null;
@@ -835,6 +874,7 @@ export function duplicatePanel(
 ): PanelGroup {
   const copy: PanelGroup = {
     id: idGen("panel"),
+    drawLayer: panel.drawLayer,
     frame: JSON.parse(JSON.stringify(panel.frame)) as PanelFrame,
     layers: panel.layers.map((l) => duplicateLayer(l, idGen)),
     contentVersion: 1,
@@ -972,6 +1012,7 @@ export function splitPanel(
       : [cutB[0], cutB[1], br, bl];
   const half = (points: LayerQuad, keepId: boolean): PanelGroup => ({
     id: keepId ? panel.id : idGen("panel"),
+    drawLayer: panel.drawLayer,
     frame: { points, style: panel.frame.style, widthPx: panel.frame.widthPx },
     layers: panel.layers.map(duplicate),
     contentVersion: panel.contentVersion + 1,
@@ -1097,7 +1138,8 @@ export function referencedAssetIds(doc: MangaDocument): string[] {
 // right first in rtl, left first in ltr; horizontal: top
 // first) — no manual override for now (keim 2026-12-22).
 // Float / overall frames stay free 4-vertex panels after the
-// leaves in `panels`. The angle limit is dynamic: a split is
+// leaves in `panels`; paint order across the background /
+// main / foreground draw layers is paintOrderPanels. The angle limit is dynamic: a split is
 // valid only while both children stay quadrilaterals (the
 // line meets the parent's opposite edges), clamped at edit
 // time; a minimum panel size is enforced the same way.
@@ -1177,6 +1219,56 @@ export function treePanelIds(page: MangaPage): Set<string> {
 
 export function isTreePanel(page: MangaPage, panelId: string): boolean {
   return treePanelIds(page).has(panelId);
+}
+
+// Effective draw layer (keim 2026-12-23): tree panels are
+// always main; free panels are background / foreground,
+// with absent or invalid stored values reading as
+// foreground (the legacy paint position).
+export function drawLayerOf(page: MangaPage, panel: PanelGroup): PanelDrawLayer {
+  if (isTreePanel(page, panel.id)) return "main";
+  return panel.drawLayer === "background" ? "background" : "foreground";
+}
+
+const DRAW_LAYER_RANK: Record<PanelDrawLayer, number> = {
+  background: 0,
+  main: 1,
+  foreground: 2,
+};
+
+// Panels in paint order: background -> main -> foreground,
+// stable within each layer so the `panels` array order
+// (reading order for leaves, creation order for free
+// panels) is preserved inside a layer.
+export function paintOrderPanels(page: MangaPage): PanelGroup[] {
+  const leafIds = treePanelIds(page);
+  const rank = (panel: PanelGroup): number =>
+    leafIds.has(panel.id)
+      ? DRAW_LAYER_RANK.main
+      : panel.drawLayer === "background"
+        ? DRAW_LAYER_RANK.background
+        : DRAW_LAYER_RANK.foreground;
+  return page.panels
+    .map((panel, index) => ({ panel, index, rank: rank(panel) }))
+    .sort((a, b) => a.rank - b.rank || a.index - b.index)
+    .map((entry) => entry.panel);
+}
+
+// Change a free panel's draw layer (keim 2026-12-23).
+// Tree panels are main only and free panels cannot become
+// main, so those requests are no-ops.
+export function setPanelDrawLayer(
+  page: MangaPage,
+  panelId: string,
+  drawLayer: PanelDrawLayer,
+): MangaPage {
+  if (drawLayer === "main" || isTreePanel(page, panelId)) return page;
+  return {
+    ...page,
+    panels: page.panels.map((p) =>
+      p.id === panelId ? { ...p, drawLayer } : p,
+    ),
+  };
 }
 
 function bilinear(quad: LayerQuad, u: number, v: number): QuadPoint {
@@ -1452,7 +1544,9 @@ export function readingOrderOf(page: MangaPage): Map<string, number> {
 }
 
 // Re-materialize leaf panels from the tree (frames, style,
-// paint order leaves-then-free). Free panels pass through.
+// main draw layer, array order leaves-then-free). Free
+// panels pass through with their background / foreground
+// draw layer normalized.
 // Page-settings changes flow through here: every leaf frame
 // follows margin/gap (keim 2026-12-22).
 export function syncSplitTree(page: MangaPage): MangaPage {
@@ -1467,12 +1561,14 @@ export function syncSplitTree(page: MangaPage): MangaPage {
     if (!existing) {
       return {
         id: leaf.panelId,
+        drawLayer: "main",
         frame: { points, style, widthPx },
         layers: [],
         contentVersion: 1,
       } satisfies PanelGroup;
     }
     const same =
+      existing.drawLayer === "main" &&
       existing.frame.style === style &&
       existing.frame.widthPx === widthPx &&
       existing.frame.points.every(
@@ -1482,11 +1578,20 @@ export function syncSplitTree(page: MangaPage): MangaPage {
       ? existing
       : {
           ...existing,
+          drawLayer: "main" as const,
           frame: { points, style, widthPx },
           contentVersion: existing.contentVersion + 1,
         };
   });
-  const free = page.panels.filter((p) => !leafIds.has(p.id));
+  // Free panels are background / foreground only; an absent
+  // or invalid main value materializes as foreground.
+  const free = page.panels
+    .filter((p) => !leafIds.has(p.id))
+    .map((p) =>
+      p.drawLayer === "background" || p.drawLayer === "foreground"
+        ? p
+        : { ...p, drawLayer: "foreground" as const },
+    );
   return { ...page, panels: [...leafPanels, ...free] };
 }
 
@@ -1517,6 +1622,7 @@ export function splitLeafInPage(
   }
   const newPanel: PanelGroup = {
     id: idGen("panel"),
+    drawLayer: "main",
     frame: panel.frame,
     layers: panel.layers.map(duplicate),
     contentVersion: 1,
@@ -1738,6 +1844,7 @@ export function templateSplitTree(
   });
   const panelOf = (l: SplitLeaf): PanelGroup => ({
     id: l.panelId,
+    drawLayer: "main",
     frame: frameFromRect({ minX: 0, minY: 0, maxX: width, maxY: height }),
     layers: [],
     contentVersion: 1,

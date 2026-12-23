@@ -31,7 +31,10 @@ import {
   templatePanels,
   clampSplitParams,
   computeSplitTree,
+  drawLayerOf,
   isTreePanel,
+  paintOrderPanels,
+  setPanelDrawLayer,
   mergeSplitInPage,
   readingOrderOf,
   removeLeafInPage,
@@ -865,5 +868,137 @@ describe("per-item gap / frame width (keim 2026-12-23)", () => {
     expect(
       frameWidthOf(freeThick, freeThick.panels.find((p) => p.id === free.id)!),
     ).toBe(3);
+  });
+});
+
+describe("panel draw layers (keim 2026-12-23)", () => {
+  const layeredPage = () => {
+    const ids = seqIds();
+    const doc = createDocument("t", ids, 0, {
+      width: 1700, height: 2400, template: "split22",
+      marginPercent: 8, gapVerticalPercent: 2,
+      gapHorizontalPercent: 0.8, frameWidthPx: 10,
+    });
+    const page = doc.pages[0]!;
+    const whole = { minX: 0, minY: 0, maxX: 1700, maxY: 2400 };
+    const fg1 = createPanel(whole, ids, "foreground");
+    const bg1 = createPanel(whole, ids, "background");
+    const fg2 = createPanel(whole, ids, "foreground");
+    const bg2 = createPanel(whole, ids, "background");
+    return {
+      ids,
+      page: { ...page, panels: [...page.panels, fg1, bg1, fg2, bg2] },
+      fg1, bg1, fg2, bg2,
+    };
+  };
+
+  it("paints background -> main -> foreground, stable within a layer", () => {
+    const { page, fg1, bg1, fg2, bg2 } = layeredPage();
+    const [leaf1, leaf2] = page.panels;
+    expect(paintOrderPanels(page).map((p) => p.id)).toEqual([
+      bg1.id, bg2.id, leaf1!.id, leaf2!.id, fg1.id, fg2.id,
+    ]);
+    // Array order itself is untouched (within-layer order).
+    expect(page.panels.map((p) => p.id)).toEqual([
+      leaf1!.id, leaf2!.id, fg1.id, bg1.id, fg2.id, bg2.id,
+    ]);
+    // Hit priority is the reverse paint order.
+    expect(panelAtPoint(page, 850, 1200)?.id).toBe(fg2.id);
+    const bgOnly = {
+      ...page,
+      panels: page.panels.filter((p) => p.id !== fg1.id && p.id !== fg2.id),
+    };
+    expect(panelAtPoint(bgOnly, 850, 300)?.id).toBe(leaf1!.id);
+  });
+
+  it("tree panels are main only, free panels background/foreground only", () => {
+    const { page, fg1 } = layeredPage();
+    const leaf = page.panels[0]!;
+    expect(drawLayerOf(page, leaf)).toBe("main");
+    expect(drawLayerOf(page, fg1)).toBe("foreground");
+    // Stored values cannot break the constraint.
+    const tampered = {
+      ...page,
+      panels: page.panels.map((p) =>
+        p.id === leaf.id
+          ? { ...p, drawLayer: "background" as const }
+          : p.id === fg1.id
+            ? { ...p, drawLayer: "main" as const }
+            : p,
+      ),
+    };
+    expect(drawLayerOf(tampered, tampered.panels[0]!)).toBe("main");
+    expect(
+      drawLayerOf(tampered, tampered.panels.find((p) => p.id === fg1.id)!),
+    ).toBe("foreground");
+    // Change requests: free bg/fg works, main and tree are no-ops.
+    const moved = setPanelDrawLayer(page, fg1.id, "background");
+    expect(moved.panels.find((p) => p.id === fg1.id)?.drawLayer).toBe(
+      "background",
+    );
+    expect(setPanelDrawLayer(page, fg1.id, "main")).toBe(page);
+    expect(setPanelDrawLayer(page, leaf.id, "background")).toBe(page);
+    // A resync materializes main on leaves and foreground on
+    // an invalid free value.
+    const synced = syncSplitTree(tampered);
+    expect(synced.panels[0]?.drawLayer).toBe("main");
+    expect(synced.panels.find((p) => p.id === fg1.id)?.drawLayer).toBe(
+      "foreground",
+    );
+  });
+
+  it("migration: legacy leaves read main, legacy free panels foreground", () => {
+    const { page, bg1 } = layeredPage();
+    const legacy = {
+      version: 1 as const,
+      id: "doc-legacy",
+      title: "t",
+      updatedAt: 0,
+      pages: [
+        {
+          ...page,
+          panels: page.panels.map((p) => {
+            const { drawLayer: _dropped, ...rest } = p;
+            // One free panel already carries background.
+            return p.id === bg1.id
+              ? { ...rest, drawLayer: "background" as const }
+              : rest;
+          }),
+        },
+      ],
+    };
+    const migrated = migrateDocument(legacy);
+    const mp = migrated.pages[0]!;
+    expect(mp.panels[0]?.drawLayer).toBe("main");
+    expect(mp.panels[1]?.drawLayer).toBe("main");
+    expect(mp.panels.find((p) => p.id === bg1.id)?.drawLayer).toBe(
+      "background",
+    );
+    for (const p of mp.panels.slice(2)) {
+      if (p.id !== bg1.id) expect(p.drawLayer).toBe("foreground");
+    }
+    // No tree at all: every legacy panel is foreground, so
+    // the former paint order is preserved exactly.
+    const freeLegacy = migrateDocument({
+      ...legacy,
+      pages: [{ ...legacy.pages[0]!, splitTree: null }],
+    });
+    expect(
+      freeLegacy.pages[0]!.panels.map((p) => p.drawLayer),
+    ).toEqual([
+      "foreground", "foreground", "foreground",
+      "background", "foreground", "foreground",
+    ]);
+  });
+
+  it("duplicate and free split keep the draw layer", () => {
+    const ids = seqIds();
+    const bg = createPanel(rect, ids, "background");
+    expect(duplicatePanel(bg, 10, 10, ids).drawLayer).toBe("background");
+    const [a, b] = splitPanel(bg, "vertical", ids);
+    expect(a.drawLayer).toBe("background");
+    expect(b.drawLayer).toBe("background");
+    // Default standalone creation is foreground.
+    expect(createPanel(rect, ids).drawLayer).toBe("foreground");
   });
 });
