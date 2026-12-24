@@ -445,7 +445,13 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
         }}
       >
         <div className="relative min-h-0 min-w-0">
-          {editorSource.kind !== "none" && editorSource.displayUrl ? (
+          {/* A manga panel edit carries its own layers and
+              page size, so it must open even when the Editor
+              has no image loaded (keim 2026-12-24); the
+              Editor-image gate is only for a normal
+              generated-image visit. */}
+          {mangaEdit != null ||
+          (editorSource.kind !== "none" && editorSource.displayUrl) ? (
             <>
               <div
                 data-process-area
