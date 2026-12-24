@@ -244,12 +244,38 @@ export type PanelFrame = {
 };
 
 // Effective frame line width of a panel (per-panel override
-// or page default, keim 2026-12-23).
+// or page default, keim 2026-12-23). An override of 0 means
+// "preset" — the page settings value — same as absent
+// (keim 2026-12-24: the frame-width slider's 0 is the
+// preset). Legacy stored 0 overrides therefore read as the
+// preset too; frameless style covers "no frame line".
 export function frameWidthOf(page: MangaPage, panel: PanelGroup): number {
   const w = panel.frame.widthPx;
-  return typeof w === "number" && Number.isFinite(w) && w >= 0
+  return typeof w === "number" && Number.isFinite(w) && w > 0
     ? Math.min(64, w)
     : pageSettingsOf(page).frameWidthPx;
+}
+
+// Panel-gap slider stops (keim 2026-12-24): discrete values
+// for the per-split-line gap slider in the panel settings
+// popup. The slider itself is index-based over these stops.
+export const MANGA_GAP_SLIDER_STOPS = [
+  0, 10, 20, 30, 40, 50, 60, 80, 100, 120, 150, 200, 250, 300,
+] as const;
+
+// Index of the stop nearest to a gap value (for showing a
+// stored gap that is not exactly on a stop).
+export function gapSliderIndex(gapPx: number): number {
+  let best = 0;
+  for (let i = 1; i < MANGA_GAP_SLIDER_STOPS.length; i++) {
+    if (
+      Math.abs(MANGA_GAP_SLIDER_STOPS[i]! - gapPx) <
+      Math.abs(MANGA_GAP_SLIDER_STOPS[best]! - gapPx)
+    ) {
+      best = i;
+    }
+  }
+  return best;
 }
 
 // Panel draw layers (keim 2026-12-23): panels paint in
@@ -1793,15 +1819,18 @@ export function updateSplitNode(
 
 // Per-panel frame line width (keim 2026-12-23): tree leaves
 // hold it on the leaf (materialized by syncSplitTree), free
-// panels on the frame itself. null clears back to the page
-// default.
+// panels on the frame itself. null — and 0, the slider's
+// preset position (keim 2026-12-24) — clears back to the
+// page default.
 export function setPanelFrameWidth(
   page: MangaPage,
   panelId: string,
   widthPx: number | null,
 ): MangaPage {
   const value =
-    widthPx === null ? undefined : Math.min(64, Math.max(0, widthPx));
+    widthPx === null || widthPx <= 0
+      ? undefined
+      : Math.min(64, widthPx);
   if (page.splitTree && isTreePanel(page, panelId)) {
     const tree = mapTree(page.splitTree, (node) =>
       node.kind === "leaf" && node.panelId === panelId

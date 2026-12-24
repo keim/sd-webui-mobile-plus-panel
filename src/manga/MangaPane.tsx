@@ -37,6 +37,8 @@ import {
   duplicatePanel,
   frameBBox,
   frameWidthOf,
+  gapSliderIndex,
+  MANGA_GAP_SLIDER_STOPS,
   pageSettingsOf,
   setPanelFrameWidth,
   computeSplitTree,
@@ -2170,14 +2172,15 @@ export function MangaPane(props: {
             {/* Panel settings sub-popup (keim 2026-12-24):
                 1 row x 3 columns, width ratio 1:3:3 —
                 display-type toggle (normal / frameless /
-                hidden cycle), panel-gap slider (0-200,
-                step 10; the selected split line's gap),
-                frame-width slider (0-20, step 2; the
-                selected panel's frame width). This replaces
-                the former type three-way row and the px
-                override inputs (judgment: moving a slider
-                sets the per-item override; there is no
-                reset-to-default control). */}
+                hidden cycle), panel-gap slider (discrete
+                stops MANGA_GAP_SLIDER_STOPS, index-based;
+                the selected split line's gap), frame-width
+                slider (0-20, step 2; the selected panel's
+                frame width — 0 is the preset, i.e. no
+                per-panel override, shown as
+                プリセット(Npx) with the page settings
+                value). This replaces the former type
+                three-way row and the px override inputs. */}
             {panelSettingsOpen && (
             <div
               className="absolute inset-x-0 z-30 grid items-stretch border-t bg-[var(--surface)]"
@@ -2220,9 +2223,7 @@ export function MangaPane(props: {
                         (l) => l.nodeId === selectedSplitId,
                       )
                     : undefined;
-                const value = line
-                  ? Math.min(200, Math.max(0, Math.round(line.gapPx / 10) * 10))
-                  : 0;
+                const value = line ? gapSliderIndex(line.gapPx) : 0;
                 return (
                   <label className="flex flex-col justify-center gap-1 px-2 py-1 text-[var(--text)]">
                     <span className="flex items-baseline justify-between text-[10px] leading-none">
@@ -2233,15 +2234,16 @@ export function MangaPane(props: {
                       type="range"
                       aria-label="コマ間隔スライダー"
                       min={0}
-                      max={200}
-                      step={10}
+                      max={MANGA_GAP_SLIDER_STOPS.length - 1}
+                      step={1}
                       value={value}
                       disabled={!line}
                       onChange={(e) =>
                         page && selectedSplitId &&
                         updatePage(updateSplitNode(
                           page, selectedSplitId,
-                          { gapPx: Number(e.target.value) }))
+                          { gapPx: MANGA_GAP_SLIDER_STOPS[
+                              Number(e.target.value)]! }))
                       }
                       className="w-full disabled:opacity-40"
                     />
@@ -2249,18 +2251,32 @@ export function MangaPane(props: {
                 );
               })()}
               {(() => {
-                const width =
-                  page && selectedPanel
-                    ? frameWidthOf(page, selectedPanel)
+                // Slider 0 = preset (keim 2026-12-24): no
+                // per-panel override, the page settings
+                // value applies — shown as プリセット(Npx).
+                // A stored override of 0 reads as preset too
+                // (frameWidthOf falls back the same way).
+                const override =
+                  selectedPanel &&
+                  typeof selectedPanel.frame.widthPx === "number" &&
+                  selectedPanel.frame.widthPx > 0
+                    ? selectedPanel.frame.widthPx
                     : null;
-                const value = width === null
+                const preset = page
+                  ? pageSettingsOf(page).frameWidthPx
+                  : null;
+                const value = override === null
                   ? 0
-                  : Math.min(20, Math.max(0, Math.round(width / 2) * 2));
+                  : Math.min(20, Math.max(0, Math.round(override / 2) * 2));
                 return (
                   <label className="flex flex-col justify-center gap-1 px-2 py-1 text-[var(--text)]">
                     <span className="flex items-baseline justify-between text-[10px] leading-none">
                       <span>枠線幅</span>
-                      <span>{width === null ? "—" : `${width}px`}</span>
+                      <span>{!selectedPanel || preset === null
+                        ? "—"
+                        : override === null
+                          ? `プリセット(${preset}px)`
+                          : `${override}px`}</span>
                     </span>
                     <input
                       type="range"

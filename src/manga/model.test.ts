@@ -16,6 +16,8 @@ import {
   frameBBox,
   frameWidthOf,
   gapForDirection,
+  gapSliderIndex,
+  MANGA_GAP_SLIDER_STOPS,
   setPanelFrameWidth,
   isServerReferenceLayer,
   markLayerPixelEdited,
@@ -939,6 +941,39 @@ describe("per-item gap / frame width (keim 2026-12-23)", () => {
     expect(
       frameWidthOf(freeThick, freeThick.panels.find((p) => p.id === free.id)!),
     ).toBe(3);
+  });
+
+  it("frame width 0 is the preset: clears override, stored 0 reads as preset (keim 2026-12-24)", () => {
+    const { page } = treePage();
+    const panel = page.panels[0]!;
+    const thick = setPanelFrameWidth(page, panel.id, 24);
+    // Slider 0 clears back to the page settings value and
+    // leaves no override in the JSON.
+    const preset = setPanelFrameWidth(thick, panel.id, 0);
+    const presetPanel = preset.panels.find((p) => p.id === panel.id)!;
+    expect(frameWidthOf(preset, presetPanel)).toBe(10);
+    expect(presetPanel.frame.widthPx).toBeUndefined();
+    // A legacy stored override of 0 reads as the preset too.
+    const legacy = {
+      ...page,
+      panels: page.panels.map((p) =>
+        p.id === panel.id
+          ? { ...p, frame: { ...p.frame, widthPx: 0 } }
+          : p),
+    };
+    expect(
+      frameWidthOf(legacy, legacy.panels.find((p) => p.id === panel.id)!),
+    ).toBe(10);
+  });
+
+  it("gap slider stops are the discrete keim values (2026-12-24)", () => {
+    expect([...MANGA_GAP_SLIDER_STOPS]).toEqual(
+      [0, 10, 20, 30, 40, 50, 60, 80, 100, 120, 150, 200, 250, 300]);
+    expect(gapSliderIndex(0)).toBe(0);
+    expect(gapSliderIndex(19)).toBe(2); // nearest stop 20
+    expect(gapSliderIndex(48)).toBe(5); // nearest stop 50
+    expect(gapSliderIndex(100)).toBe(8);
+    expect(gapSliderIndex(999)).toBe(MANGA_GAP_SLIDER_STOPS.length - 1);
   });
 });
 
