@@ -287,7 +287,7 @@ export function useProcessLogic(deps: Record<string, any>) {
   const setInpaintOpen = useProcessStore((s) => s.setInpaintOpen);
   const setLayerDragId = useProcessStore((s) => s.setLayerDragId);
   const setLayerOpen = useProcessStore((s) => s.setLayerOpen);
-  const setLayerTypePopupOpen = useProcessStore((s) => s.setLayerTypePopupOpen);
+  const setNewLayerPopupOpen = useProcessStore((s) => s.setNewLayerPopupOpen);
   const setMaskBlurChanging = useProcessStore((s) => s.setMaskBlurChanging);
   const setMaskBlurPopupOpen = useProcessStore((s) => s.setMaskBlurPopupOpen);
   const setOutlineColorPickerOpen = useProcessStore((s) => s.setOutlineColorPickerOpen);
@@ -335,7 +335,7 @@ function onExitProcessTool(tool: ProcessTool | null) {
       setOutlinePopupOpen(false);
       setOutlineColorPickerOpen(false);
       setAlphaPopupOpen(false);
-      setLayerTypePopupOpen(false);
+      setNewLayerPopupOpen(false);
       ensurePanelCapacity(panelMask, true);
       // Leaving the layer tool drops a bbox drag in flight
       // (an armed one rolls back to its snapshot).
@@ -404,7 +404,7 @@ function selectProcessTool(tool: ProcessTool) {
     setOutlinePopupOpen(false);
     setOutlineColorPickerOpen(false);
     setAlphaPopupOpen(false);
-    setLayerTypePopupOpen(false);
+    setNewLayerPopupOpen(false);
   }
 
 const drawPenType =

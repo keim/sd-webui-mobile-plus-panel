@@ -2615,7 +2615,7 @@ export function App() {
   const setOutlinePopupOpen = useProcessStore((s) => s.setOutlinePopupOpen);
   const setOutlineColorPickerOpen = useProcessStore((s) => s.setOutlineColorPickerOpen);
   const setAlphaPopupOpen = useProcessStore((s) => s.setAlphaPopupOpen);
-  const setLayerTypePopupOpen = useProcessStore((s) => s.setLayerTypePopupOpen);
+  const setNewLayerPopupOpen = useProcessStore((s) => s.setNewLayerPopupOpen);
   const layerOpen = useProcessStore((s) => s.layerOpen);
   const setLayerOpen = useProcessStore((s) => s.setLayerOpen);
   const cropOpen = useProcessStore((s) => s.cropOpen);
@@ -7541,7 +7541,7 @@ export function App() {
     setOutlinePopupOpen(false);
     setOutlineColorPickerOpen(false);
     setAlphaPopupOpen(false);
-    setLayerTypePopupOpen(false);
+    setNewLayerPopupOpen(false);
     setAutoSelectOpen(false);
     setCropSizeOpen(false);
     setMaskBlurPopupOpen(false);
@@ -7604,7 +7604,7 @@ export function App() {
     setOutlinePopupOpen(false);
     setOutlineColorPickerOpen(false);
     setAlphaPopupOpen(false);
-    setLayerTypePopupOpen(false);
+    setNewLayerPopupOpen(false);
     setMaskBlurPopupOpen(false);
     // Leaving the pane skips the tool-switch exit hooks, so
     // run the crop / layer drag cleanup here too (popups,

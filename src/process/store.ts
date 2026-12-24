@@ -57,8 +57,8 @@ export type ProcessState = {
   setOutlineColorPickerOpen: Setter<boolean>;
   alphaPopupOpen: boolean;
   setAlphaPopupOpen: Setter<boolean>;
-  layerTypePopupOpen: boolean;
-  setLayerTypePopupOpen: Setter<boolean>;
+  newLayerPopupOpen: boolean;
+  setNewLayerPopupOpen: Setter<boolean>;
   layerOpen: boolean;
   setLayerOpen: Setter<boolean>;
   cropOpen: boolean;
@@ -232,8 +232,8 @@ export const useProcessStore = create<ProcessState>()((set, get) => ({
   setOutlineColorPickerOpen: makeSetter<boolean>(set, get, "outlineColorPickerOpen"),
   alphaPopupOpen: false,
   setAlphaPopupOpen: makeSetter<boolean>(set, get, "alphaPopupOpen"),
-  layerTypePopupOpen: false,
-  setLayerTypePopupOpen: makeSetter<boolean>(set, get, "layerTypePopupOpen"),
+  newLayerPopupOpen: false,
+  setNewLayerPopupOpen: makeSetter<boolean>(set, get, "newLayerPopupOpen"),
   layerOpen: false,
   setLayerOpen: makeSetter<boolean>(set, get, "layerOpen"),
   cropOpen: false,
@@ -376,7 +376,7 @@ export const useProcessStore = create<ProcessState>()((set, get) => ({
       outlinePopupOpen: false,
       outlineColorPickerOpen: false,
       alphaPopupOpen: false,
-      layerTypePopupOpen: false,
+      newLayerPopupOpen: false,
       colorPickerOpen: false,
       drawTypeOpen: false,
       maskBlurPopupOpen: false,

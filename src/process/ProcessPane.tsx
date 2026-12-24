@@ -240,7 +240,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
   const inpaintOpen = useProcessStore((s) => s.inpaintOpen);
   const layerDragId = useProcessStore((s) => s.layerDragId);
   const layerOpen = useProcessStore((s) => s.layerOpen);
-  const layerTypePopupOpen = useProcessStore((s) => s.layerTypePopupOpen);
+  const newLayerPopupOpen = useProcessStore((s) => s.newLayerPopupOpen);
   const maskBlurPopupOpen = useProcessStore((s) => s.maskBlurPopupOpen);
   const mosaicBlockIdx = useProcessStore((s) => s.mosaicBlockIdx);
   const outlineColorPickerOpen = useProcessStore((s) => s.outlineColorPickerOpen);
@@ -274,7 +274,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
   const setFilterBypass = useProcessStore((s) => s.setFilterBypass);
   const setFilterTone = useProcessStore((s) => s.setFilterTone);
   const setInpaintDenoisePopupOpen = useProcessStore((s) => s.setInpaintDenoisePopupOpen);
-  const setLayerTypePopupOpen = useProcessStore((s) => s.setLayerTypePopupOpen);
+  const setNewLayerPopupOpen = useProcessStore((s) => s.setNewLayerPopupOpen);
   const setMaskBlurChanging = useProcessStore((s) => s.setMaskBlurChanging);
   const setMaskBlurPopupOpen = useProcessStore((s) => s.setMaskBlurPopupOpen);
   const setMosaicBlockIdx = useProcessStore((s) => s.setMosaicBlockIdx);
@@ -2859,74 +2859,19 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                     </div>
                   </div>
                 )}
-                {layerTypePopupOpen && (
+                {/* Parameter editing is separate from new-layer
+                    creation and always shown for parametric
+                    layers, switching by the current layer type
+                    (keim 2026-12-25). Normal layers have no
+                    parameters, so nothing shows. Blend /
+                    outline / alpha popups overlay this panel. */}
+                {(activeText || activeEffect || activeGradient) && (
                   <div
-                    className="absolute z-30 border border-[var(--border)] bg-[var(--surface)]"
+                    className="absolute z-20 border border-[var(--border)] bg-[var(--surface)]"
                     role="group"
-                    aria-label="種類の選択"
+                    aria-label="レイヤーパラメータ"
                     style={{ bottom: "11.25rem", left: 0, width: "calc(100% * 5 / 6)" }}
                   >
-                    <div className="grid grid-cols-4">
-                      <button
-                        type="button"
-                        aria-label="ノーマルレイヤーを追加"
-                        aria-pressed={!activeText && !activeEffect && !activeGradient}
-                        disabled={drawLayers.length >= DRAW_LAYER_MAX}
-                        onClick={() => {
-                          addDrawLayer();
-                          setLayerTypePopupOpen(false);
-                        }}
-                        className="flex items-center justify-center px-1 py-0 text-xs font-semibold disabled:opacity-50"
-                        style={{
-                          minHeight: "2.5rem",
-                          backgroundColor: !activeText && !activeEffect && !activeGradient ? "var(--surface-alt)" : undefined,
-                        }}
-                      >
-                        ノーマル
-                      </button>
-                      <button
-                        type="button"
-                        aria-label="テキストレイヤーを追加"
-                        aria-pressed={!!activeText}
-                        disabled={drawLayers.length >= DRAW_LAYER_MAX}
-                        onClick={() => addTextDrawLayer()}
-                        className="flex items-center justify-center px-1 py-0 text-xs font-semibold disabled:opacity-50"
-                        style={{
-                          minHeight: "2.5rem",
-                          backgroundColor: activeText ? "var(--surface-alt)" : undefined,
-                        }}
-                      >
-                        テキスト
-                      </button>
-                      <button
-                        type="button"
-                        aria-label="効果線レイヤーを追加"
-                        aria-pressed={!!activeEffect}
-                        disabled={drawLayers.length >= DRAW_LAYER_MAX}
-                        onClick={() => addEffectDrawLayer()}
-                        className="flex items-center justify-center px-1 py-0 text-xs font-semibold disabled:opacity-50"
-                        style={{
-                          minHeight: "2.5rem",
-                          backgroundColor: activeEffect ? "var(--surface-alt)" : undefined,
-                        }}
-                      >
-                        効果線
-                      </button>
-                      <button
-                        type="button"
-                        aria-label="グラデーションレイヤーを追加"
-                        aria-pressed={!!activeGradient}
-                        disabled={drawLayers.length >= DRAW_LAYER_MAX}
-                        onClick={() => addGradientDrawLayer()}
-                        className="flex items-center justify-center px-1 py-0 text-xs font-semibold disabled:opacity-50"
-                        style={{
-                          minHeight: "2.5rem",
-                          backgroundColor: activeGradient ? "var(--surface-alt)" : undefined,
-                        }}
-                      >
-                        グラデーション
-                      </button>
-                    </div>
                     {activeEffect && (
                       <div className="grid gap-1 px-2 py-2">
                         <div className="flex items-center gap-1">
@@ -3156,6 +3101,80 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                     )}
                   </div>
                 )}
+                {/* New-layer buttons appear just above 新規,
+                    overlapping the 表示 (property) row
+                    (keim 2026-12-25). */}
+                {newLayerPopupOpen && (
+                  <div
+                    className="absolute z-30 border border-[var(--border)] bg-[var(--surface)]"
+                    role="group"
+                    aria-label="新規レイヤーの種類"
+                    style={{ bottom: "7.75rem", left: 0, width: "calc(100% * 5 / 6)", height: "3.25rem" }}
+                  >
+                    <div className="grid h-full grid-cols-4">
+                      <button
+                        type="button"
+                        aria-label="ノーマルレイヤーを追加"
+                        disabled={drawLayers.length >= DRAW_LAYER_MAX}
+                        onClick={() => {
+                          addDrawLayer();
+                          setNewLayerPopupOpen(false);
+                        }}
+                        className="flex items-center justify-center px-1 py-0 text-xs font-semibold disabled:opacity-50"
+                        style={{
+                          minHeight: "3.25rem"
+                        }}
+                      >
+                        ノーマル
+                      </button>
+                      <button
+                        type="button"
+                        aria-label="テキストレイヤーを追加"
+                        disabled={drawLayers.length >= DRAW_LAYER_MAX}
+                        onClick={() => {
+                          addTextDrawLayer();
+                          setNewLayerPopupOpen(false);
+                        }}
+                        className="flex items-center justify-center px-1 py-0 text-xs font-semibold disabled:opacity-50"
+                        style={{
+                          minHeight: "3.25rem"
+                        }}
+                      >
+                        テキスト
+                      </button>
+                      <button
+                        type="button"
+                        aria-label="効果線レイヤーを追加"
+                        disabled={drawLayers.length >= DRAW_LAYER_MAX}
+                        onClick={() => {
+                          addEffectDrawLayer();
+                          setNewLayerPopupOpen(false);
+                        }}
+                        className="flex items-center justify-center px-1 py-0 text-xs font-semibold disabled:opacity-50"
+                        style={{
+                          minHeight: "3.25rem"
+                        }}
+                      >
+                        効果線
+                      </button>
+                      <button
+                        type="button"
+                        aria-label="グラデーションレイヤーを追加"
+                        disabled={drawLayers.length >= DRAW_LAYER_MAX}
+                        onClick={() => {
+                          addGradientDrawLayer();
+                          setNewLayerPopupOpen(false);
+                        }}
+                        className="flex items-center justify-center px-1 py-0 text-xs font-semibold disabled:opacity-50"
+                        style={{
+                          minHeight: "3.25rem"
+                        }}
+                      >
+                        グラデーション
+                      </button>
+                    </div>
+                  </div>
+                )}
                 <div
                   className="absolute z-20 grid border-y border-r border-[var(--border)] bg-[var(--surface)]"
                   role="group"
@@ -3199,7 +3218,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                     onClick={() => {
                       setOutlinePopupOpen(false);
                       setAlphaPopupOpen(false);
-                      setLayerTypePopupOpen(false);
+                      setNewLayerPopupOpen(false);
                       setBlendPopupOpen((v) => !v);
                     }}
                     className="flex flex-col items-center justify-center gap-0.5 px-1 py-0"
@@ -3223,7 +3242,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                     onClick={() => {
                       setBlendPopupOpen(false);
                       setAlphaPopupOpen(false);
-                      setLayerTypePopupOpen(false);
+                      setNewLayerPopupOpen(false);
                       setOutlinePopupOpen((v) => !v);
                     }}
                     className="flex flex-col items-center justify-center gap-0.5 px-1 py-0"
@@ -3248,7 +3267,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                     onClick={() => {
                       setBlendPopupOpen(false);
                       setOutlinePopupOpen(false);
-                      setLayerTypePopupOpen(false);
+                      setNewLayerPopupOpen(false);
                       setAlphaPopupOpen((v) => !v);
                     }}
                     className="flex flex-col items-center justify-center gap-0.5 px-1 py-0"
@@ -3265,9 +3284,11 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                     </span>
                   </button>
                   {/* Type is display-only (keim 2026-12-24):
-                      the type-selection popup opens from
-                      the layer panel's 新規 button, above
-                      it; tapping 種類 opens nothing. */}
+                      new-layer buttons open from the layer
+                      panel's 新規 button, overlapping this
+                      row; tapping 種類 opens nothing.
+                      Parameters are always shown above
+                      (keim 2026-12-25). */}
                   <div
                     aria-label="レイヤーの種類"
                     className="flex flex-col items-center justify-center gap-0.5 px-1 py-0"
@@ -3325,12 +3346,13 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                     <button
                       type="button"
                       aria-label="レイヤーを追加"
-                      aria-expanded={layerTypePopupOpen}
+                      aria-expanded={newLayerPopupOpen}
+                      disabled={drawLayers.length >= DRAW_LAYER_MAX}
                       onClick={() => {
                         setBlendPopupOpen(false);
                         setOutlinePopupOpen(false);
                         setAlphaPopupOpen(false);
-                        setLayerTypePopupOpen((v) => !v);
+                        setNewLayerPopupOpen((v) => !v);
                       }}
                       className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 text-[10px] font-semibold whitespace-nowrap disabled:opacity-50"
                       style={{ minHeight: "3.25rem" }}
