@@ -77,7 +77,8 @@ import { api } from "../api";
 import { savePageToArchive } from "./serverSync";
 import { outlineBitmap, renderTextBitmap } from "./textRender";
 import { renderEffectBitmap } from "./effectRender";
-import { effectSpecOf } from "./model";
+import { renderGradientBitmap } from "./gradientRender";
+import { effectSpecOf, gradientSpecOf } from "./model";
 import { importGenerationJson } from "./importJson";
 import { bytesToBase64 } from "../api";
 import { useImageZoom, type PageViewTransfer } from "../imageZoom";
@@ -188,8 +189,10 @@ async function renderPanelComposite(
   ctx.closePath();
   ctx.save();
   ctx.clip();
-  ctx.fillStyle = "#ffffff";
-  ctx.fillRect(bbox.minX, bbox.minY, w, h);
+  // No white underlay (keim 2026-12-24): the composite
+  // keeps its alpha. Standalone panels composite
+  // transparently over what is below; main panels carry a
+  // white gradient layer at the bottom instead.
   for (const layer of panel.layers) {
     if (!layer.visible) continue;
     ctx.save();
@@ -227,6 +230,16 @@ async function renderPanelComposite(
         ctx.drawImage(outlined, eb.minX + dx, eb.minY + dy);
       } else {
         ctx.drawImage(bmp, eb.minX, eb.minY);
+      }
+    } else if (layer.kind === "gradient") {
+      const { canvas: bmp, bbox: gb } = renderGradientBitmap(
+        gradientSpecOf(layer),
+      );
+      if (layer.outline?.enabled) {
+        const { canvas: outlined, dx, dy } = outlineBitmap(bmp, layer.outline);
+        ctx.drawImage(outlined, gb.minX + dx, gb.minY + dy);
+      } else {
+        ctx.drawImage(bmp, gb.minX, gb.minY);
       }
     }
     ctx.restore();
@@ -295,6 +308,11 @@ async function renderPageExport(
         effectSpecOf(layer, { minX: 0, minY: 0, maxX: page.width, maxY: page.height }),
       );
       ctx.drawImage(bmp, eb.minX, eb.minY);
+    } else if (layer.kind === "gradient") {
+      const { canvas: bmp, bbox: gb } = renderGradientBitmap(
+        gradientSpecOf(layer),
+      );
+      ctx.drawImage(bmp, gb.minX, gb.minY);
     } else if (layer.kind === "image") {
       const img = await layerBitmap(doc.id, "_page", layer);
       if (img) {

@@ -5,7 +5,7 @@
 // handlers/derived values) arrives through the ctx prop,
 // typed loosely for now and narrowed as logic moves in
 // phase 5.
-import type { CSSProperties } from "react";
+import { useState, type CSSProperties } from "react";
 import { HexColorPicker } from "react-colorful";
 import { DEFAULT_OUTLINE_EFFECT, type LayerOutlineEffect } from "../outline";
 import { temperatureGains } from "../constants";
@@ -94,6 +94,11 @@ export type ProcessPaneCtx = {
 };
 
 export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
+  // Which gradient end the color picker edits (keim
+  // 2026-12-24); null = picker closed.
+  const [gradientColorTarget, setGradientColorTarget] = useState<
+    "left" | "right" | null
+  >(null);
   const {
     createEditedJob,
     editorCanSaveEdited,
@@ -122,6 +127,8 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
     updateActiveTextLayer,
     addEffectDrawLayer,
     updateActiveEffectLayer,
+    addGradientDrawLayer,
+    updateActiveGradientLayer,
     confirmDof,
     confirmFilter,
     cropAnchorButton,
@@ -416,6 +423,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
   const activeVisible = activeLayerEntry?.visible ?? true;
   const activeText = activeLayerEntry?.text ?? null;
   const activeEffect = activeLayerEntry?.effect ?? null;
+  const activeGradient = activeLayerEntry?.gradient ?? null;
   const activePainted = activeLayerEntry?.painted ?? false;
   const activeOutline: LayerOutlineEffect = activeLayerEntry?.outline ?? {
     ...DEFAULT_OUTLINE_EFFECT,
@@ -2858,16 +2866,16 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                     aria-label="種類の選択"
                     style={{ bottom: "11.25rem", left: 0, width: "calc(100% * 5 / 6)" }}
                   >
-                    <div className="grid grid-cols-3">
+                    <div className="grid grid-cols-4">
                       <button
                         type="button"
                         aria-label="ノーマル"
-                        aria-pressed={!activeText && !activeEffect}
+                        aria-pressed={!activeText && !activeEffect && !activeGradient}
                         onClick={() => setLayerTypePopupOpen(false)}
                         className="flex items-center justify-center px-1 py-0 text-xs font-semibold"
                         style={{
                           minHeight: "2.5rem",
-                          backgroundColor: !activeText && !activeEffect ? "var(--surface-alt)" : undefined,
+                          backgroundColor: !activeText && !activeEffect && !activeGradient ? "var(--surface-alt)" : undefined,
                         }}
                       >
                         ノーマル
@@ -2899,6 +2907,20 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                         }}
                       >
                         効果線
+                      </button>
+                      <button
+                        type="button"
+                        aria-label="グラデーションレイヤーを追加"
+                        aria-pressed={!!activeGradient}
+                        disabled={drawLayers.length >= DRAW_LAYER_MAX}
+                        onClick={() => addGradientDrawLayer()}
+                        className="flex items-center justify-center px-1 py-0 text-xs font-semibold disabled:opacity-50"
+                        style={{
+                          minHeight: "2.5rem",
+                          backgroundColor: activeGradient ? "var(--surface-alt)" : undefined,
+                        }}
+                      >
+                        グラデーション
                       </button>
                     </div>
                     {activeEffect && (
@@ -2974,6 +2996,74 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                             style={{ height: "1.25rem", minHeight: "1.25rem", padding: 0, margin: 0 }}
                           />
                         </div>
+                      </div>
+                    )}
+                    {activeGradient && (
+                      <div className="grid gap-1 px-2 py-2">
+                        <div
+                          aria-hidden="true"
+                          className="h-6 w-full border border-[var(--border)]"
+                          style={{
+                            background: `linear-gradient(to right, ${activeGradient.leftColor}, ${activeGradient.rightColor})`,
+                          }}
+                        />
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            aria-label="グラデーション左端色"
+                            aria-expanded={gradientColorTarget === "left"}
+                            onClick={() =>
+                              setGradientColorTarget((v) =>
+                                v === "left" ? null : "left",
+                              )
+                            }
+                            className="flex flex-1 items-center justify-center gap-1 border border-[var(--border)] px-1 text-xs font-semibold"
+                            style={{ minHeight: "2.25rem" }}
+                          >
+                            左端
+                            <span
+                              aria-hidden="true"
+                              className="block h-5 w-8 border border-[var(--border)]"
+                              style={{ backgroundColor: activeGradient.leftColor }}
+                            />
+                          </button>
+                          <button
+                            type="button"
+                            aria-label="グラデーション右端色"
+                            aria-expanded={gradientColorTarget === "right"}
+                            onClick={() =>
+                              setGradientColorTarget((v) =>
+                                v === "right" ? null : "right",
+                              )
+                            }
+                            className="flex flex-1 items-center justify-center gap-1 border border-[var(--border)] px-1 text-xs font-semibold"
+                            style={{ minHeight: "2.25rem" }}
+                          >
+                            右端
+                            <span
+                              aria-hidden="true"
+                              className="block h-5 w-8 border border-[var(--border)]"
+                              style={{ backgroundColor: activeGradient.rightColor }}
+                            />
+                          </button>
+                        </div>
+                        {gradientColorTarget && (
+                          <HexColorPicker
+                            color={
+                              gradientColorTarget === "left"
+                                ? activeGradient.leftColor
+                                : activeGradient.rightColor
+                            }
+                            onChange={(color) =>
+                              updateActiveGradientLayer(
+                                gradientColorTarget === "left"
+                                  ? { leftColor: color }
+                                  : { rightColor: color },
+                              )
+                            }
+                            style={{ width: "100%", height: 140 }}
+                          />
+                        )}
                       </div>
                     )}
                     {activeText && (
@@ -3203,7 +3293,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                       className="whitespace-nowrap font-semibold leading-tight"
                       style={{ fontSize: "0.65rem" }}
                     >
-                      {activeText ? "テキスト" : activeEffect ? "効果線" : "ノーマル"}
+                      {activeText ? "テキスト" : activeEffect ? "効果線" : activeGradient ? "グラデーション" : "ノーマル"}
                     </span>
                   </button>
                 </div>

@@ -79,9 +79,10 @@ import {
 } from "../gradient";
 import { renderTextBitmap, textBitmapBBox } from "../manga/textRender";
 import { renderEffectBitmap } from "../manga/effectRender";
+import { renderGradientBitmap } from "../manga/gradientRender";
 import { DEFAULT_EFFECT_SPEC } from "../manga/model";
 import { buildTextHtml, DEFAULT_TEXT_PARAMS } from "../manga/model";
-import type { DrawEffectSpec, DrawTextSpec } from "../geometry";
+import type { DrawEffectSpec, DrawGradientSpec, DrawTextSpec } from "../geometry";
 import {
   cropClosedRef,
   cropDragRef,
@@ -507,6 +508,7 @@ function rasterizeActiveCutout() {
     // the pixels).
     data.text = null;
     data.effect = null;
+    data.gradient = null;
     data.bbox = drawBBoxRef.current;
     data.painted = drawHasPaint();
   }
@@ -665,6 +667,7 @@ function installTextBitmap(id: number, spec: DrawTextSpec, keepDelta = true) {
   const cos = Math.cos(theta);
   const sin = Math.sin(theta);
   data.text = spec;
+  data.gradient = null;
   data.stored = null;
   data.cutout = {
     image: canvas,
@@ -761,6 +764,7 @@ function installEffectBitmap(id: number, spec: DrawEffectSpec, keepDelta = true)
   const dy = keepDelta && old && oldBBox ? old.affine.f - oldBBox.minY : 0;
   data.effect = spec;
   data.text = null;
+  data.gradient = null;
   data.stored = null;
   data.cutout = {
     image: canvas,
@@ -821,6 +825,98 @@ function updateActiveEffectLayer(patch: Partial<DrawEffectSpec>) {
   const data = drawLayerDataRef.current.get(id);
   if (!data?.effect) return;
   installEffectBitmap(id, { ...data.effect, ...patch });
+  markProcessModified();
+  loadDrawLayerToCanvas(id);
+  drawThumbsRef.current.set(id, makeDrawThumb());
+  syncDrawLayerUI();
+  rebuildDrawComposites();
+}
+
+// Gradient layer (keim 2026-12-24): same contract as the
+// text / effect layers — parameters on the record, bitmap
+// cache as a cutout, regenerated on param change. A pixel
+// edit rasterizes it (rasterizeActiveCutout clears
+// gradient). Generated at the image bounding box size,
+// left edge color -> right edge color (equal = solid).
+function installGradientBitmap(id: number, spec: DrawGradientSpec, keepDelta = true) {
+  const data = drawLayerDataRef.current.get(id);
+  if (!data) return;
+  const { canvas, bbox } = renderGradientBitmap(spec);
+  const old = data.cutout;
+  const oldBBox = data.gradient ? data.gradient.rect : null;
+  const dx = keepDelta && old && oldBBox ? old.affine.e - oldBBox.minX : 0;
+  const dy = keepDelta && old && oldBBox ? old.affine.f - oldBBox.minY : 0;
+  data.gradient = spec;
+  data.text = null;
+  data.effect = null;
+  data.stored = null;
+  data.cutout = {
+    image: canvas,
+    x: 0,
+    y: 0,
+    affine: { a: 1, b: 0, c: 0, d: 1, e: bbox.minX + dx, f: bbox.minY + dy },
+  };
+  data.bbox = {
+    minX: bbox.minX + dx,
+    minY: bbox.minY + dy,
+    maxX: bbox.maxX + dx,
+    maxY: bbox.maxY + dy,
+  };
+  data.painted = true;
+  data.contentVersion++;
+  invalidateOutline(id);
+}
+
+function addGradientDrawLayer() {
+  const order = drawLayerOrderRef.current;
+  if (order.length >= DRAW_LAYER_MAX) return;
+  if (drawDrawingRef.current) cancelDrawStrokeForPinch();
+  stashActiveDrawLayer();
+  const id = drawLayerSeqRef.current++;
+  const ai = order.indexOf(drawActiveLayerRef.current);
+  order.splice(ai + 1, 0, id);
+  const bb = drawNatural
+    ? panelMaskBBox(panelMask, drawNatural, panelOriginRef.current)
+    : null;
+  const rect = bb ?? { minX: 0, minY: 0, maxX: 800, maxY: 800 };
+  // Default: current draw color at the left edge fading to
+  // white at the right (judgment); both ends are editable
+  // in the type popup, equal colors make a solid fill.
+  const spec: DrawGradientSpec = {
+    rect,
+    leftColor: drawColor,
+    rightColor: "#ffffff",
+  };
+  drawLayerDataRef.current.set(id, {
+    stored: null,
+    cutout: null,
+    bbox: null,
+    painted: false,
+    visible: true,
+    blend: "source-over",
+    alpha: 100,
+    outline: null,
+    contentVersion: 0,
+    text: null,
+    effect: null,
+    gradient: null,
+  });
+  installGradientBitmap(id, spec, false);
+  drawThumbsRef.current.set(id, null);
+  drawActiveLayerRef.current = id;
+  markProcessModified();
+  loadDrawLayerToCanvas(id);
+  drawThumbsRef.current.set(id, makeDrawThumb());
+  setDrawPainted(anyDrawLayerPainted());
+  syncDrawLayerUI();
+  rebuildDrawComposites();
+}
+
+function updateActiveGradientLayer(patch: Partial<DrawGradientSpec>) {
+  const id = drawActiveLayerRef.current;
+  const data = drawLayerDataRef.current.get(id);
+  if (!data?.gradient) return;
+  installGradientBitmap(id, { ...data.gradient, ...patch });
   markProcessModified();
   loadDrawLayerToCanvas(id);
   drawThumbsRef.current.set(id, makeDrawThumb());
@@ -1033,6 +1129,7 @@ function duplicateDrawLayer() {
       contentVersion: src.contentVersion,
       text: src.text ? (JSON.parse(JSON.stringify(src.text)) as DrawTextSpec) : null,
       effect: src.effect ? (JSON.parse(JSON.stringify(src.effect)) as DrawEffectSpec) : null,
+      gradient: src.gradient ? (JSON.parse(JSON.stringify(src.gradient)) as DrawGradientSpec) : null,
     });
     const srcOutlineEntry = drawOutlineCacheRef.current.get(srcId);
     if (srcOutlineEntry) {
@@ -1121,6 +1218,7 @@ function mergeDrawLayerDown() {
     below.cutout = null;
     below.text = null;
     below.effect = null;
+    below.gradient = null;
     below.bbox = bbox;
     below.painted = below.painted || activePainted;
     below.outline = null;
@@ -3326,6 +3424,7 @@ function confirmGradient() {
     if (data) {
       data.text = null;
       data.effect = null;
+      data.gradient = null;
     }
     noteActiveDrawLayerPainted();
     markProcessModified();
@@ -4748,6 +4847,8 @@ const renderInpaintToolPanel = () => {
     updateActiveTextLayer,
     addEffectDrawLayer,
     updateActiveEffectLayer,
+    addGradientDrawLayer,
+    updateActiveGradientLayer,
     closeFilterSession,
     confirmDof,
     confirmFilter,

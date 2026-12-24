@@ -78,6 +78,16 @@ export type DrawEffectSpec = {
   lineWidth: number;
   color: string;
 };
+// Gradient layer spec (keim 2026-12-24): a horizontal
+// two-color gradient filling rect (left edge color ->
+// right edge color; equal colors = solid fill). Parameters
+// only, same contract as text / effect.
+export type DrawGradientSpec = {
+  rect: DrawBBox;
+  leftColor: string;
+  rightColor: string;
+};
+
 export type DrawTextSpec = {
   params: TextLayerParams;
   html: string;
@@ -115,6 +125,9 @@ export type DrawLayerData = {
   // Non-null = effect-lines layer (phase 5), same contract
   // as `text`: bitmap is a regenerable transparent cache.
   effect?: DrawEffectSpec | null;
+  // Non-null = gradient layer (keim 2026-12-24), same
+  // contract as `text`: bitmap is a regenerable cache.
+  gradient?: DrawGradientSpec | null;
   // Archive provenance (keim 2026-12-22): set only on the
   // initial layer filled from a job/upload original. While
   // the layer bitmap is still that exact canvas, archiving

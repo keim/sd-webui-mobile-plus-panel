@@ -10,6 +10,9 @@ import {
   createDocument,
   createDocumentFromServerImage,
   createPanel,
+  createGradientLayer,
+  isWhiteGradientLayer,
+  withWhiteUnderlay,
   createServerImageLayer,
   createTextLayer,
   duplicatePanel,
@@ -92,7 +95,11 @@ describe("document construction", () => {
       maxX: 1508,
       maxY: 2208,
     });
-    const layer = panel!.layers[0];
+    // White gradient underlay at the bottom (keim
+    // 2026-12-24), image layer above it.
+    expect(panel!.layers[0]?.kind).toBe("gradient");
+    expect(isWhiteGradientLayer(panel!.layers[0]!)).toBe(true);
+    const layer = panel!.layers[1];
     expect(layer?.kind).toBe("image");
     expect(isServerReferenceLayer(layer!)).toBe(true);
     // Cover fit: 1316x2016 frame, square image scaled to height.
@@ -1174,5 +1181,98 @@ describe("panel type three states (keim 2026-12-23)", () => {
     const back = setPanelStyle(hiddenFree, free.id, "frameless");
     expect(back.panels.find((p) => p.id === free.id)!.frame.style)
       .toBe("frameless");
+  });
+});
+
+describe("gradient layer (keim 2026-12-24)", () => {
+  it("creates a two-color gradient layer; equal colors are solid", () => {
+    const g = createGradientLayer(rect, "#ff0000", "#0000ff", seqIds());
+    expect(g.kind).toBe("gradient");
+    expect(g.leftColor).toBe("#ff0000");
+    expect(g.rightColor).toBe("#0000ff");
+    expect(g.rect).toEqual(rect);
+    expect(isWhiteGradientLayer(g)).toBe(false);
+    const solid = createGradientLayer(rect, "#ffffff", "#ffffff", seqIds());
+    expect(isWhiteGradientLayer(solid)).toBe(true);
+  });
+
+  it("template main panels carry a white gradient underlay", () => {
+    const doc = createDocument("t", seqIds(), 123, {
+      width: 1700,
+      height: 2400,
+      template: "split22",
+    });
+    const panels = doc.pages[0]!.panels;
+    expect(panels).toHaveLength(2);
+    for (const panel of panels) {
+      expect(panel.layers).toHaveLength(1);
+      expect(isWhiteGradientLayer(panel.layers[0]!)).toBe(true);
+      if (panel.layers[0]?.kind === "gradient") {
+        expect(panel.layers[0].rect).toEqual({
+          minX: 0,
+          minY: 0,
+          maxX: 1700,
+          maxY: 2400,
+        });
+      }
+    }
+  });
+
+  it("standalone template panel has no white underlay", () => {
+    const doc = createDocument("t", seqIds(), 123, {
+      width: 1700,
+      height: 2400,
+      template: "none",
+    });
+    expect(doc.pages[0]!.panels[0]!.layers).toHaveLength(0);
+  });
+
+  it("splitting a main panel puts the underlay in both children", () => {
+    const doc = createDocument("t", seqIds(), 123, {
+      width: 1700,
+      height: 2400,
+      template: "one",
+    });
+    const page = doc.pages[0]!;
+    const split = splitLeafInPage(page, page.panels[0]!.id, "vertical", seqIds());
+    expect(split.panels).toHaveLength(2);
+    for (const panel of split.panels) {
+      expect(isWhiteGradientLayer(panel.layers[0]!)).toBe(true);
+    }
+    // Independent copies: distinct layer ids.
+    expect(split.panels[0]!.layers[0]!.id).not.toBe(
+      split.panels[1]!.layers[0]!.id,
+    );
+  });
+
+  it("withWhiteUnderlay respects the layer cap and existing underlay", () => {
+    const ids = seqIds();
+    const full = Array.from({ length: MANGA_LAYER_MAX }, () =>
+      createGradientLayer(rect, "#ff0000", "#ff0000", ids),
+    );
+    expect(withWhiteUnderlay(full, 1700, 2400, ids)).toBe(full);
+    const once = withWhiteUnderlay([], 1700, 2400, ids);
+    expect(once).toHaveLength(1);
+    expect(withWhiteUnderlay(once, 1700, 2400, ids)).toBe(once);
+  });
+
+  it("migration does not retrofit existing main panels", () => {
+    const doc = createDocument("t", seqIds(), 123, {
+      width: 1700,
+      height: 2400,
+      template: "one",
+    });
+    const page = doc.pages[0]!;
+    const stripped = {
+      ...doc,
+      pages: [
+        {
+          ...page,
+          panels: page.panels.map((pn) => ({ ...pn, layers: [] })),
+        },
+      ],
+    };
+    const migrated = migrateDocument(JSON.parse(JSON.stringify(stripped)));
+    expect(migrated.pages[0]!.panels[0]!.layers).toHaveLength(0);
   });
 });

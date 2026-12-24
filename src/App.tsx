@@ -67,10 +67,13 @@ import {
   type PanelGroup,
   type TextLayer,
   type EffectLinesLayer,
+  type GradientLayer,
   effectSpecOf,
+  gradientSpecOf,
 } from "./manga/model";
 import { renderTextBitmap, textBitmapBBox } from "./manga/textRender";
 import { renderEffectBitmap } from "./manga/effectRender";
+import { renderGradientBitmap } from "./manga/gradientRender";
 import {
   getAssetLocal,
   markDocumentServerSaved,
@@ -1856,6 +1859,29 @@ export function App() {
         });
         return;
       }
+      if (layer.kind === "gradient") {
+        const spec = gradientSpecOf(layer);
+        const { canvas, bbox } = renderGradientBitmap(spec);
+        origCanvasByProcessId.set(id, canvas);
+        data.set(id, {
+          stored: null,
+          cutout: {
+            image: canvas,
+            x: 0,
+            y: 0,
+            affine: { a: 1, b: 0, c: 0, d: 1, e: bbox.minX, f: bbox.minY },
+          },
+          bbox,
+          painted: true,
+          visible: layer.visible,
+          blend: layer.blend,
+          alpha: layer.alpha,
+          outline: layer.outline ? { ...layer.outline } : null,
+          contentVersion: layer.contentVersion,
+          gradient: spec,
+        });
+        return;
+      }
       const canvas = canvases[i] ?? null;
       if (canvas) origCanvasByProcessId.set(id, canvas);
       const quad = [
@@ -1972,6 +1998,41 @@ export function App() {
         const origAny = origId != null ? origById.get(origId) : undefined;
         const orig =
           origAny?.kind === "image" ? origAny : undefined;
+        if (d.gradient) {
+          // Gradient layer: parameters only. Placement
+          // folds the cutout affine into rect (same as
+          // effect lines); colors re-render from the spec.
+          const spec = d.gradient;
+          const place = (x: number, y: number) =>
+            d.cutout
+              ? affineApply(d.cutout.affine, x - spec.rect.minX, y - spec.rect.minY)
+              : { x, y };
+          const corners = [
+            place(spec.rect.minX, spec.rect.minY),
+            place(spec.rect.maxX, spec.rect.minY),
+            place(spec.rect.maxX, spec.rect.maxY),
+            place(spec.rect.minX, spec.rect.maxY),
+          ];
+          edited.push({
+            id: origAny?.id ?? `layer-${Date.now().toString(36)}-${pid}`,
+            name: origAny?.name ?? "グラデーション",
+            visible: d.visible,
+            blend: d.blend,
+            alpha: d.alpha,
+            outline: d.outline ? { ...d.outline } : null,
+            contentVersion: Math.max(d.contentVersion, origAny?.contentVersion ?? 1),
+            kind: "gradient",
+            rect: {
+              minX: Math.min(...corners.map((c) => c.x)) - origin.x,
+              minY: Math.min(...corners.map((c) => c.y)) - origin.y,
+              maxX: Math.max(...corners.map((c) => c.x)) - origin.x,
+              maxY: Math.max(...corners.map((c) => c.y)) - origin.y,
+            },
+            leftColor: spec.leftColor,
+            rightColor: spec.rightColor,
+          } satisfies GradientLayer);
+          continue;
+        }
         if (d.effect) {
           // Effect-lines layer: parameters only. Placement
           // (move/scale/rotate) folds the cutout affine into
@@ -4785,6 +4846,7 @@ export function App() {
         })(),
         text: drawLayerDataRef.current.get(id)?.text ?? null,
         effect: drawLayerDataRef.current.get(id)?.effect ?? null,
+        gradient: drawLayerDataRef.current.get(id)?.gradient ?? null,
         outlineGeom: (() => {
           const e = drawOutlineCacheRef.current.get(id);
           return e
@@ -7098,6 +7160,33 @@ export function App() {
           outline: d.outline ? { ...d.outline } : null,
           contentVersion: Math.max(d.contentVersion, 1),
         };
+        if (d.gradient) {
+          const spec = d.gradient;
+          const place = (x: number, y: number) =>
+            d.cutout
+              ? affineApply(d.cutout.affine, x - spec.rect.minX, y - spec.rect.minY)
+              : { x, y };
+          const corners = [
+            place(spec.rect.minX, spec.rect.minY),
+            place(spec.rect.maxX, spec.rect.minY),
+            place(spec.rect.maxX, spec.rect.maxY),
+            place(spec.rect.minX, spec.rect.maxY),
+          ];
+          layers.push({
+            ...base,
+            name: "グラデーション",
+            kind: "gradient",
+            rect: {
+              minX: Math.min(...corners.map((c) => c.x)) - origin.x,
+              minY: Math.min(...corners.map((c) => c.y)) - origin.y,
+              maxX: Math.max(...corners.map((c) => c.x)) - origin.x,
+              maxY: Math.max(...corners.map((c) => c.y)) - origin.y,
+            },
+            leftColor: spec.leftColor,
+            rightColor: spec.rightColor,
+          } satisfies GradientLayer);
+          continue;
+        }
         if (d.effect) {
           const spec = d.effect;
           const place = (x: number, y: number) =>

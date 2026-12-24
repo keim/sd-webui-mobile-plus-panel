@@ -30,6 +30,7 @@ import {
   type AffineMatrix,
   type BalloonSpec,
   type DrawEffectSpec,
+  type DrawGradientSpec,
   type DrawBBox,
   type TextLayerParams,
   type LayerQuad,
@@ -365,7 +366,7 @@ export type ImageLayer = LayerBase & {
   painted: boolean;
 };
 
-export type { BalloonSpec, DrawEffectSpec, TextLayerParams };
+export type { BalloonSpec, DrawEffectSpec, DrawGradientSpec, TextLayerParams };
 
 
 // Text + balloon are ONE layer (keim 2026-12-21): the balloon
@@ -438,7 +439,89 @@ export function createEffectLinesLayer(
   };
 }
 
-export type Layer = ImageLayer | TextLayer | EffectLinesLayer;
+// Gradient layer (keim 2026-12-24): parameters only, a
+// horizontal two-color gradient filling rect (left edge
+// color -> right edge color; equal colors = solid fill).
+// The bitmap is regenerated from the spec at composite time
+// and never stored / uploaded. Panel composites keep their
+// alpha (no white underlay); a main (split-tree) panel
+// instead carries a white solid gradient layer at the
+// bottom, placed when the panel is generated, so it stays
+// opaque while standalone panels composite transparently.
+export type GradientLayer = LayerBase & {
+  kind: "gradient";
+  rect: DrawBBox;
+  leftColor: string;
+  rightColor: string;
+};
+
+export function gradientSpecOf(layer: GradientLayer): DrawGradientSpec {
+  return {
+    rect: layer.rect,
+    leftColor: layer.leftColor,
+    rightColor: layer.rightColor,
+  };
+}
+
+export function createGradientLayer(
+  rect: DrawBBox,
+  leftColor: string,
+  rightColor: string,
+  idGen: IdGen = defaultIdGen,
+  name = "グラデーション",
+): GradientLayer {
+  return {
+    ...layerBase(idGen("layer"), name),
+    kind: "gradient",
+    rect,
+    leftColor,
+    rightColor,
+  };
+}
+
+// White solid underlay for a newly generated main panel
+// (keim 2026-12-24). The rect spans the whole page so
+// later split-line drags / bleed never uncover an edge;
+// the frame polygon clips it at composite time.
+export function createWhiteGradientLayer(
+  pageWidth: number,
+  pageHeight: number,
+  idGen: IdGen = defaultIdGen,
+): GradientLayer {
+  return createGradientLayer(
+    { minX: 0, minY: 0, maxX: pageWidth, maxY: pageHeight },
+    "#ffffff",
+    "#ffffff",
+    idGen,
+  );
+}
+
+export function isWhiteGradientLayer(layer: Layer): boolean {
+  return (
+    layer.kind === "gradient" &&
+    layer.leftColor.toLowerCase() === "#ffffff" &&
+    layer.rightColor.toLowerCase() === "#ffffff"
+  );
+}
+
+// Ensure the bottom layer is the white gradient underlay,
+// respecting the layer cap. Existing panels are NOT
+// retrofitted by migration; this runs only where a main
+// panel is generated (template / split / missing leaf).
+export function withWhiteUnderlay(
+  layers: Layer[],
+  pageWidth: number,
+  pageHeight: number,
+  idGen: IdGen = defaultIdGen,
+): Layer[] {
+  if (layers.length > 0 && isWhiteGradientLayer(layers[0] as Layer)) {
+    return layers;
+  }
+  if (layers.length >= DRAW_LAYER_MAX) return layers;
+  return [createWhiteGradientLayer(pageWidth, pageHeight, idGen), ...layers];
+}
+
+export type Layer = ImageLayer | TextLayer | EffectLinesLayer | GradientLayer;
 
 // --- id generation -------------------------------------------------
 // Injectable so unit tests (and later the generation-JSON
@@ -847,6 +930,16 @@ export function translateLayer(layer: Layer, dx: number, dy: number): Layer {
             }
           : null,
       };
+    case "gradient":
+      return {
+        ...layer,
+        rect: {
+          minX: layer.rect.minX + dx,
+          minY: layer.rect.minY + dy,
+          maxX: layer.rect.maxX + dx,
+          maxY: layer.rect.maxY + dy,
+        },
+      };
     case "effect_lines":
       return {
         ...layer,
@@ -1146,7 +1239,13 @@ export function createDocumentFromServerImage(
     coverAffine(naturalWidth, naturalHeight, rect),
     idGen,
   );
-  const filled: PanelGroup = { ...panel, layers: [layer] };
+  const filled: PanelGroup = {
+    ...panel,
+    layers: [
+      createWhiteGradientLayer(page.width, page.height, idGen),
+      layer,
+    ],
+  };
   // One split-tree leaf (keim 2026-12-22): the margin-inset
   // single panel is the tree root.
   const tree: SplitTree = {
@@ -1687,7 +1786,7 @@ export function syncSplitTree(page: MangaPage): MangaPage {
         id: leaf.panelId,
         drawLayer: "main",
         frame: { points, style, widthPx },
-        layers: [],
+        layers: [createWhiteGradientLayer(page.width, page.height)],
         contentVersion: 1,
       } satisfies PanelGroup;
     }
@@ -1748,7 +1847,15 @@ export function splitLeafInPage(
     id: idGen("panel"),
     drawLayer: "main",
     frame: panel.frame,
-    layers: panel.layers.map(duplicate),
+    // Split generation places the white gradient underlay
+    // at the bottom of both children (keim 2026-12-24); a
+    // legacy panel without one gains it here, cap permitting.
+    layers: withWhiteUnderlay(
+      panel.layers.map(duplicate),
+      page.width,
+      page.height,
+      idGen,
+    ),
     contentVersion: 1,
   };
   const tree = mapTree(page.splitTree, (node) =>
@@ -1773,7 +1880,18 @@ export function splitLeafInPage(
   return syncSplitTree({
     ...page,
     splitTree: tree,
-    panels: [...page.panels, newPanel],
+    panels: [
+      ...page.panels.map((p) =>
+        p.id === panelId
+          ? {
+              ...p,
+              layers: withWhiteUnderlay(p.layers, page.width, page.height, idGen),
+              contentVersion: p.contentVersion + 1,
+            }
+          : p,
+      ),
+      newPanel,
+    ],
   });
 }
 
@@ -1939,7 +2057,9 @@ export function templateSplitTree(
     id: l.panelId,
     drawLayer: "main",
     frame: frameFromRect({ minX: 0, minY: 0, maxX: width, maxY: height }),
-    layers: [],
+    // Main panels are generated with a white gradient
+    // underlay at the bottom (keim 2026-12-24).
+    layers: [createWhiteGradientLayer(width, height, idGen)],
     contentVersion: 1,
   });
   if (template === "one") {
