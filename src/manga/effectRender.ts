@@ -1,8 +1,10 @@
 // Effect-lines rendering (manga phase 5): concentration
-// (集中線) and speed (流線) layers are parameters only; the
-// transparent bitmap is regenerated from the spec wherever
-// it is composited (manga pane, process pane, page export).
-import type { DrawBBox, DrawEffectSpec } from "../geometry";
+// (集中線) and speed (流線) layers are parameters only.
+// Canvas-managed (keim 2026-12-24): no retained bitmap; the
+// deterministic line segments are stroked directly onto the
+// target canvas wherever the layer is composited (manga
+// pane, process pane, page export).
+import type { AffineMatrix, DrawEffectSpec } from "../geometry";
 
 export type EffectSegment = {
   x1: number;
@@ -71,32 +73,36 @@ export function effectLineSegments(spec: DrawEffectSpec): EffectSegment[] {
   return segments;
 }
 
-// Transparent bitmap cropped to spec.rect; bbox = spec.rect.
-export function renderEffectBitmap(spec: DrawEffectSpec): {
-  canvas: HTMLCanvasElement;
-  bbox: DrawBBox;
-} {
-  const bbox = { ...spec.rect };
-  const w = Math.max(1, Math.round(bbox.maxX - bbox.minX));
-  const h = Math.max(1, Math.round(bbox.maxY - bbox.minY));
-  const canvas = document.createElement("canvas");
-  canvas.width = w;
-  canvas.height = h;
-  const ctx = canvas.getContext("2d");
-  if (ctx) {
-    ctx.translate(-bbox.minX, -bbox.minY);
-    ctx.beginPath();
-    ctx.rect(bbox.minX, bbox.minY, w, h);
-    ctx.clip();
-    ctx.strokeStyle = spec.color;
-    ctx.lineCap = "round";
-    for (const seg of effectLineSegments(spec)) {
-      ctx.lineWidth = seg.width;
-      ctx.beginPath();
-      ctx.moveTo(seg.x1, seg.y1);
-      ctx.lineTo(seg.x2, seg.y2);
-      ctx.stroke();
-    }
+// Stroke the effect lines into ctx, clipped to spec.rect.
+// `affine` maps rect-local coordinates (x - rect.minX,
+// y - rect.minY) to canvas coordinates (the process pane's
+// placement); omitted, the rect paints at its own page
+// coordinates. The caller sets globalAlpha /
+// globalCompositeOperation.
+export function paintEffectLines(
+  ctx: CanvasRenderingContext2D,
+  spec: DrawEffectSpec,
+  affine?: AffineMatrix | null,
+): void {
+  const { rect } = spec;
+  const w = Math.max(1, rect.maxX - rect.minX);
+  const h = Math.max(1, rect.maxY - rect.minY);
+  ctx.save();
+  if (affine) {
+    ctx.transform(affine.a, affine.b, affine.c, affine.d, affine.e, affine.f);
+    ctx.translate(-rect.minX, -rect.minY);
   }
-  return { canvas, bbox };
+  ctx.beginPath();
+  ctx.rect(rect.minX, rect.minY, w, h);
+  ctx.clip();
+  ctx.strokeStyle = spec.color;
+  ctx.lineCap = "round";
+  for (const seg of effectLineSegments(spec)) {
+    ctx.lineWidth = seg.width;
+    ctx.beginPath();
+    ctx.moveTo(seg.x1, seg.y1);
+    ctx.lineTo(seg.x2, seg.y2);
+    ctx.stroke();
+  }
+  ctx.restore();
 }

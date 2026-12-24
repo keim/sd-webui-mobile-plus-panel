@@ -76,8 +76,8 @@ import {
 import { api } from "../api";
 import { savePageToArchive } from "./serverSync";
 import { outlineBitmap, renderTextBitmap } from "./textRender";
-import { renderEffectBitmap } from "./effectRender";
-import { renderGradientBitmap } from "./gradientRender";
+import { paintEffectLines } from "./effectRender";
+import { paintGradient } from "./gradientRender";
 import { effectSpecOf, gradientSpecOf } from "./model";
 import { importGenerationJson } from "./importJson";
 import { bytesToBase64 } from "../api";
@@ -222,25 +222,12 @@ async function renderPanelComposite(
         ctx.drawImage(bmp, tb.minX, tb.minY);
       }
     } else if (layer.kind === "effect_lines") {
-      const { canvas: bmp, bbox: eb } = renderEffectBitmap(
-        effectSpecOf(layer, bbox),
-      );
-      if (layer.outline?.enabled) {
-        const { canvas: outlined, dx, dy } = outlineBitmap(bmp, layer.outline);
-        ctx.drawImage(outlined, eb.minX + dx, eb.minY + dy);
-      } else {
-        ctx.drawImage(bmp, eb.minX, eb.minY);
-      }
+      // Canvas-managed (keim 2026-12-24): direct stroke, no
+      // bitmap; the outline effect does not apply (any
+      // stored outline specification is ignored).
+      paintEffectLines(ctx, effectSpecOf(layer, bbox));
     } else if (layer.kind === "gradient") {
-      const { canvas: bmp, bbox: gb } = renderGradientBitmap(
-        gradientSpecOf(layer),
-      );
-      if (layer.outline?.enabled) {
-        const { canvas: outlined, dx, dy } = outlineBitmap(bmp, layer.outline);
-        ctx.drawImage(outlined, gb.minX + dx, gb.minY + dy);
-      } else {
-        ctx.drawImage(bmp, gb.minX, gb.minY);
-      }
+      paintGradient(ctx, gradientSpecOf(layer));
     }
     ctx.restore();
   }
@@ -304,15 +291,12 @@ async function renderPageExport(
       });
       ctx.drawImage(bmp, tb.minX, tb.minY);
     } else if (layer.kind === "effect_lines") {
-      const { canvas: bmp, bbox: eb } = renderEffectBitmap(
+      paintEffectLines(
+        ctx,
         effectSpecOf(layer, { minX: 0, minY: 0, maxX: page.width, maxY: page.height }),
       );
-      ctx.drawImage(bmp, eb.minX, eb.minY);
     } else if (layer.kind === "gradient") {
-      const { canvas: bmp, bbox: gb } = renderGradientBitmap(
-        gradientSpecOf(layer),
-      );
-      ctx.drawImage(bmp, gb.minX, gb.minY);
+      paintGradient(ctx, gradientSpecOf(layer));
     } else if (layer.kind === "image") {
       const img = await layerBitmap(doc.id, "_page", layer);
       if (img) {

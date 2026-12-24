@@ -2637,7 +2637,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                     </div>
                   </div>
                 )}
-                {outlinePopupOpen && (
+                {outlinePopupOpen && !activeEffect && !activeGradient && (
                   <div
                     className="absolute z-30 border border-[var(--border)] bg-[var(--surface)] px-2 py-1"
                     role="group"
@@ -3229,6 +3229,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                     type="button"
                     aria-label="レイヤーの輪郭線"
                     aria-expanded={outlinePopupOpen}
+                    disabled={!!activeEffect || !!activeGradient}
                     onClick={() => {
                       setBlendPopupOpen(false);
                       setAlphaPopupOpen(false);

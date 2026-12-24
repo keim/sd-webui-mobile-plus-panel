@@ -122,12 +122,20 @@ export type DrawLayerData = {
   // rasterizes the layer and clears this (it becomes an
   // ordinary image layer).
   text?: DrawTextSpec | null;
-  // Non-null = effect-lines layer (phase 5), same contract
-  // as `text`: bitmap is a regenerable transparent cache.
+  // Non-null = effect-lines layer (phase 5). Canvas-managed
+  // (keim 2026-12-24): no retained bitmap; the lines are
+  // painted directly onto the target canvas wherever the
+  // layer is composited, through `affine` below. The outline
+  // effect does not apply to this kind.
   effect?: DrawEffectSpec | null;
-  // Non-null = gradient layer (keim 2026-12-24), same
-  // contract as `text`: bitmap is a regenerable cache.
+  // Non-null = gradient layer (keim 2026-12-24), canvas-
+  // managed like `effect`: direct gradient fill, no bitmap.
   gradient?: DrawGradientSpec | null;
+  // Placement of a canvas-managed (effect / gradient) layer:
+  // maps spec-rect-local coordinates (x - rect.minX,
+  // y - rect.minY) to canvas coordinates, the same role the
+  // cutout affine plays for bitmap layers. Null elsewhere.
+  affine?: AffineMatrix | null;
   // Archive provenance (keim 2026-12-22): set only on the
   // initial layer filled from a job/upload original. While
   // the layer bitmap is still that exact canvas, archiving

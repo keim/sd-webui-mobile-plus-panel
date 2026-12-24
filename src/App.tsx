@@ -72,8 +72,8 @@ import {
   gradientSpecOf,
 } from "./manga/model";
 import { renderTextBitmap, textBitmapBBox } from "./manga/textRender";
-import { renderEffectBitmap } from "./manga/effectRender";
-import { renderGradientBitmap } from "./manga/gradientRender";
+import { paintEffectLines } from "./manga/effectRender";
+import { paintGradient } from "./manga/gradientRender";
 import {
   getAssetLocal,
   markDocumentServerSaved,
@@ -1838,22 +1838,19 @@ export function App() {
           maxX: Math.max(...panel.frame.points.map((pt) => pt.x)),
           maxY: Math.max(...panel.frame.points.map((pt) => pt.y)),
         });
-        const { canvas, bbox } = renderEffectBitmap(spec);
-        origCanvasByProcessId.set(id, canvas);
+        // Canvas-managed (keim 2026-12-24): no bitmap, the
+        // placement affine alone rides on the record; any
+        // stored outline specification is ignored.
         data.set(id, {
           stored: null,
-          cutout: {
-            image: canvas,
-            x: 0,
-            y: 0,
-            affine: { a: 1, b: 0, c: 0, d: 1, e: bbox.minX, f: bbox.minY },
-          },
-          bbox,
+          cutout: null,
+          affine: { a: 1, b: 0, c: 0, d: 1, e: spec.rect.minX, f: spec.rect.minY },
+          bbox: { ...spec.rect },
           painted: true,
           visible: layer.visible,
           blend: layer.blend,
           alpha: layer.alpha,
-          outline: layer.outline ? { ...layer.outline } : null,
+          outline: null,
           contentVersion: layer.contentVersion,
           effect: spec,
         });
@@ -1861,22 +1858,16 @@ export function App() {
       }
       if (layer.kind === "gradient") {
         const spec = gradientSpecOf(layer);
-        const { canvas, bbox } = renderGradientBitmap(spec);
-        origCanvasByProcessId.set(id, canvas);
         data.set(id, {
           stored: null,
-          cutout: {
-            image: canvas,
-            x: 0,
-            y: 0,
-            affine: { a: 1, b: 0, c: 0, d: 1, e: bbox.minX, f: bbox.minY },
-          },
-          bbox,
+          cutout: null,
+          affine: { a: 1, b: 0, c: 0, d: 1, e: spec.rect.minX, f: spec.rect.minY },
+          bbox: { ...spec.rect },
           painted: true,
           visible: layer.visible,
           blend: layer.blend,
           alpha: layer.alpha,
-          outline: layer.outline ? { ...layer.outline } : null,
+          outline: null,
           contentVersion: layer.contentVersion,
           gradient: spec,
         });
@@ -2004,8 +1995,8 @@ export function App() {
           // effect lines); colors re-render from the spec.
           const spec = d.gradient;
           const place = (x: number, y: number) =>
-            d.cutout
-              ? affineApply(d.cutout.affine, x - spec.rect.minX, y - spec.rect.minY)
+            d.affine
+              ? affineApply(d.affine, x - spec.rect.minX, y - spec.rect.minY)
               : { x, y };
           const corners = [
             place(spec.rect.minX, spec.rect.minY),
@@ -2019,7 +2010,7 @@ export function App() {
             visible: d.visible,
             blend: d.blend,
             alpha: d.alpha,
-            outline: d.outline ? { ...d.outline } : null,
+            outline: null,
             contentVersion: Math.max(d.contentVersion, origAny?.contentVersion ?? 1),
             kind: "gradient",
             rect: {
@@ -2039,8 +2030,8 @@ export function App() {
           // rect/center; lines re-render from the spec.
           const spec = d.effect;
           const place = (x: number, y: number) =>
-            d.cutout
-              ? affineApply(d.cutout.affine, x - spec.rect.minX, y - spec.rect.minY)
+            d.affine
+              ? affineApply(d.affine, x - spec.rect.minX, y - spec.rect.minY)
               : { x, y };
           const corners = [
             place(spec.rect.minX, spec.rect.minY),
@@ -2055,7 +2046,7 @@ export function App() {
             visible: d.visible,
             blend: d.blend,
             alpha: d.alpha,
-            outline: d.outline ? { ...d.outline } : null,
+            outline: null,
             contentVersion: Math.max(d.contentVersion, origAny?.contentVersion ?? 1),
             kind: "effect_lines",
             effect: spec.effect,
@@ -2727,6 +2718,13 @@ export function App() {
               e: data.cutout.affine.e + dx,
               f: data.cutout.affine.f + dy,
             },
+          };
+        }
+        if (data.affine) {
+          data.affine = {
+            ...data.affine,
+            e: data.affine.e + dx,
+            f: data.affine.f + dy,
           };
         }
         if (data.bbox) {
@@ -4564,14 +4562,22 @@ export function App() {
     ctx.drawImage(stored.image, stored.x, stored.y);
   }
 
-  // Draw an INACTIVE layer's content (stored raster image, or a
-  // cutout layer's bitmap through its affine) onto a full-size
-  // context. The caller sets globalAlpha / composite op.
+  // Draw an INACTIVE layer's content (stored raster image, a
+  // cutout layer's bitmap through its affine, or a canvas-
+  // managed gradient / effect layer painted directly) onto a
+  // full-size context. The caller sets globalAlpha /
+  // composite op.
   function drawInactiveLayerData(
     ctx: CanvasRenderingContext2D,
     data: DrawLayerData,
   ) {
-    if (data.cutout) {
+    if (data.gradient) {
+      // Canvas-managed kinds paint directly through their
+      // placement affine; no retained bitmap exists.
+      paintGradient(ctx, data.gradient, data.affine);
+    } else if (data.effect) {
+      paintEffectLines(ctx, data.effect, data.affine);
+    } else if (data.cutout) {
       drawBitmapAffine(
         ctx,
         data.cutout.image,
@@ -4677,6 +4683,9 @@ export function App() {
   // distance field is retained only for the active layer,
   // where the parameter sliders redraw the band from it.
   function getOutlineEntry(id: number, data: DrawLayerData) {
+    // Canvas-managed gradient / effect layers have no
+    // outline effect (keim 2026-12-24).
+    if (data.gradient || data.effect) return null;
     const effect = data.outline;
     if (!effect?.enabled || !data.painted) return null;
     const cached = drawOutlineCacheRef.current.get(id);
@@ -4766,7 +4775,10 @@ export function App() {
     subject: () => void,
     opacityScale: number = data.alpha / 100,
   ) {
-    const position = data.outline?.enabled ? data.outline.position : null;
+    const position =
+      data.outline?.enabled && !data.gradient && !data.effect
+        ? data.outline.position
+        : null;
     if (position === "outside") {
       paintOutlineInto(ctx, id, data, opacityScale);
     }
@@ -4794,7 +4806,13 @@ export function App() {
     clear(drawOutlineAboveRef.current);
     const id = drawActiveLayerRef.current;
     const data = drawLayerDataRef.current.get(id);
-    if (!data?.outline?.enabled || !data.visible) return;
+    if (
+      !data?.outline?.enabled ||
+      !data.visible ||
+      data.gradient ||
+      data.effect
+    )
+      return;
     const target =
       data.outline.position === "outside"
         ? drawOutlineBelowRef.current
@@ -4841,7 +4859,9 @@ export function App() {
         alpha: drawLayerDataRef.current.get(id)?.alpha ?? 100,
         painted: drawLayerDataRef.current.get(id)?.painted ?? false,
         outline: (() => {
-          const o = drawLayerDataRef.current.get(id)?.outline;
+          const d = drawLayerDataRef.current.get(id);
+          if (d?.gradient || d?.effect) return null;
+          const o = d?.outline;
           return o ? { ...o } : null;
         })(),
         text: drawLayerDataRef.current.get(id)?.text ?? null,
@@ -4898,6 +4918,8 @@ export function App() {
       if (
         id === drawActiveLayerRef.current &&
         !data.cutout &&
+        !data.gradient &&
+        !data.effect &&
         !drawReloadPendingRef.current &&
         src &&
         src.width > 0
@@ -4962,9 +4984,10 @@ export function App() {
     const id = drawActiveLayerRef.current;
     const data = drawLayerDataRef.current.get(id);
     if (!data) return;
-    if (data.cutout) {
-      // A cutout layer stays parametric while inactive; its
-      // bitmap + affine are the record, no pixel crop is made.
+    if (data.cutout || data.gradient || data.effect) {
+      // A parametric layer stays parametric while inactive;
+      // its spec + affine are the record, no pixel crop is
+      // made (canvas-managed kinds hold no bitmap at all).
       data.stored = null;
       data.bbox = drawBBoxRef.current;
       data.painted = true;
@@ -5011,7 +5034,7 @@ export function App() {
       ctx.clearRect(0, 0, canvas.width, canvas.height);
       for (const id of ids) {
         const d = drawLayerDataRef.current.get(id);
-        if (d && (d.stored || d.cutout) && d.visible) {
+        if (d && (d.stored || d.cutout || d.gradient || d.effect) && d.visible) {
           // Each layer blends / fades against what is already in
           // the composite below it. (The composite is later drawn
           // over the rest of the stack as-is, so the bottom layer
@@ -5055,7 +5078,7 @@ export function App() {
       ctx.globalAlpha = 1;
       ctx.clearRect(0, 0, canvas.width, canvas.height);
       const d = drawLayerDataRef.current.get(id);
-      if (d && (d.stored || d.cutout) && d.visible) {
+      if (d && (d.stored || d.cutout || d.gradient || d.effect) && d.visible) {
         drawInactiveLayerData(ctx, d);
       }
     }
@@ -5473,6 +5496,18 @@ export function App() {
       drawActiveLayerRef.current,
     );
     if (data?.cutout) return cutoutFrameQuad(data.cutout);
+    if ((data?.gradient || data?.effect) && data.affine) {
+      const rect = (data.gradient ?? data.effect)?.rect;
+      if (rect) {
+        const m = data.affine;
+        return [
+          affineApply(m, 0, 0),
+          affineApply(m, rect.maxX - rect.minX, 0),
+          affineApply(m, rect.maxX - rect.minX, rect.maxY - rect.minY),
+          affineApply(m, 0, rect.maxY - rect.minY),
+        ];
+      }
+    }
     const bbox = drawBBoxRef.current;
     return bbox ? quadFromBBox(bbox) : null;
   }
@@ -7163,8 +7198,8 @@ export function App() {
         if (d.gradient) {
           const spec = d.gradient;
           const place = (x: number, y: number) =>
-            d.cutout
-              ? affineApply(d.cutout.affine, x - spec.rect.minX, y - spec.rect.minY)
+            d.affine
+              ? affineApply(d.affine, x - spec.rect.minX, y - spec.rect.minY)
               : { x, y };
           const corners = [
             place(spec.rect.minX, spec.rect.minY),
@@ -7174,6 +7209,7 @@ export function App() {
           ];
           layers.push({
             ...base,
+            outline: null,
             name: "グラデーション",
             kind: "gradient",
             rect: {
@@ -7190,8 +7226,8 @@ export function App() {
         if (d.effect) {
           const spec = d.effect;
           const place = (x: number, y: number) =>
-            d.cutout
-              ? affineApply(d.cutout.affine, x - spec.rect.minX, y - spec.rect.minY)
+            d.affine
+              ? affineApply(d.affine, x - spec.rect.minX, y - spec.rect.minY)
               : { x, y };
           const corners = [
             place(spec.rect.minX, spec.rect.minY),
@@ -7202,6 +7238,7 @@ export function App() {
           const center = spec.center ? place(spec.center.x, spec.center.y) : null;
           layers.push({
             ...base,
+            outline: null,
             name: "効果線",
             kind: "effect_lines",
             effect: spec.effect,

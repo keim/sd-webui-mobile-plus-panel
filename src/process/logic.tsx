@@ -78,8 +78,8 @@ import {
   type GradientPoints,
 } from "../gradient";
 import { renderTextBitmap, textBitmapBBox } from "../manga/textRender";
-import { renderEffectBitmap } from "../manga/effectRender";
-import { renderGradientBitmap } from "../manga/gradientRender";
+import { effectLineSegments, paintEffectLines } from "../manga/effectRender";
+import { paintGradient } from "../manga/gradientRender";
 import { DEFAULT_EFFECT_SPEC } from "../manga/model";
 import { buildTextHtml, DEFAULT_TEXT_PARAMS } from "../manga/model";
 import type { DrawEffectSpec, DrawGradientSpec, DrawTextSpec } from "../geometry";
@@ -471,7 +471,8 @@ function redrawOutlineBand(id: number, data: DrawLayerData) {
 function updateOutlineEffect(patch: Partial<LayerOutlineEffect>) {
     const id = drawActiveLayerRef.current;
     const data = drawLayerDataRef.current.get(id);
-    if (!data) return;
+    // Canvas-managed gradient / effect layers: no outline.
+    if (!data || data.gradient || data.effect) return;
     const prev = data.outline;
     data.outline = {
       ...(prev ?? DEFAULT_OUTLINE_EFFECT),
@@ -501,8 +502,9 @@ function updateOutlineEffect(patch: Partial<LayerOutlineEffect>) {
 
 function rasterizeActiveCutout() {
     const data = drawLayerDataRef.current.get(drawActiveLayerRef.current);
-    if (!data?.cutout) return;
+    if (!data?.cutout && !data?.gradient && !data?.effect) return;
     data.cutout = null;
+    data.affine = null;
     // A pixel edit on a text layer rasterizes it into an
     // ordinary image layer (the spec no longer describes
     // the pixels).
@@ -549,7 +551,7 @@ function cropCanvasToActiveLayer() {
     // frame is not destroyed.
     const shift: AffineMatrix = { a: 1, b: 0, c: 0, d: 1, e: -rx, f: -ry };
     for (const [id, data] of drawLayerDataRef.current) {
-      if (!data.stored && !data.cutout) {
+      if (!data.stored && !data.cutout && !data.gradient && !data.effect) {
         data.bbox = null;
         drawThumbsRef.current.set(id, null);
         continue;
@@ -559,6 +561,8 @@ function cropCanvasToActiveLayer() {
           ...data.cutout,
           affine: affineCompose(shift, data.cutout.affine),
         };
+      } else if (data.affine) {
+        data.affine = affineCompose(shift, data.affine);
       } else if (data.stored) {
         data.cutout = {
           image: data.stored.image,
@@ -668,6 +672,8 @@ function installTextBitmap(id: number, spec: DrawTextSpec, keepDelta = true) {
   const sin = Math.sin(theta);
   data.text = spec;
   data.gradient = null;
+  data.effect = null;
+  data.affine = null;
   data.stored = null;
   data.cutout = {
     image: canvas,
@@ -750,28 +756,26 @@ function updateActiveTextLayer(patch: Partial<DrawTextSpec>) {
   rebuildDrawComposites();
 }
 
-// Effect-lines layer (manga phase 5): same contract as the
-// text layer — parameters on the record, transparent bitmap
-// cache as a cutout, regenerated on param change. A pixel
-// edit rasterizes it (rasterizeActiveCutout clears effect).
-function installEffectBitmap(id: number, spec: DrawEffectSpec, keepDelta = true) {
+// Effect-lines layer (manga phase 5): canvas-managed
+// (keim 2026-12-24) — parameters + placement affine on the
+// record, lines stroked directly wherever composited, no
+// retained bitmap and no outline effect. A pixel edit
+// rasterizes it (rasterizeActiveCutout clears effect).
+function installEffectLayer(id: number, spec: DrawEffectSpec, keepDelta = true) {
   const data = drawLayerDataRef.current.get(id);
   if (!data) return;
-  const { canvas, bbox } = renderEffectBitmap(spec);
-  const old = data.cutout;
+  const bbox = spec.rect;
+  const old = data.affine;
   const oldBBox = data.effect ? data.effect.rect : null;
-  const dx = keepDelta && old && oldBBox ? old.affine.e - oldBBox.minX : 0;
-  const dy = keepDelta && old && oldBBox ? old.affine.f - oldBBox.minY : 0;
+  const dx = keepDelta && old && oldBBox ? old.e - oldBBox.minX : 0;
+  const dy = keepDelta && old && oldBBox ? old.f - oldBBox.minY : 0;
   data.effect = spec;
   data.text = null;
   data.gradient = null;
   data.stored = null;
-  data.cutout = {
-    image: canvas,
-    x: 0,
-    y: 0,
-    affine: { a: 1, b: 0, c: 0, d: 1, e: bbox.minX + dx, f: bbox.minY + dy },
-  };
+  data.cutout = null;
+  data.outline = null;
+  data.affine = { a: 1, b: 0, c: 0, d: 1, e: bbox.minX + dx, f: bbox.minY + dy };
   data.bbox = {
     minX: bbox.minX + dx,
     minY: bbox.minY + dy,
@@ -809,7 +813,7 @@ function addEffectDrawLayer() {
     text: null,
     effect: null,
   });
-  installEffectBitmap(id, spec, false);
+  installEffectLayer(id, spec, false);
   drawThumbsRef.current.set(id, null);
   drawActiveLayerRef.current = id;
   markProcessModified();
@@ -824,7 +828,7 @@ function updateActiveEffectLayer(patch: Partial<DrawEffectSpec>) {
   const id = drawActiveLayerRef.current;
   const data = drawLayerDataRef.current.get(id);
   if (!data?.effect) return;
-  installEffectBitmap(id, { ...data.effect, ...patch });
+  installEffectLayer(id, { ...data.effect, ...patch });
   markProcessModified();
   loadDrawLayerToCanvas(id);
   drawThumbsRef.current.set(id, makeDrawThumb());
@@ -832,30 +836,27 @@ function updateActiveEffectLayer(patch: Partial<DrawEffectSpec>) {
   rebuildDrawComposites();
 }
 
-// Gradient layer (keim 2026-12-24): same contract as the
-// text / effect layers — parameters on the record, bitmap
-// cache as a cutout, regenerated on param change. A pixel
+// Gradient layer (keim 2026-12-24): canvas-managed like
+// the effect layer — parameters + placement affine, direct
+// fill, no retained bitmap and no outline effect. A pixel
 // edit rasterizes it (rasterizeActiveCutout clears
 // gradient). Generated at the image bounding box size,
 // left edge color -> right edge color (equal = solid).
-function installGradientBitmap(id: number, spec: DrawGradientSpec, keepDelta = true) {
+function installGradientLayer(id: number, spec: DrawGradientSpec, keepDelta = true) {
   const data = drawLayerDataRef.current.get(id);
   if (!data) return;
-  const { canvas, bbox } = renderGradientBitmap(spec);
-  const old = data.cutout;
+  const bbox = spec.rect;
+  const old = data.affine;
   const oldBBox = data.gradient ? data.gradient.rect : null;
-  const dx = keepDelta && old && oldBBox ? old.affine.e - oldBBox.minX : 0;
-  const dy = keepDelta && old && oldBBox ? old.affine.f - oldBBox.minY : 0;
+  const dx = keepDelta && old && oldBBox ? old.e - oldBBox.minX : 0;
+  const dy = keepDelta && old && oldBBox ? old.f - oldBBox.minY : 0;
   data.gradient = spec;
   data.text = null;
   data.effect = null;
   data.stored = null;
-  data.cutout = {
-    image: canvas,
-    x: 0,
-    y: 0,
-    affine: { a: 1, b: 0, c: 0, d: 1, e: bbox.minX + dx, f: bbox.minY + dy },
-  };
+  data.cutout = null;
+  data.outline = null;
+  data.affine = { a: 1, b: 0, c: 0, d: 1, e: bbox.minX + dx, f: bbox.minY + dy };
   data.bbox = {
     minX: bbox.minX + dx,
     minY: bbox.minY + dy,
@@ -901,7 +902,7 @@ function addGradientDrawLayer() {
     effect: null,
     gradient: null,
   });
-  installGradientBitmap(id, spec, false);
+  installGradientLayer(id, spec, false);
   drawThumbsRef.current.set(id, null);
   drawActiveLayerRef.current = id;
   markProcessModified();
@@ -916,7 +917,7 @@ function updateActiveGradientLayer(patch: Partial<DrawGradientSpec>) {
   const id = drawActiveLayerRef.current;
   const data = drawLayerDataRef.current.get(id);
   if (!data?.gradient) return;
-  installGradientBitmap(id, { ...data.gradient, ...patch });
+  installGradientLayer(id, { ...data.gradient, ...patch });
   markProcessModified();
   loadDrawLayerToCanvas(id);
   drawThumbsRef.current.set(id, makeDrawThumb());
@@ -1125,11 +1126,17 @@ function duplicateDrawLayer() {
       visible: src.visible,
       blend: src.blend,
       alpha: src.alpha,
-      outline: src.outline ? { ...src.outline } : null,
+      outline:
+        src.gradient || src.effect
+          ? null
+          : src.outline
+            ? { ...src.outline }
+            : null,
       contentVersion: src.contentVersion,
       text: src.text ? (JSON.parse(JSON.stringify(src.text)) as DrawTextSpec) : null,
       effect: src.effect ? (JSON.parse(JSON.stringify(src.effect)) as DrawEffectSpec) : null,
       gradient: src.gradient ? (JSON.parse(JSON.stringify(src.gradient)) as DrawGradientSpec) : null,
+      affine: src.affine ? { ...src.affine } : null,
     });
     const srcOutlineEntry = drawOutlineCacheRef.current.get(srcId);
     if (srcOutlineEntry) {
@@ -1216,6 +1223,7 @@ function mergeDrawLayerDown() {
     }
     below.stored = cropLayerImage(tmp, bbox);
     below.cutout = null;
+    below.affine = null;
     below.text = null;
     below.effect = null;
     below.gradient = null;
@@ -1499,7 +1507,12 @@ function armCropDrag(drag: CropDragState): boolean {
     if (!canvas) return false;
     if (!drag.affine0) {
       const data = drawLayerDataRef.current.get(drawActiveLayerRef.current);
-      if (data && !data.cutout) {
+      if (data && (data.gradient || data.effect) && data.affine) {
+        // Canvas-managed layer: placement is the affine
+        // alone; the drag repaints directly through it.
+        drag.affine0 = { ...data.affine };
+        drag.affine = drag.affine0;
+      } else if (data && !data.cutout) {
         const region = cropLayerImage(canvas, drag.bbox0);
         if (region) {
           data.cutout = {
@@ -1682,8 +1695,18 @@ function applyCropDrag(
       // it — the source pixels are sampled fresh every move,
       // so nothing degrades.
       const data = drawLayerDataRef.current.get(drawActiveLayerRef.current);
-      if (!data?.cutout) return;
+      if (!data) return;
       const live = affineCompose(m, drag.affine0);
+      if (data.gradient || data.effect) {
+        // Direct repaint through the live affine each move.
+        drag.affine = live;
+        if (data.gradient) paintGradient(ctx, data.gradient, live);
+        else if (data.effect) paintEffectLines(ctx, data.effect, live);
+        drawBBoxRef.current = quadBBox(quad);
+        renderDrawBBoxOverlay();
+        return;
+      }
+      if (!data.cutout) return;
       if (data.text && drag.textSpec0 && drag.kind !== "move" && drag.kind !== "rotate") {
         // Text scale drag (keim 2026-12-21): font size is
         // absolute and never scales with the layer. The drag
@@ -1791,6 +1814,49 @@ function pickTopDrawLayerAt(point: { x: number; y: number }): number | null {
       let a = 0;
       if (id === drawActiveLayerRef.current) {
         a = alphaAt(canvas, px, py);
+      } else if (data.gradient && data.affine) {
+        // Solid fill: any point inside the placed rect hits.
+        const inv = affineInvert(data.affine);
+        if (inv) {
+          const bp = affineApply(inv, px, py);
+          const r = data.gradient.rect;
+          if (
+            bp.x >= 0 &&
+            bp.y >= 0 &&
+            bp.x <= r.maxX - r.minX &&
+            bp.y <= r.maxY - r.minY
+          )
+            a = 255;
+        }
+      } else if (data.effect && data.affine) {
+        // Hit when the point (in spec page coordinates) lies
+        // within a line segment's stroke width.
+        const inv = affineInvert(data.affine);
+        if (inv) {
+          const bp = affineApply(inv, px, py);
+          const r = data.effect.rect;
+          const lx = bp.x + r.minX;
+          const ly = bp.y + r.minY;
+          if (lx >= r.minX && ly >= r.minY && lx <= r.maxX && ly <= r.maxY) {
+            for (const seg of effectLineSegments(data.effect)) {
+              const vx = seg.x2 - seg.x1;
+              const vy = seg.y2 - seg.y1;
+              const len2 = vx * vx + vy * vy || 1;
+              const t = Math.max(
+                0,
+                Math.min(1, ((lx - seg.x1) * vx + (ly - seg.y1) * vy) / len2),
+              );
+              const d = Math.hypot(
+                lx - (seg.x1 + vx * t),
+                ly - (seg.y1 + vy * t),
+              );
+              if (d <= seg.width / 2) {
+                a = 255;
+                break;
+              }
+            }
+          }
+        }
       } else if (data.cutout) {
         // Sample the cutout's bitmap through the inverse
         // affine: layer point -> base placement -> bitmap
@@ -1906,7 +1972,9 @@ function onCropPointerDown(e: ReactPointerEvent<HTMLElement>) {
         );
         const affine0 = activeData?.cutout
           ? { ...activeData.cutout.affine }
-          : null;
+          : activeData?.affine
+            ? { ...activeData.affine }
+            : null;
         const drag: CropDragState = {
           pointerId: e.pointerId,
           kind,
@@ -1959,7 +2027,9 @@ function onCropPointerDown(e: ReactPointerEvent<HTMLElement>) {
           const quad0 = frame;
           const affine0 = activeData?.cutout
             ? { ...activeData.cutout.affine }
-            : null;
+            : activeData?.affine
+              ? { ...activeData.affine }
+              : null;
           cropDragRef.current = {
             pointerId: e.pointerId,
             kind: "move",
@@ -2195,6 +2265,8 @@ function onCropPointerUp(e: ReactPointerEvent<HTMLElement>) {
             drawActiveLayerRef.current,
           );
           if (data?.cutout) data.cutout.affine = drag.affine;
+          else if (data && (data.gradient || data.effect))
+            data.affine = drag.affine;
         }
         noteActiveDrawLayerPainted();
         renderDrawBBoxOverlay();
@@ -3425,6 +3497,7 @@ function confirmGradient() {
       data.text = null;
       data.effect = null;
       data.gradient = null;
+      data.affine = null;
     }
     noteActiveDrawLayerPainted();
     markProcessModified();
@@ -3837,6 +3910,8 @@ function expandWorkingSizeForOutpaint(
           ...data.cutout,
           affine: affineCompose(shift, data.cutout.affine),
         };
+      } else if (data.affine) {
+        data.affine = affineCompose(shift, data.affine);
       } else if (data.stored) {
         data.cutout = {
           image: data.stored.image,
