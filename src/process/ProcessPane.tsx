@@ -2869,10 +2869,14 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                     <div className="grid grid-cols-4">
                       <button
                         type="button"
-                        aria-label="ノーマル"
+                        aria-label="ノーマルレイヤーを追加"
                         aria-pressed={!activeText && !activeEffect && !activeGradient}
-                        onClick={() => setLayerTypePopupOpen(false)}
-                        className="flex items-center justify-center px-1 py-0 text-xs font-semibold"
+                        disabled={drawLayers.length >= DRAW_LAYER_MAX}
+                        onClick={() => {
+                          addDrawLayer();
+                          setLayerTypePopupOpen(false);
+                        }}
+                        className="flex items-center justify-center px-1 py-0 text-xs font-semibold disabled:opacity-50"
                         style={{
                           minHeight: "2.5rem",
                           backgroundColor: !activeText && !activeEffect && !activeGradient ? "var(--surface-alt)" : undefined,
@@ -3260,16 +3264,12 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                       {activeAlpha}%
                     </span>
                   </button>
-                  <button
-                    type="button"
+                  {/* Type is display-only (keim 2026-12-24):
+                      the type-selection popup opens from
+                      the layer panel's 新規 button, above
+                      it; tapping 種類 opens nothing. */}
+                  <div
                     aria-label="レイヤーの種類"
-                    aria-expanded={layerTypePopupOpen}
-                    onClick={() => {
-                      setBlendPopupOpen(false);
-                      setOutlinePopupOpen(false);
-                      setAlphaPopupOpen(false);
-                      setLayerTypePopupOpen((v) => !v);
-                    }}
                     className="flex flex-col items-center justify-center gap-0.5 px-1 py-0"
                     style={{ minHeight: "3.25rem" }}
                   >
@@ -3282,7 +3282,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                     >
                       {activeText ? "テキスト" : activeEffect ? "効果線" : activeGradient ? "グラデーション" : "ノーマル"}
                     </span>
-                  </button>
+                  </div>
                 </div>
                 {layerOpen && !mangaEdit?.frameLocked && (
                   <button
@@ -3325,8 +3325,13 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                     <button
                       type="button"
                       aria-label="レイヤーを追加"
-                      disabled={drawLayers.length >= DRAW_LAYER_MAX}
-                      onClick={() => addDrawLayer()}
+                      aria-expanded={layerTypePopupOpen}
+                      onClick={() => {
+                        setBlendPopupOpen(false);
+                        setOutlinePopupOpen(false);
+                        setAlphaPopupOpen(false);
+                        setLayerTypePopupOpen((v) => !v);
+                      }}
                       className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 text-[10px] font-semibold whitespace-nowrap disabled:opacity-50"
                       style={{ minHeight: "3.25rem" }}
                     >
