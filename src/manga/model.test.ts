@@ -450,6 +450,22 @@ describe("page settings (keim 2026-12-22)", () => {
     );
   });
 
+  it("migrateDocument drops legacy speed-line direction", () => {
+    const doc = createDocument("t", seqIds(), 1);
+    const legacy = JSON.parse(JSON.stringify(doc)) as typeof doc;
+    legacy.pages[0]!.pageLayers.push({
+      id: "layer-speed", name: "効果線", visible: true,
+      blend: "source-over", alpha: 100, outline: null,
+      contentVersion: 1, kind: "effect_lines", effect: "speed",
+      direction: "up",
+      rect: { minX: 0, minY: 0, maxX: 100, maxY: 100 },
+    } as never);
+    const migrated = migrateDocument(legacy);
+    const layer = migrated.pages[0]!.pageLayers.at(-1)!;
+    expect(layer.kind).toBe("effect_lines");
+    expect("direction" in layer).toBe(false);
+  });
+
   it("split retreats each half by gapPx/2", () => {
     const ids = seqIds();
     const panel = createPanel(

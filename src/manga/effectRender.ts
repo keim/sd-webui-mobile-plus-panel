@@ -51,24 +51,19 @@ export function effectLineSegments(spec: DrawEffectSpec): EffectSegment[] {
     }
     return segments;
   }
-  // Speed lines: parallel streaks flowing toward `direction`,
-  // spread across the perpendicular axis with varied lengths.
-  const horizontal = spec.direction === "left" || spec.direction === "right";
-  const span = horizontal ? h : w;
-  const length = horizontal ? w : h;
+  // Speed lines: always horizontal (keim 2026-12-24) —
+  // parallel streaks spread across the vertical axis with
+  // varied lengths. Range / angle are edited by transforming
+  // the layer (affine), not by a direction parameter.
   for (let i = 0; i < density; i++) {
     const t = density === 1 ? 0.5 : i / (density - 1);
-    const across = (horizontal ? rect.minY : rect.minX) + t * span + (rand(i + 1) - 0.5) * (span / density);
-    const len = length * (0.35 + rand(i + 1000) * 0.65);
-    const start = rand(i + 2000) * Math.max(0, length - len);
-    const a = (horizontal ? rect.minX : rect.minY) + start;
+    const across = rect.minY + t * h + (rand(i + 1) - 0.5) * (h / density);
+    const len = w * (0.35 + rand(i + 1000) * 0.65);
+    const start = rand(i + 2000) * Math.max(0, w - len);
+    const a = rect.minX + start;
     const b = a + len;
     const width = Math.max(0.5, spec.lineWidth * (0.6 + rand(i + 3000) * 0.9));
-    if (horizontal) {
-      segments.push({ x1: a, y1: across, x2: b, y2: across, width });
-    } else {
-      segments.push({ x1: across, y1: a, x2: across, y2: b, width });
-    }
+    segments.push({ x1: a, y1: across, x2: b, y2: across, width });
   }
   return segments;
 }

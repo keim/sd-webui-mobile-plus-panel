@@ -2946,20 +2946,6 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                           >
                             スピード線
                           </button>
-                          {activeEffect.effect === "speed" && (
-                            <select
-                              aria-label="スピード線の方向"
-                              value={activeEffect.direction}
-                              onChange={(e) => updateActiveEffectLayer({ direction: e.target.value as "left" | "right" | "up" | "down" })}
-                              className="flex-1 border border-[var(--border)] bg-[var(--surface)] px-1 text-xs text-[var(--text)]"
-                              style={{ height: "2.25rem" }}
-                            >
-                              <option value="left">左向き</option>
-                              <option value="right">右向き</option>
-                              <option value="up">上向き</option>
-                              <option value="down">下向き</option>
-                            </select>
-                          )}
                         </div>
                         <div className="grid items-center gap-1" style={{ gridTemplateColumns: "5.5rem 1fr" }}>
                           <span className="text-xs font-semibold">密度 {activeEffect.density}</span>

@@ -2053,7 +2053,6 @@ export function App() {
             center: center
               ? { x: center.x - origin.x, y: center.y - origin.y }
               : undefined,
-            direction: spec.direction,
             rect: {
               minX: Math.min(...corners.map((c) => c.x)) - origin.x,
               minY: Math.min(...corners.map((c) => c.y)) - origin.y,
@@ -7245,7 +7244,6 @@ export function App() {
             center: center
               ? { x: center.x - origin.x, y: center.y - origin.y }
               : undefined,
-            direction: spec.direction,
             rect: {
               minX: Math.min(...corners.map((c) => c.x)) - origin.x,
               minY: Math.min(...corners.map((c) => c.y)) - origin.y,

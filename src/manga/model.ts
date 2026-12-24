@@ -389,7 +389,9 @@ export type EffectLinesLayer = LayerBase & {
   kind: "effect_lines";
   effect: "concentration" | "speed";
   center?: QuadPoint;
-  direction?: "left" | "right" | "up" | "down";
+  // Legacy speed-line direction (pre-2026-12-24) may exist in
+  // stored JSON; it is ignored / stripped on migration —
+  // speed lines are always horizontal.
   rect?: DrawBBox;
   density?: number;
   innerRadius?: number;
@@ -400,7 +402,6 @@ export type EffectLinesLayer = LayerBase & {
 export const DEFAULT_EFFECT_SPEC: Omit<DrawEffectSpec, "rect"> = {
   effect: "concentration",
   center: null,
-  direction: "left",
   density: 60,
   innerRadius: 120,
   lineWidth: 3,
@@ -412,7 +413,6 @@ export function effectSpecOf(layer: EffectLinesLayer, fallbackRect: DrawBBox): D
     effect: layer.effect,
     rect: layer.rect ?? fallbackRect,
     center: layer.center ?? null,
-    direction: layer.direction ?? "left",
     density: layer.density ?? DEFAULT_EFFECT_SPEC.density,
     innerRadius: layer.innerRadius ?? DEFAULT_EFFECT_SPEC.innerRadius,
     lineWidth: layer.lineWidth ?? DEFAULT_EFFECT_SPEC.lineWidth,
@@ -430,7 +430,6 @@ export function createEffectLinesLayer(
     kind: "effect_lines",
     effect: spec.effect,
     center: spec.center ?? undefined,
-    direction: spec.direction,
     rect: spec.rect,
     density: spec.density,
     innerRadius: spec.innerRadius,
@@ -809,6 +808,15 @@ export function migrateDocument(doc: MangaDocument): MangaDocument {
   // (keim 2026-12-23). Convert on the way in, stamp v2.
   const legacyStyle = (doc.version ?? 1) < 2;
   const fixLayer = (layer: Layer): Layer => {
+    if (layer.kind === "effect_lines") {
+      // Speed lines are horizontal-only (keim 2026-12-24):
+      // drop any legacy direction from stored data.
+      if (!("direction" in layer)) return layer;
+      const { direction: _dropped, ...rest } = layer as Layer & {
+        direction?: unknown;
+      };
+      return rest as Layer;
+    }
     if (layer.kind !== "text" || !layer.balloon) return layer;
     const legacy = (layer.balloon as { padding?: unknown }).padding;
     if (typeof legacy !== "number") return layer;

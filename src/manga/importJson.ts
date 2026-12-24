@@ -293,10 +293,9 @@ export function importGenerationJson(
           centerArr.length === 2 && asNumber(centerArr[0]) != null && asNumber(centerArr[1]) != null
             ? { x: asNumber(centerArr[0]) as number, y: asNumber(centerArr[1]) as number }
             : null;
-        const direction =
-          el.direction === "right" || el.direction === "up" || el.direction === "down"
-            ? el.direction
-            : "left";
+        // Generation-JSON direction is ignored: speed lines
+        // are always horizontal (keim 2026-12-24); angle is
+        // edited by transforming the layer afterwards.
         pushLayer(
           createEffectLinesLayer(
             {
@@ -304,7 +303,6 @@ export function importGenerationJson(
               effect: kind,
               rect: rect ?? (panel ? frameBBox(panel.frame) : { minX: 0, minY: 0, maxX: page.width, maxY: page.height }),
               center,
-              direction,
               density: asNumber(el.density) ?? DEFAULT_EFFECT_SPEC.density,
               innerRadius: asNumber(el.innerRadius) ?? DEFAULT_EFFECT_SPEC.innerRadius,
             },

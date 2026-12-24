@@ -24,7 +24,7 @@ const sample = JSON.stringify({
         { type: "sfx", panel: "p1c1", text: "ドン", rect: [100, 100, 200, 80] },
         { type: "text", text: "タイトル", rect: [48, 44, 420, 92], kind: "title" },
         { type: "effect_lines", panel: "p1c2", kind: "concentration", center: [544, 700] },
-        { type: "effect_lines", panel: "p1c1", kind: "speed", direction: "right" },
+        { type: "effect_lines", panel: "p1c1", kind: "speed", direction: "up" },
       ],
     },
     { panels: [{ id: "p2c1", rect: [24, 24, 1040, 1424], image: "local/path.png" }], elements: [] },
@@ -51,6 +51,12 @@ describe("importGenerationJson", () => {
     const sfx = c1.layers[2]!;
     if (sfx.kind !== "text") throw new Error("kind");
     expect(sfx.balloon).toBeNull();
+    // Speed lines are horizontal-only: the generation-JSON
+    // direction is ignored and not retained (keim 2026-12-24).
+    const speed = c1.layers[3]!;
+    if (speed.kind !== "effect_lines") throw new Error("kind");
+    expect(speed.effect).toBe("speed");
+    expect("direction" in speed).toBe(false);
     expect(c2.frame.style).toBe("frameless");
     expect(c2.layers[0]?.kind).toBe("effect_lines");
     // title text without a panel lands in pageLayers

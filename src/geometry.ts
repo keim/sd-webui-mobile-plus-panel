@@ -69,8 +69,8 @@ export type DrawEffectSpec = {
   rect: DrawBBox;
   // Concentration center (page coords); defaults to rect center.
   center: { x: number; y: number } | null;
-  // Speed-line flow direction.
-  direction: "left" | "right" | "up" | "down";
+  // Speed lines are always horizontal (keim 2026-12-24);
+  // range / angle are edited by transforming the layer.
   // Line count across the rect (concentration: around circle).
   density: number;
   // Concentration: blank radius around the center (page px).
