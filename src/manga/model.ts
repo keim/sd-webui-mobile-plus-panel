@@ -33,6 +33,9 @@ import {
   type DrawGradientSpec,
   type DrawBBox,
   type TextLayerParams,
+  type TextLayerVariant,
+  type TextStrokeSpec,
+  DEFAULT_TEXT_STROKE,
   type LayerQuad,
   type QuadPoint,
 } from "../geometry";
@@ -366,7 +369,8 @@ export type ImageLayer = LayerBase & {
   painted: boolean;
 };
 
-export type { BalloonSpec, DrawEffectSpec, DrawGradientSpec, TextLayerParams };
+export type { BalloonSpec, DrawEffectSpec, DrawGradientSpec, TextLayerParams, TextLayerVariant, TextStrokeSpec };
+export { DEFAULT_TEXT_STROKE };
 
 
 // Text + balloon are ONE layer (keim 2026-12-21): the balloon
@@ -376,11 +380,17 @@ export type { BalloonSpec, DrawEffectSpec, DrawGradientSpec, TextLayerParams };
 // cache of balloon+text (phase 3).
 export type TextLayer = LayerBase & {
   kind: "text";
+  // Balloon layer vs plain text layer (keim 2026-12-25);
+  // absent in stored data = balloon layer (the former text
+  // layer). Text layers carry no balloon background and
+  // decorate glyphs with `stroke` instead.
+  variant?: TextLayerVariant;
   params: TextLayerParams;
   // Generated one-way from params (buildTextHtml).
   html: string;
   rect: DrawBBox;
   balloon: BalloonSpec | null;
+  stroke?: TextStrokeSpec | null;
 };
 
 // Parameters only (phase 5): the bitmap is regenerated from
@@ -739,14 +749,21 @@ export function createLocalImageLayer(
   };
 }
 
-export const DEFAULT_TEXT_PARAMS: TextLayerParams = {
+// Balloon layer defaults (keim 2026-12-25): vertical, 32px.
+export const DEFAULT_BALLOON_PARAMS: TextLayerParams = {
   text: "",
-  fontSize: 36,
+  fontSize: 32,
   writingMode: "vertical-rl",
   color: "#000000",
   fontFamily: "sans-serif",
   lineHeight: 1.4,
   fontWeight: 400,
+};
+// Plain text layer defaults (keim 2026-12-25): horizontal, 60px.
+export const DEFAULT_TEXT_PARAMS: TextLayerParams = {
+  ...DEFAULT_BALLOON_PARAMS,
+  fontSize: 60,
+  writingMode: "horizontal-tb",
 };
 
 function escapeHtml(s: string): string {
@@ -777,15 +794,20 @@ export function createTextLayer(
   rect: DrawBBox,
   balloon: BalloonSpec | null,
   idGen: IdGen = defaultIdGen,
-  name = "テキスト",
+  name = "吹き出し",
+  variant: TextLayerVariant = "balloon",
+  stroke: TextStrokeSpec | null = null,
 ): TextLayer {
   return {
     ...layerBase(idGen("layer"), name),
     kind: "text",
+    variant,
     params,
     html: buildTextHtml(params),
     rect,
-    balloon,
+    // Plain text layers never carry a background.
+    balloon: variant === "text" ? null : balloon,
+    stroke: variant === "text" ? (stroke ?? { ...DEFAULT_TEXT_STROKE }) : null,
   };
 }
 
@@ -817,19 +839,34 @@ export function migrateDocument(doc: MangaDocument): MangaDocument {
       };
       return rest as Layer;
     }
-    if (layer.kind !== "text" || !layer.balloon) return layer;
-    const legacy = (layer.balloon as { padding?: unknown }).padding;
-    if (typeof legacy !== "number") return layer;
-    const { padding: _dropped, ...balloon } = layer.balloon as BalloonSpec & {
+    if (layer.kind !== "text") return layer;
+    // Balloon / plain-text split (keim 2026-12-25): stored
+    // layers without a variant are balloon layers; plain
+    // text layers never carry a background and gain the
+    // default glyph border when missing.
+    const variant = layer.variant === "text" ? "text" : "balloon";
+    const normalized: TextLayer =
+      variant === "text"
+        ? {
+            ...layer,
+            variant,
+            balloon: null,
+            stroke: layer.stroke ?? { ...DEFAULT_TEXT_STROKE },
+          }
+        : { ...layer, variant };
+    if (!normalized.balloon) return normalized;
+    const legacy = (normalized.balloon as { padding?: unknown }).padding;
+    if (typeof legacy !== "number") return normalized;
+    const { padding: _dropped, ...balloon } = normalized.balloon as BalloonSpec & {
       padding: number;
     };
     return {
-      ...layer,
+      ...normalized,
       rect: {
-        minX: layer.rect.minX - legacy,
-        minY: layer.rect.minY - legacy,
-        maxX: layer.rect.maxX + legacy,
-        maxY: layer.rect.maxY + legacy,
+        minX: normalized.rect.minX - legacy,
+        minY: normalized.rect.minY - legacy,
+        maxX: normalized.rect.maxX + legacy,
+        maxY: normalized.rect.maxY + legacy,
       },
       balloon,
     };

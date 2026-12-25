@@ -3,9 +3,10 @@
 // (keim adopted 2026-12-18). The generation JSON holds
 // composition + references only; importing maps
 //   panel    -> PanelGroup (rect/points frame)
-//   balloon  -> TextLayer with balloon background
-//   sfx/text -> TextLayer without balloon (text without a
-//               panel goes to pageLayers: titles etc.)
+//   balloon  -> balloon layer (BAL) with balloon background
+//   sfx/text -> plain text layer (TXT, glyph border, no
+//               background; text without a panel goes to
+//               pageLayers: titles etc.)
 //   effect_lines -> EffectLinesLayer (parameters only)
 //   panel.image / breakout image -> bottom server-reference
 //               ImageLayer when the path names a server
@@ -22,6 +23,7 @@ import {
   createServerImageLayer,
   createTextLayer,
   DEFAULT_EFFECT_SPEC,
+  DEFAULT_BALLOON_PARAMS,
   DEFAULT_TEXT_PARAMS,
   frameBBox,
   MANGA_LAYER_MAX,
@@ -264,26 +266,30 @@ export function importGenerationJson(
           : { minX: 48, minY: 48, maxX: 368, maxY: 368 };
         const fontSize =
           asNumber(el.fontSize) ??
-          (type === "sfx" ? 64 : type === "text" ? 48 : 36);
+          (type === "sfx" ? 64 : type === "text" ? 60 : 32);
         if (asNumber(el.rotate)) {
           warnings.push(`要素「${body}」の回転は未対応のため無視しました。`);
         }
         pushLayer(
           createTextLayer(
             {
-              ...DEFAULT_TEXT_PARAMS,
+              ...(type === "balloon" ? DEFAULT_BALLOON_PARAMS : DEFAULT_TEXT_PARAMS),
               text: body,
               fontSize,
               writingMode:
-                el.writingMode === "horizontal-tb" || type === "text"
-                  ? "horizontal-tb"
-                  : "vertical-rl",
+                el.writingMode === "horizontal-tb" ||
+                el.writingMode === "vertical-rl"
+                  ? el.writingMode
+                  : type === "balloon"
+                    ? "vertical-rl"
+                    : "horizontal-tb",
               fontWeight: type === "sfx" ? 700 : DEFAULT_TEXT_PARAMS.fontWeight,
             },
             rect ?? fallback,
             type === "balloon" ? balloonOf(el) : null,
             idGen,
             type === "balloon" ? "セリフ" : type === "sfx" ? "描き文字" : "テキスト",
+            type === "balloon" ? "balloon" : "text",
           ),
         );
       } else if (type === "effect_lines") {

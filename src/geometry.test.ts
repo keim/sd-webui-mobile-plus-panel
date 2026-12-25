@@ -102,11 +102,14 @@ describe("layer hit test flag (keim 2026-12-25)", () => {
     expect(LAYER_HIT_TEST.gradient).toBe("full");
     expect(LAYER_HIT_TEST.normal).toBe("alpha");
     expect(LAYER_HIT_TEST.text).toBe("alpha");
+    expect(LAYER_HIT_TEST.balloon).toBe("alpha");
   });
   it("drawLayerKindOf classifies by spec presence", () => {
     expect(drawLayerKindOf({})).toBe("normal");
     expect(drawLayerKindOf({ effect: {} as never })).toBe("effect");
     expect(drawLayerKindOf({ gradient: {} as never })).toBe("gradient");
-    expect(drawLayerKindOf({ text: {} as never })).toBe("text");
+    // Absent variant = balloon layer; variant text = TXT.
+    expect(drawLayerKindOf({ text: {} as never })).toBe("balloon");
+    expect(drawLayerKindOf({ text: { variant: "text" } as never })).toBe("text");
   });
 });

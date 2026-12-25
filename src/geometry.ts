@@ -88,12 +88,28 @@ export type DrawGradientSpec = {
   rightColor: string;
 };
 
+// Balloon layer vs plain text layer (keim 2026-12-25): the
+// former text layer became the balloon layer (BAL, balloon
+// background incl. a no-balloon setting); the new text layer
+// (TXT) has no background and decorates the lettering with a
+// glyph border (stroke) instead. Stored layers without a
+// variant are balloon layers.
+export type TextLayerVariant = "balloon" | "text";
+export type TextStrokeSpec = { color: string; width: number };
+export const DEFAULT_TEXT_STROKE: TextStrokeSpec = {
+  color: "#ffffff",
+  width: 6,
+};
+
 export type DrawTextSpec = {
+  variant?: TextLayerVariant;
   params: TextLayerParams;
   html: string;
   // Layer (= balloon) rect in page coordinates.
   rect: DrawBBox;
   balloon: BalloonSpec | null;
+  // Glyph border decoration (text variant only).
+  stroke?: TextStrokeSpec | null;
 };
 
 // Layer kind + pointer hit-test mode (keim 2026-12-25):
@@ -103,10 +119,11 @@ export type DrawTextSpec = {
 // any point inside the placed rect hits (effect lines are
 // mostly transparent, so opaque-pixel picking is hard to
 // aim); "alpha" = only opaque pixels hit.
-export type DrawLayerKind = "normal" | "text" | "effect" | "gradient";
+export type DrawLayerKind = "normal" | "balloon" | "text" | "effect" | "gradient";
 export type LayerHitTestMode = "alpha" | "full";
 export const LAYER_HIT_TEST: Record<DrawLayerKind, LayerHitTestMode> = {
   normal: "alpha",
+  balloon: "alpha",
   text: "alpha",
   effect: "full",
   gradient: "full",
@@ -116,7 +133,7 @@ export function drawLayerKindOf(data: {
   effect?: DrawEffectSpec | null;
   gradient?: DrawGradientSpec | null;
 }): DrawLayerKind {
-  if (data.text) return "text";
+  if (data.text) return data.text.variant === "text" ? "text" : "balloon";
   if (data.effect) return "effect";
   if (data.gradient) return "gradient";
   return "normal";

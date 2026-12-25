@@ -47,10 +47,17 @@ describe("importGenerationJson", () => {
     const balloon = c1.layers[1]!;
     if (balloon.kind !== "text") throw new Error("kind");
     expect(balloon.balloon?.shape).toBe("normal");
-    expect(balloon.params.text).toBe("セリフ");
+    expect(balloon.variant).toBe("balloon");
+    expect(balloon.params).toMatchObject({ text: "セリフ", fontSize: 32, writingMode: "vertical-rl" });
     const sfx = c1.layers[2]!;
     if (sfx.kind !== "text") throw new Error("kind");
     expect(sfx.balloon).toBeNull();
+    expect(sfx.variant).toBe("text");
+    expect(sfx.stroke).toEqual({ color: "#ffffff", width: 6 });
+    const title = page.pageLayers[0]!;
+    if (title.kind !== "text") throw new Error("kind");
+    expect(title.variant).toBe("text");
+    expect(title.params).toMatchObject({ fontSize: 60, writingMode: "horizontal-tb" });
     // Speed lines are horizontal-only: the generation-JSON
     // direction is ignored and not retained (keim 2026-12-24).
     const speed = c1.layers[3]!;

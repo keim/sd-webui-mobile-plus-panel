@@ -53,6 +53,7 @@ import {
   removePanel,
   translatePanel,
   withTextParams,
+  DEFAULT_BALLOON_PARAMS,
   DEFAULT_TEXT_PARAMS,
   type IdGen,
 } from "./model";
@@ -189,7 +190,32 @@ describe("text layer params -> HTML", () => {
     });
     expect(html).toContain("&lt;b&gt;&amp;<br>next");
     expect(html).toContain("font-size:40px");
-    expect(html).toContain("writing-mode:vertical-rl");
+    expect(html).toContain("writing-mode:horizontal-tb");
+  });
+
+  it("balloon/text defaults and variant creation (keim 2026-12-25)", () => {
+    expect(DEFAULT_BALLOON_PARAMS).toMatchObject({
+      fontSize: 32,
+      writingMode: "vertical-rl",
+    });
+    expect(DEFAULT_TEXT_PARAMS).toMatchObject({
+      fontSize: 60,
+      writingMode: "horizontal-tb",
+    });
+    const bal = createTextLayer(DEFAULT_BALLOON_PARAMS, rect, null, seqIds());
+    expect(bal.variant).toBe("balloon");
+    expect(bal.balloon).toBeNull(); // no-balloon setting kept
+    const txt = createTextLayer(
+      DEFAULT_TEXT_PARAMS,
+      rect,
+      { shape: "normal", tail: null, fill: "#fff" },
+      seqIds(),
+      "テキスト",
+      "text",
+    );
+    expect(txt.variant).toBe("text");
+    expect(txt.balloon).toBeNull(); // background forced off
+    expect(txt.stroke).toEqual({ color: "#ffffff", width: 6 });
   });
 
   it("withTextParams regenerates html and bumps version", () => {

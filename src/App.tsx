@@ -1805,10 +1805,12 @@ export function App() {
       layerIdByProcessId.set(id, layer.id);
       if (layer.kind === "text") {
         const spec = JSON.parse(JSON.stringify({
+          variant: layer.variant ?? "balloon",
           params: layer.params,
           html: layer.html,
           rect: layer.rect,
-          balloon: layer.balloon,
+          balloon: layer.variant === "text" ? null : layer.balloon,
+          stroke: layer.stroke ?? null,
         }));
         const { canvas, bbox } = renderTextBitmap(spec);
         origCanvasByProcessId.set(id, canvas);
@@ -2089,13 +2091,14 @@ export function App() {
               : null;
           edited.push({
             id: origAny?.id ?? `layer-${Date.now().toString(36)}-${pid}`,
-            name: origAny?.name ?? "テキスト",
+            name: origAny?.name ?? (spec.variant === "text" ? "テキスト" : "吹き出し"),
             visible: d.visible,
             blend: d.blend,
             alpha: d.alpha,
             outline: d.outline ? { ...d.outline } : null,
             contentVersion: Math.max(d.contentVersion, origAny?.contentVersion ?? 1),
             kind: "text",
+            variant: spec.variant ?? "balloon",
             params: spec.params,
             html: spec.html,
             rect: {
@@ -2104,7 +2107,7 @@ export function App() {
               maxX: spec.rect.maxX + dx,
               maxY: spec.rect.maxY + dy,
             },
-            balloon: spec.balloon
+            balloon: spec.variant === "text" ? null : spec.balloon
               ? {
                   ...spec.balloon,
                   tail: placedTail
@@ -2114,6 +2117,7 @@ export function App() {
                       : null,
                 }
               : null,
+            stroke: spec.variant === "text" ? (spec.stroke ?? null) : null,
           } satisfies TextLayer);
           continue;
         }
@@ -7277,8 +7281,9 @@ export function App() {
               : null;
           layers.push({
             ...base,
-            name: "テキスト",
+            name: spec.variant === "text" ? "テキスト" : "吹き出し",
             kind: "text",
+            variant: spec.variant ?? "balloon",
             params: spec.params,
             html: spec.html,
             rect: {
@@ -7287,7 +7292,7 @@ export function App() {
               maxX: spec.rect.maxX + dx,
               maxY: spec.rect.maxY + dy,
             },
-            balloon: spec.balloon
+            balloon: spec.variant === "text" ? null : spec.balloon
               ? {
                   ...spec.balloon,
                   tail: placedTail
@@ -7297,6 +7302,7 @@ export function App() {
                       : null,
                 }
               : null,
+            stroke: spec.variant === "text" ? (spec.stroke ?? null) : null,
           } satisfies TextLayer);
           continue;
         }

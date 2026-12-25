@@ -83,8 +83,8 @@ import { renderTextBitmap, textBitmapBBox } from "../manga/textRender";
 import { paintEffectLines } from "../manga/effectRender";
 import { paintGradient } from "../manga/gradientRender";
 import { DEFAULT_EFFECT_SPEC } from "../manga/model";
-import { buildTextHtml, DEFAULT_TEXT_PARAMS } from "../manga/model";
-import type { DrawEffectSpec, DrawGradientSpec, DrawTextSpec } from "../geometry";
+import { buildTextHtml, DEFAULT_BALLOON_PARAMS, DEFAULT_TEXT_PARAMS, DEFAULT_TEXT_STROKE } from "../manga/model";
+import type { DrawEffectSpec, DrawGradientSpec, DrawTextSpec, TextLayerVariant } from "../geometry";
 import {
   cropClosedRef,
   cropDragRef,
@@ -701,7 +701,7 @@ function installTextBitmap(id: number, spec: DrawTextSpec, keepDelta = true) {
   invalidateOutline(id);
 }
 
-function addTextDrawLayer() {
+function addTextDrawLayer(variant: TextLayerVariant = "balloon") {
   const order = drawLayerOrderRef.current;
   if (order.length >= DRAW_LAYER_MAX) return;
   if (drawDrawingRef.current) cancelDrawStrokeForPinch();
@@ -714,12 +714,27 @@ function addTextDrawLayer() {
     : null;
   const cx = bb ? (bb.minX + bb.maxX) / 2 : 400;
   const cy = bb ? (bb.minY + bb.maxY) / 2 : 400;
-  const spec: DrawTextSpec = {
-    params: { ...DEFAULT_TEXT_PARAMS, text: "セリフ" },
-    html: "",
-    rect: { minX: cx - 118, minY: cy - 178, maxX: cx + 118, maxY: cy + 178 },
-    balloon: { shape: "normal", tail: null, fill: "#ffffff" },
-  };
+  const spec: DrawTextSpec =
+    variant === "text"
+      ? {
+          variant,
+          // Plain text layer (keim 2026-12-25): horizontal
+          // 60px default, no background, glyph border.
+          params: { ...DEFAULT_TEXT_PARAMS, text: "テキスト" },
+          html: "",
+          rect: { minX: cx - 180, minY: cy - 60, maxX: cx + 180, maxY: cy + 60 },
+          balloon: null,
+          stroke: { ...DEFAULT_TEXT_STROKE },
+        }
+      : {
+          variant,
+          // Balloon layer (keim 2026-12-25): vertical 32px.
+          params: { ...DEFAULT_BALLOON_PARAMS, text: "セリフ" },
+          html: "",
+          rect: { minX: cx - 118, minY: cy - 178, maxX: cx + 118, maxY: cy + 178 },
+          balloon: { shape: "normal", tail: null, fill: "#ffffff" },
+          stroke: null,
+        };
   spec.html = buildTextHtml(spec.params);
   drawLayerDataRef.current.set(id, {
     stored: null,
@@ -749,6 +764,7 @@ function updateActiveTextLayer(patch: Partial<DrawTextSpec>) {
   const data = drawLayerDataRef.current.get(id);
   if (!data?.text) return;
   const spec: DrawTextSpec = { ...data.text, ...patch };
+  if (spec.variant === "text") spec.balloon = null;
   spec.html = buildTextHtml(spec.params);
   installTextBitmap(id, spec);
   markProcessModified();

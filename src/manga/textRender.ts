@@ -47,6 +47,13 @@ export function textBitmapBBox(spec: DrawTextSpec): DrawBBox {
   maxX = Math.max(maxX, cx + blockW / 2 + 2);
   minY = Math.min(minY, cy - blockH / 2 - 2);
   maxY = Math.max(maxY, cy + blockH / 2 + 2);
+  // Glyph border (plain text layer) extends past the glyphs.
+  const strokePad =
+    spec.variant === "text" && spec.stroke ? spec.stroke.width / 2 + 2 : 0;
+  minX -= strokePad;
+  minY -= strokePad;
+  maxX += strokePad;
+  maxY += strokePad;
   const tail = spec.balloon?.tail;
   if (tail) {
     minX = Math.min(minX, tail.x);
@@ -136,7 +143,23 @@ function drawText(ctx: CanvasRenderingContext2D, spec: DrawTextSpec): void {
   const { params, rect } = spec;
   const text = params.text;
   if (!text) return;
-  ctx.fillStyle = params.color;
+  // Plain text layer decoration: glyph border stroked under
+  // the fill (keim 2026-12-25); no background is drawn.
+  const stroke =
+    spec.variant === "text" && spec.stroke && spec.stroke.width > 0
+      ? spec.stroke
+      : null;
+  const paint = (draw: (mode: "stroke" | "fill") => void) => {
+    if (stroke) {
+      ctx.strokeStyle = stroke.color;
+      ctx.lineWidth = stroke.width;
+      ctx.lineJoin = "round";
+      ctx.miterLimit = 2;
+      draw("stroke");
+    }
+    ctx.fillStyle = params.color;
+    draw("fill");
+  };
   ctx.font = `${params.fontWeight} ${params.fontSize}px ${params.fontFamily}`;
   const lines = text.split("\n");
   const advance = params.fontSize * params.lineHeight;
@@ -151,7 +174,9 @@ function drawText(ctx: CanvasRenderingContext2D, spec: DrawTextSpec): void {
       const blockH = chars.length * params.fontSize;
       let y = (rect.minY + rect.maxY) / 2 - blockH / 2 + params.fontSize / 2;
       for (const ch of chars) {
-        ctx.fillText(ch, colX, y);
+        paint((mode) =>
+          mode === "stroke" ? ctx.strokeText(ch, colX, y) : ctx.fillText(ch, colX, y),
+        );
         y += params.fontSize;
       }
       colX -= advance;
@@ -162,7 +187,11 @@ function drawText(ctx: CanvasRenderingContext2D, spec: DrawTextSpec): void {
     const blockH = lines.length * advance;
     let y = (rect.minY + rect.maxY) / 2 - blockH / 2 + advance / 2;
     for (const line of lines) {
-      ctx.fillText(line, (rect.minX + rect.maxX) / 2, y);
+      paint((mode) =>
+        mode === "stroke"
+          ? ctx.strokeText(line, (rect.minX + rect.maxX) / 2, y)
+          : ctx.fillText(line, (rect.minX + rect.maxX) / 2, y),
+      );
       y += advance;
     }
   }
@@ -181,7 +210,7 @@ export function renderTextBitmap(spec: DrawTextSpec): {
   const ctx = canvas.getContext("2d");
   if (ctx) {
     ctx.translate(-bbox.minX, -bbox.minY);
-    if (spec.balloon) {
+    if (spec.variant !== "text" && spec.balloon) {
       balloonPath(ctx, spec);
       ctx.fillStyle = spec.balloon.fill;
       ctx.fill();

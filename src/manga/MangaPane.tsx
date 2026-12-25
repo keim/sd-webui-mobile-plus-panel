@@ -210,10 +210,12 @@ async function renderPanelComposite(
       // vertical/horizontal text; outline fringes the
       // composite alpha.
       const { canvas: bmp, bbox: tb } = renderTextBitmap({
+        variant: layer.variant ?? "balloon",
         params: layer.params,
         html: layer.html,
         rect: layer.rect,
-        balloon: layer.balloon,
+        balloon: layer.variant === "text" ? null : layer.balloon,
+        stroke: layer.stroke ?? null,
       });
       if (layer.outline?.enabled) {
         const { canvas: outlined, dx, dy } = outlineBitmap(bmp, layer.outline);
@@ -284,10 +286,12 @@ async function renderPageExport(
     ctx.globalCompositeOperation = layer.blend as GlobalCompositeOperation;
     if (layer.kind === "text") {
       const { canvas: bmp, bbox: tb } = renderTextBitmap({
+        variant: layer.variant ?? "balloon",
         params: layer.params,
         html: layer.html,
         rect: layer.rect,
-        balloon: layer.balloon,
+        balloon: layer.variant === "text" ? null : layer.balloon,
+        stroke: layer.stroke ?? null,
       });
       ctx.drawImage(bmp, tb.minX, tb.minY);
     } else if (layer.kind === "effect_lines") {
