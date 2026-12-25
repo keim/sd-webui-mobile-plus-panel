@@ -50,6 +50,7 @@ import {
   layerFrameHandles,
   PANEL_CAPACITY_UNIT,
   panelMaskBBox,
+  panelBBoxRect,
   panelLogicalSize,
   panelCapacityNeeded,
 } from "./geometry";
@@ -143,6 +144,10 @@ import {
   inpaintResultRef,
   inpaintRunRef,
   eraserPreviewRef,
+  autoSelectRectRef,
+  faceDetectRectRef,
+  eraserRectRef,
+  dofRectRef,
   eyedropperRef,
   drawUpperRefs,
   drawUpperOutlineRefs,
@@ -5955,10 +5960,41 @@ export function App() {
 
   
 
-  function cropPolygonBBox(points: { x: number; y: number }[]): DrawBBox {
+  // The panel bbox rect (keim 2026-12-26): the single
+  // user-visible frame. Capacity is allocation only.
+  function currentPanelRect() {
+    const st = useProcessStore.getState();
     const canvas = drawCurrentRef.current;
-    const w = canvas?.width ?? 0;
-    const h = canvas?.height ?? 0;
+    return panelBBoxRect(
+      st.panelMask,
+      st.drawNatural ?? { w: canvas?.width ?? 0, h: canvas?.height ?? 0 },
+      st.panelOrigin,
+    );
+  }
+  // Intersect a stored selection with the panel bbox.
+  function clampStoredToPanel(
+    stored: DrawStoredImage,
+  ): DrawStoredImage | null {
+    const rect = currentPanelRect();
+    const x = Math.max(stored.x, rect.x);
+    const y = Math.max(stored.y, rect.y);
+    const x2 = Math.min(stored.x + stored.w, rect.x + rect.w);
+    const y2 = Math.min(stored.y + stored.h, rect.y + rect.h);
+    if (x2 <= x || y2 <= y) return null;
+    if (x === stored.x && y === stored.y && x2 - x === stored.w && y2 - y === stored.h) {
+      return stored;
+    }
+    const out = document.createElement("canvas");
+    out.width = x2 - x;
+    out.height = y2 - y;
+    const octx = out.getContext("2d");
+    if (!octx) return null;
+    octx.drawImage(stored.image, x - stored.x, y - stored.y, out.width, out.height, 0, 0, out.width, out.height);
+    return { image: out, x, y, w: out.width, h: out.height };
+  }
+
+  function cropPolygonBBox(points: { x: number; y: number }[]): DrawBBox {
+    const rect = currentPanelRect();
     let minX = Infinity;
     let minY = Infinity;
     let maxX = -Infinity;
@@ -5970,10 +6006,10 @@ export function App() {
       maxY = Math.max(maxY, p.y);
     }
     return {
-      minX: Math.max(0, Math.floor(minX)),
-      minY: Math.max(0, Math.floor(minY)),
-      maxX: Math.min(w, Math.ceil(maxX)),
-      maxY: Math.min(h, Math.ceil(maxY)),
+      minX: Math.max(rect.x, Math.floor(minX)),
+      minY: Math.max(rect.y, Math.floor(minY)),
+      maxX: Math.min(rect.x + rect.w, Math.ceil(maxX)),
+      maxY: Math.min(rect.y + rect.h, Math.ceil(maxY)),
     };
   }
 
@@ -6002,8 +6038,12 @@ export function App() {
   function extractCropStored(): DrawStoredImage | null {
     const src = drawCurrentRef.current;
     if (!src) return null;
-    const maskSel = cropMaskRef.current;
-    if (maskSel && cropPointsRef.current.length === 0) {
+    const maskSelRaw = cropMaskRef.current;
+    const maskSel =
+      maskSelRaw && cropPointsRef.current.length === 0
+        ? clampStoredToPanel(maskSelRaw)
+        : null;
+    if (maskSel) {
       const out = document.createElement("canvas");
       out.width = maskSel.w;
       out.height = maskSel.h;
@@ -6070,8 +6110,12 @@ export function App() {
   // instead of the active layer's pixels, so it works
   // whatever the active layer holds.
   function extractSelectionMaskStored(): DrawStoredImage | null {
-    const maskSel = cropMaskRef.current;
-    if (maskSel && cropPointsRef.current.length === 0) {
+    const maskSelRaw = cropMaskRef.current;
+    const maskSel =
+      maskSelRaw && cropPointsRef.current.length === 0
+        ? clampStoredToPanel(maskSelRaw)
+        : null;
+    if (maskSel) {
       const out = document.createElement("canvas");
       out.width = maskSel.w;
       out.height = maskSel.h;
@@ -6253,12 +6297,13 @@ export function App() {
       img.onload = () => {
         const src = drawCurrentRef.current;
         if (!src) return;
+        const rect = autoSelectRectRef.current ?? currentPanelRect();
         const full = document.createElement("canvas");
         full.width = src.width;
         full.height = src.height;
         const fctx = full.getContext("2d");
         if (!fctx) return;
-        fctx.drawImage(img, 0, 0, full.width, full.height);
+        fctx.drawImage(img, rect.x, rect.y, rect.w, rect.h);
         // The response is a grayscale mask: turn it into a
         // white-with-alpha canvas (faint noise under 8 is cut)
         // and crop it to its bbox — the stored selection form.
@@ -6530,15 +6575,16 @@ export function App() {
       img.onload = () => {
         const src = dofSourceRef.current;
         if (!src) return;
+        const rect = dofRectRef.current ?? currentPanelRect();
         const depth = document.createElement("canvas");
         depth.width = src.width;
         depth.height = src.height;
         const dctx = depth.getContext("2d");
         if (!dctx) return;
-        dctx.drawImage(img, 0, 0, depth.width, depth.height);
+        dctx.drawImage(img, rect.x, rect.y, rect.w, rect.h);
         dofDepthRef.current = depth;
-        const cx = depth.width / 2;
-        const cy = depth.height / 2;
+        const cx = rect.x + rect.w / 2;
+        const cy = rect.y + rect.h / 2;
         // Focus depth is an AI function now (keim
         // 2026-12-23): if the user already switched away
         // while the depth was estimating, drop the result.
@@ -6582,12 +6628,13 @@ export function App() {
       img.onload = () => {
         const cur = drawCurrentRef.current;
         if (!cur) return;
+        const rect = eraserRectRef.current ?? currentPanelRect();
         const out = document.createElement("canvas");
         out.width = cur.width;
         out.height = cur.height;
         const octx = out.getContext("2d");
         if (!octx) return;
-        octx.drawImage(img, 0, 0, out.width, out.height);
+        octx.drawImage(img, rect.x, rect.y, rect.w, rect.h);
         applySelectionMask(out, cur.width, cur.height);
         if (eraserPreviewRef.current) {
           eraserPreviewRef.current = false;
@@ -6998,12 +7045,13 @@ export function App() {
         showCropNotice("顔が見つかりませんでした");
         return;
       }
+      const rect = faceDetectRectRef.current ?? currentPanelRect();
       setFaceBoxes(
         res.faces.map((f) => ({
-          x: f.x * cur.width,
-          y: f.y * cur.height,
-          w: f.w * cur.width,
-          h: f.h * cur.height,
+          x: rect.x + f.x * rect.w,
+          y: rect.y + f.y * rect.h,
+          w: f.w * rect.w,
+          h: f.h * rect.h,
           selected: true,
         })),
       );
@@ -7160,9 +7208,9 @@ export function App() {
     return false;
   }
 
-  // Flatten into the pooled capacity bitmap, cut out by the
-  // panel mask, and crop to the logical size (mask bbox,
-  // min 512). The pooled bitmap is the 512-unit allocation;
+  // Flatten into the pooled capacity bitmap and crop to
+  // the logical size (mask bbox exactly, no 512 floor —
+  // keim 2026-12-26). The pooled bitmap is the 512-unit allocation;
   // it only grows here if a drop/transition missed it.
   function exportPanelComposite(): HTMLCanvasElement | null {
     const canvas = drawCurrentRef.current;

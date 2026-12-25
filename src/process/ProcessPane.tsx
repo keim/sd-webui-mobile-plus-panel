@@ -297,8 +297,9 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
   // space on every side for the expansion.
   const outpaintMargin =
     inpaintOpen && inpaintFunc === "outpaint" ? 128 : 0;
-  // Logical image size = panel mask bbox (min 512, process
-  // pane only); the layer canvases keep source coordinates,
+  // Logical image size = panel mask bbox exactly (keim
+  // 2026-12-26, no 512 floor); capacity is allocation only
+  // and never shown. The layer canvases keep source coordinates,
   // mapped into the logical frame by contentRect below.
   const panelBBox = drawNatural
     ? panelMaskBBox(panelMask, drawNatural, panelOrigin)
@@ -345,18 +346,20 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
   // drawRect (offset by the outpaint band while its result
   // preview is showing; identical otherwise).
   const contentRect =
-    drawRect && drawNatural && displayNatural && (outpaintPreview || outpaintMargin)
+    drawRect && drawNatural && displayNatural && panelBBox && panelLogical && (outpaintPreview || outpaintMargin)
       ? {
+          // Capacity canvas origin sits at -bbox.min inside
+          // the (expanded) bbox frame.
           left:
             drawRect.left +
-            (((outpaintPreview?.dx ?? 0) + outpaintMargin) / displayNatural.w) *
+            (((outpaintPreview?.dx ?? 0) + outpaintMargin - panelBBox.minX) / displayNatural.w) *
               drawRect.w,
           top:
             drawRect.top +
-            (((outpaintPreview?.dy ?? 0) + outpaintMargin) / displayNatural.h) *
+            (((outpaintPreview?.dy ?? 0) + outpaintMargin - panelBBox.minY) / displayNatural.h) *
               drawRect.h,
-          w: (drawNatural.w / displayNatural.w) * drawRect.w,
-          h: (drawNatural.h / displayNatural.h) * drawRect.h,
+          w: (panelCapacity.w / displayNatural.w) * drawRect.w,
+          h: (panelCapacity.h / displayNatural.h) * drawRect.h,
         }
       : panelDisplayAnchor && drawNatural && !outpaintPreview && !outpaintMargin
         ? {
@@ -401,8 +404,8 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
   // sample circle's on-screen size follows the displayed image
   // size and the pinch zoom.
   const drawSampleDiameter =
-    drawRect && drawNatural
-      ? drawBrush * (drawRect.w / drawNatural.w) * processZoom.scale
+    drawRect && panelLogical
+      ? drawBrush * (drawRect.w / panelLogical.w) * processZoom.scale
       : drawBrush;
   // Whether the active drawing layer is currently shown; its
   // canvases (current + input surface) follow this, while the
@@ -2992,7 +2995,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                         ? ` ${panelMask.map((pt) => `(${pt.x},${pt.y})`).join(" ")}`
                         : "（全体）"}
                       {drawNatural
-                        ? ` ${panelLogicalSize(panelMask, drawNatural, panelOrigin).w}x${panelLogicalSize(panelMask, drawNatural, panelOrigin).h}（確保${panelCapacity.w}x${panelCapacity.h}）`
+                        ? ` ${panelLogicalSize(panelMask, drawNatural, panelOrigin).w}x${panelLogicalSize(panelMask, drawNatural, panelOrigin).h}`
                         : ""}
                     </span>
                   </div>

@@ -264,6 +264,14 @@ export const inpaintRunRef: { current: {
   current: null,
 };
 export const eraserPreviewRef = { current: false };
+// Bbox rect each AI payload was cropped from (keim
+// 2026-12-26): results are placed back at this rect in
+// capacity-canvas coordinates.
+export type AiSendRect = { x: number; y: number; w: number; h: number };
+export const autoSelectRectRef: { current: AiSendRect | null } = { current: null };
+export const faceDetectRectRef: { current: AiSendRect | null } = { current: null };
+export const eraserRectRef: { current: AiSendRect | null } = { current: null };
+export const dofRectRef: { current: AiSendRect | null } = { current: null };
 export const eyedropperRef: { current: {
     active: boolean;
     flat: HTMLCanvasElement | null;

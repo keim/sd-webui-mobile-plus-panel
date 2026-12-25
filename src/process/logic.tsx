@@ -48,6 +48,7 @@ import {
   layerHandleDragQuad,
   pointInQuad,
   panelMaskBBox,
+  panelBBoxRect,
   LAYER_HIT_TEST,
   drawLayerKindOf,
 } from "../geometry";
@@ -122,6 +123,10 @@ import {
   drawStrokeStyleRef,
   drawThumbsRef,
   eraserPreviewRef,
+  autoSelectRectRef,
+  faceDetectRectRef,
+  eraserRectRef,
+  dofRectRef,
   eyedropperRef,
   filterPreviewResultRef,
   filterSourceRef,
@@ -248,6 +253,7 @@ export function useProcessLogic(deps: Record<string, any>) {
   const outpaintDir = useProcessStore((s) => s.outpaintDir);
   const outpaintDirPopupOpen = useProcessStore((s) => s.outpaintDirPopupOpen);
   const panelMask = useProcessStore((s) => s.panelMask);
+  const setPanelMask = useProcessStore((s) => s.setPanelMask);
   const setAlphaPopupOpen = useProcessStore((s) => s.setAlphaPopupOpen);
   const setAutoSelectOpen = useProcessStore((s) => s.setAutoSelectOpen);
   const setBlendPopupOpen = useProcessStore((s) => s.setBlendPopupOpen);
@@ -308,6 +314,35 @@ export function useProcessLogic(deps: Record<string, any>) {
   );
   const activePainted = activeLayerEntryState?.painted ?? false;
   const activeVisible = activeLayerEntryState?.visible ?? true;
+
+  // The panel-frame bbox is the single user-visible frame
+  // (keim 2026-12-26): selection, filters, AI payloads and
+  // saves are all based on it; the capacity canvas is only
+  // allocation headroom. Without a panel mask the source
+  // image rect is the bbox.
+  function panelBBox() {
+    const cur = drawCurrentRef.current;
+    return panelMaskBBox(
+      panelMask,
+      drawNatural ?? { w: cur?.width ?? 0, h: cur?.height ?? 0 },
+      panelOriginRef.current,
+    );
+  }
+  function panelRect() {
+    const cur = drawCurrentRef.current;
+    return panelBBoxRect(
+      panelMask,
+      drawNatural ?? { w: cur?.width ?? 0, h: cur?.height ?? 0 },
+      panelOriginRef.current,
+    );
+  }
+  function clampToPanelBBox(pt: { x: number; y: number }) {
+    const bb = panelBBox();
+    return {
+      x: Math.min(bb.maxX, Math.max(bb.minX, pt.x)),
+      y: Math.min(bb.maxY, Math.max(bb.minY, pt.y)),
+    };
+  }
 
 function onEnterDrawTool() {
     // The draw tool always starts with the pen (the eraser
@@ -1431,8 +1466,11 @@ function applyCropAspectSelection(
     const aw = parseAspectPart(ws ?? "");
     const ah = parseAspectPart(hs ?? "");
     if (!Number.isFinite(aw) || !Number.isFinite(ah) || aw <= 0 || ah <= 0) return;
-    const W = canvas.width;
-    const H = canvas.height;
+    // Size specification is based on the panel bbox, not
+    // the capacity canvas (keim 2026-12-26).
+    const bb = panelRect();
+    const W = bb.w;
+    const H = bb.h;
     let w = W;
     let h = Math.floor((W * ah) / aw);
     if (h > H) {
@@ -1440,14 +1478,14 @@ function applyCropAspectSelection(
       w = Math.floor((H * aw) / ah);
     }
     if (w <= 0 || h <= 0) return;
-    let x0 = Math.floor((W - w) / 2);
-    let y0 = Math.floor((H - h) / 2);
+    let x0 = bb.x + Math.floor((W - w) / 2);
+    let y0 = bb.y + Math.floor((H - h) / 2);
     if (anchor === "topRight") {
-      x0 = W - w;
-      y0 = 0;
+      x0 = bb.x + W - w;
+      y0 = bb.y;
     } else if (anchor === "bottomLeft") {
-      x0 = 0;
-      y0 = H - h;
+      x0 = bb.x;
+      y0 = bb.y + H - h;
     }
     cropMaskRef.current = null;
     cropRectDragRef.current = null;
@@ -1473,7 +1511,10 @@ function chooseCropAnchor(anchor: "topRight" | "center" | "bottomLeft") {
     }
   }
 
-function registerCropTap(point: { x: number; y: number; scale: number }) {
+function registerCropTap(rawPoint: { x: number; y: number; scale: number }) {
+    // Selection points clamp into the panel bbox (keim
+    // 2026-12-26), including the close-tap judgement.
+    const point = { ...clampToPanelBBox(rawPoint), scale: rawPoint.scale };
     if (cropMaskRef.current) {
       // A tap replaces a mask selection with a polygon one
       // (the two are mutually exclusive); this tap becomes
@@ -2156,11 +2197,14 @@ function onCropPointerMove(e: ReactPointerEvent<HTMLElement>) {
         // edges (keim, 2026-12-09), judged by the vertex.
         const cvsP = drawCurrentRef.current;
         if (cvsP) {
+          // Detent lines are the panel bbox (keim
+          // 2026-12-26), same as layer drags.
+          const bb = panelBBox();
           const band = 20 * (point.scale || 1);
-          rawPt.x = detentPointAxis(rawPt.x, pd.grab.x, panelOriginRef.current.x + (drawNatural?.w ?? cvsP.width), band, panelOriginRef.current.x);
-          rawPt.y = detentPointAxis(rawPt.y, pd.grab.y, panelOriginRef.current.y + (drawNatural?.h ?? cvsP.height), band, panelOriginRef.current.y);
+          rawPt.x = detentPointAxis(rawPt.x, pd.grab.x, bb.maxX, band, bb.minX);
+          rawPt.y = detentPointAxis(rawPt.y, pd.grab.y, bb.maxY, band, bb.minY);
         }
-        pts[pd.index] = rawPt;
+        pts[pd.index] = clampToPanelBBox(rawPt);
         if (cropClosedRef.current) updateCropUsable();
         renderCropOverlay();
       }
@@ -2198,8 +2242,14 @@ function onCropPointerMove(e: ReactPointerEvent<HTMLElement>) {
           if (p.x > maxX) maxX = p.x;
           if (p.y > maxY) maxY = p.y;
         }
-        dx = detentTranslation(dx, minX, maxX, panelOriginRef.current.x + (drawNatural?.w ?? cvsM.width), band, fitTol, panelOriginRef.current.x);
-        dy = detentTranslation(dy, minY, maxY, panelOriginRef.current.y + (drawNatural?.h ?? cvsM.height), band, fitTol, panelOriginRef.current.y);
+        const bb = panelBBox();
+        dx = detentTranslation(dx, minX, maxX, bb.maxX, band, fitTol, bb.minX);
+        dy = detentTranslation(dy, minY, maxY, bb.maxY, band, fitTol, bb.minY);
+        // The selection stays inside the panel bbox (keim
+        // 2026-12-26); widen the frame in the manga pane to
+        // select further out.
+        dx = Math.min(bb.maxX - maxX, Math.max(bb.minX - minX, dx));
+        dy = Math.min(bb.maxY - maxY, Math.max(bb.minY - minY, dy));
       }
       cropPointsRef.current = md.snapshotPoints.map((p) => ({
         x: p.x + dx,
@@ -2227,7 +2277,10 @@ function onCropPointerMove(e: ReactPointerEvent<HTMLElement>) {
         setCropClosed(false);
         setCropUsable(false);
       }
-      cropPointsRef.current = rectSelectionPoints(rd.start, point);
+      cropPointsRef.current = rectSelectionPoints(
+        clampToPanelBBox(rd.start),
+        clampToPanelBBox(point),
+      );
       renderCropOverlay();
       return;
     }
@@ -2605,7 +2658,7 @@ function doCropPaste(): boolean {
     // image can overflow the frame, and a raster layer
     // would clip the overflow away on stash. Position: the
     // original spot when the clipboard came from THIS
-    // image; centered on the current canvas when it came
+    // image; centered on the panel bbox when it came
     // from a different image (keim, 2026-12-04).
     const canvas = drawCurrentRef.current;
     const sameImage =
@@ -2615,12 +2668,13 @@ function doCropPaste(): boolean {
       x:
         sameImage || !canvas
           ? clip.stored.x
-          : panelOriginRef.current.x +
-            Math.round(((drawNatural?.w ?? canvas.width) - clip.stored.w) / 2),
+          : panelRect().x +
+            Math.round((panelRect().w - clip.stored.w) / 2),
       y:
         sameImage || !canvas
           ? clip.stored.y
-          : Math.round((canvas.height - clip.stored.h) / 2),
+          : panelRect().y +
+            Math.round((panelRect().h - clip.stored.h) / 2),
       affine: affineIdentity(),
     };
     if (!insertCutoutLayerAboveActive(cutout)) return false;
@@ -2652,15 +2706,19 @@ function doAutoSelect(model: string) {
     // over a white background because the layer canvas can
     // carry alpha. The returned mask is stretched back to
     // the full source size on arrival.
-    const sendScale = Math.min(1, 1024 / Math.max(src.width, src.height));
+    // Payload is the panel bbox crop (keim 2026-12-26),
+    // never the capacity canvas.
+    const rect = panelRect();
+    autoSelectRectRef.current = rect;
+    const sendScale = Math.min(1, 1024 / Math.max(rect.w, rect.h));
     const send = document.createElement("canvas");
-    send.width = Math.max(1, Math.round(src.width * sendScale));
-    send.height = Math.max(1, Math.round(src.height * sendScale));
+    send.width = Math.max(1, Math.round(rect.w * sendScale));
+    send.height = Math.max(1, Math.round(rect.h * sendScale));
     const sendCtx = send.getContext("2d");
     if (!sendCtx) return;
     sendCtx.fillStyle = "#ffffff";
     sendCtx.fillRect(0, 0, send.width, send.height);
-    sendCtx.drawImage(src, 0, 0, send.width, send.height);
+    sendCtx.drawImage(src, rect.x, rect.y, rect.w, rect.h, 0, 0, send.width, send.height);
     const url = send.toDataURL("image/jpeg", 0.85);
     removeBg.mutate({
       imageBase64: url.slice(url.indexOf(",") + 1),
@@ -2672,7 +2730,8 @@ function moveDofFocalTo(e: { clientX: number; clientY: number }) {
     const point = drawPointFromEvent(e);
     const disp = drawCurrentRef.current;
     if (!point || !disp) return;
-    if (point.x < 0 || point.y < 0 || point.x >= disp.width || point.y >= disp.height) return;
+    const bb = panelBBox();
+    if (point.x < bb.minX || point.y < bb.minY || point.x >= bb.maxX || point.y >= bb.maxY) return;
     setDofFocalBoth({
       x: point.x,
       y: point.y,
@@ -3074,12 +3133,13 @@ function ensureFilterSelection() {
     const cur = drawCurrentRef.current;
     if (!cur) return;
     cropMaskRef.current = null;
+    // Default filter region = the whole panel bbox (keim
+    // 2026-12-26). Out-of-bbox data is kept and may feed
+    // convolution / averaging, but is never in scope.
+    const bb = panelBBox();
     cropPointsRef.current = rectSelectionPoints(
-      { x: panelOriginRef.current.x, y: panelOriginRef.current.y },
-      {
-        x: panelOriginRef.current.x + (drawNatural?.w ?? cur.width),
-        y: panelOriginRef.current.y + (drawNatural?.h ?? cur.height),
-      },
+      { x: bb.minX, y: bb.minY },
+      { x: bb.maxX, y: bb.maxY },
     );
     cropClosedRef.current = true;
     setCropClosed(true);
@@ -3391,10 +3451,10 @@ function moveGradientPointTo(e: { clientX: number; clientY: number }) {
     const point = drawPointFromEvent(e);
     if (!drag || !pts || !disp || !point) return;
     const other = drag.which === "black" ? pts.white : pts.black;
-    const raw = {
-      x: Math.min(disp.width, Math.max(0, point.x - drag.grabDx)),
-      y: Math.min(disp.height, Math.max(0, point.y - drag.grabDy)),
-    };
+    const raw = clampToPanelBBox({
+      x: point.x - drag.grabDx,
+      y: point.y - drag.grabDy,
+    });
     // Snap detent (keim 2026-12-23): x / y alignment with
     // the other point, range SNAP_PX in display px.
     const snapped = snapGradientPoint(
@@ -3522,13 +3582,13 @@ function selectFilterFunc(fn: "tone" | "gradient" | "blur" | "mosaic") {
     setFilterFunc(fn);
     if (fn === "gradient") {
       // Initial points: black left, white right, centered
-      // vertically in the logical frame (panel origin +
-      // natural size), so the first preview is a plain
-      // left-to-right fade.
-      const ox = panelOriginRef.current.x;
-      const oy = panelOriginRef.current.y;
-      const fw = drawNatural?.w ?? src.width;
-      const fh = drawNatural?.h ?? src.height;
+      // vertically in the panel bbox (keim 2026-12-26), so
+      // the first preview is a plain left-to-right fade.
+      const bb = panelBBox();
+      const ox = bb.minX;
+      const oy = bb.minY;
+      const fw = bb.maxX - bb.minX;
+      const fh = bb.maxY - bb.minY;
       const pts: GradientPoints = {
         black: { x: ox + fw * 0.25, y: oy + fh / 2 },
         white: { x: ox + fw * 0.75, y: oy + fh / 2 },
@@ -3589,15 +3649,17 @@ function startDof() {
     // (the flattened stack can carry alpha) keeps the
     // payload in the hundreds of KB. The returned depth map
     // is stretched back to the full source size on arrival.
-    const sendScale = Math.min(1, 1024 / Math.max(flat.width, flat.height));
+    const rect = panelRect();
+    dofRectRef.current = rect;
+    const sendScale = Math.min(1, 1024 / Math.max(rect.w, rect.h));
     const send = document.createElement("canvas");
-    send.width = Math.max(1, Math.round(flat.width * sendScale));
-    send.height = Math.max(1, Math.round(flat.height * sendScale));
+    send.width = Math.max(1, Math.round(rect.w * sendScale));
+    send.height = Math.max(1, Math.round(rect.h * sendScale));
     const sendCtx = send.getContext("2d");
     if (!sendCtx) return;
     sendCtx.fillStyle = "#ffffff";
     sendCtx.fillRect(0, 0, send.width, send.height);
-    sendCtx.drawImage(flat, 0, 0, send.width, send.height);
+    sendCtx.drawImage(flat, rect.x, rect.y, rect.w, rect.h, 0, 0, send.width, send.height);
     const url = send.toDataURL("image/jpeg", 0.85);
     estimateDepth.mutate({
       imageBase64: url.slice(url.indexOf(",") + 1),
@@ -3704,9 +3766,11 @@ function confirmEraser() {
     const cur = drawCurrentRef.current;
     const target = renderCompositeThroughActive();
     if (!cur || !target) return;
-    const scale = Math.min(1, 2048 / Math.max(cur.width, cur.height));
-    const sw = Math.max(1, Math.round(cur.width * scale));
-    const sh = Math.max(1, Math.round(cur.height * scale));
+    const rect = panelRect();
+    eraserRectRef.current = rect;
+    const scale = Math.min(1, 2048 / Math.max(rect.w, rect.h));
+    const sw = Math.max(1, Math.round(rect.w * scale));
+    const sh = Math.max(1, Math.round(rect.h * scale));
     const sendImage = document.createElement("canvas");
     sendImage.width = sw;
     sendImage.height = sh;
@@ -3714,13 +3778,9 @@ function confirmEraser() {
     if (!ictx) return;
     ictx.fillStyle = "#ffffff";
     ictx.fillRect(0, 0, sw, sh);
-    ictx.drawImage(target, 0, 0, sw, sh);
+    ictx.drawImage(target, rect.x, rect.y, rect.w, rect.h, 0, 0, sw, sh);
     const imageUrl = sendImage.toDataURL("image/jpeg", 0.85);
-    const sendMask = buildSelectionMaskCanvas(
-      { x: 0, y: 0, w: cur.width, h: cur.height },
-      sw,
-      sh,
-    );
+    const sendMask = buildSelectionMaskCanvas(rect, sw, sh);
     if (!sendMask) return;
     const maskUrl = sendMask.toDataURL("image/png");
     lamaInpaint.mutate({
@@ -3829,8 +3889,12 @@ function runOutpaint() {
     const blur = Number(maskBlur) || 0;
     const dx = outpaintDir === "left" ? band : 0;
     const dy = outpaintDir === "up" ? band : 0;
-    const W = cur.width + (outpaintDir === "left" || outpaintDir === "right" ? band : 0);
-    const H = cur.height + (outpaintDir === "up" || outpaintDir === "down" ? band : 0);
+    // Outpaint = inpaint + bbox expansion (keim
+    // 2026-12-26): the payload is the panel bbox crop
+    // plus the band, not the capacity canvas.
+    const bb = panelRect();
+    const W = bb.w + (outpaintDir === "left" || outpaintDir === "right" ? band : 0);
+    const H = bb.h + (outpaintDir === "up" || outpaintDir === "down" ? band : 0);
     const canvas = document.createElement("canvas");
     canvas.width = W;
     canvas.height = H;
@@ -3838,16 +3902,16 @@ function runOutpaint() {
     if (!ctx) return;
     ctx.fillStyle = "#ffffff";
     ctx.fillRect(0, 0, W, H);
-    ctx.drawImage(composite, dx, dy);
+    ctx.drawImage(composite, bb.x, bb.y, bb.w, bb.h, dx, dy, bb.w, bb.h);
     // Edge stretch into the band.
     if (outpaintDir === "up") {
-      ctx.drawImage(composite, 0, 0, cur.width, 1, 0, 0, cur.width, band);
+      ctx.drawImage(composite, bb.x, bb.y, bb.w, 1, 0, 0, bb.w, band);
     } else if (outpaintDir === "down") {
-      ctx.drawImage(composite, 0, cur.height - 1, cur.width, 1, 0, cur.height, cur.width, band);
+      ctx.drawImage(composite, bb.x, bb.y + bb.h - 1, bb.w, 1, 0, bb.h, bb.w, band);
     } else if (outpaintDir === "left") {
-      ctx.drawImage(composite, 0, 0, 1, cur.height, 0, 0, band, cur.height);
+      ctx.drawImage(composite, bb.x, bb.y, 1, bb.h, 0, 0, band, bb.h);
     } else {
-      ctx.drawImage(composite, cur.width - 1, 0, 1, cur.height, cur.width, 0, band, cur.height);
+      ctx.drawImage(composite, bb.x + bb.w - 1, bb.y, 1, bb.h, bb.w, 0, band, bb.h);
     }
     const mask = document.createElement("canvas");
     mask.width = W;
@@ -3859,13 +3923,13 @@ function runOutpaint() {
     mctx.fillStyle = "#ffffff";
     const bite = blur * 2;
     if (outpaintDir === "up") mctx.fillRect(0, 0, W, band + bite);
-    else if (outpaintDir === "down") mctx.fillRect(0, cur.height - bite, W, band + bite);
+    else if (outpaintDir === "down") mctx.fillRect(0, bb.h - bite, W, band + bite);
     else if (outpaintDir === "left") mctx.fillRect(0, 0, band + bite, H);
-    else mctx.fillRect(cur.width - bite, 0, band + bite, H);
+    else mctx.fillRect(bb.w - bite, 0, band + bite, H);
     const round64 = (v: number) => Math.max(64, Math.round(v / 64) * 64);
     const vertical = outpaintDir === "up" || outpaintDir === "down";
     inpaintRunRef.current = {
-      rect: { x: 0, y: 0, w: W, h: H },
+      rect: { x: bb.x - dx, y: bb.y - dy, w: W, h: H },
       invert: false,
       blur,
       outpaint: { dx, dy, w: W, h: H },
@@ -3887,8 +3951,8 @@ function runOutpaint() {
       inpaintingFill,
       inpaintFullRes: true,
       inpaintFullResPadding: 32,
-      genWidth: vertical ? round64(cur.width) : 512,
-      genHeight: vertical ? 512 : round64(cur.height),
+      genWidth: vertical ? round64(bb.w) : 512,
+      genHeight: vertical ? 512 : round64(bb.h),
       steps: Number(steps) || 20,
       cfg: Number(cfg) || 7,
       sampler,
@@ -3905,6 +3969,36 @@ function expandWorkingSizeForOutpaint(
   ): boolean {
     if (drawDrawingRef.current) cancelDrawStrokeForPinch();
     stashActiveDrawLayer();
+    if (panelMask) {
+      // Bbox expansion (keim 2026-12-26): scale the frame
+      // quad's coordinates away from the opposite bbox
+      // edge so the bbox grows by the band in the chosen
+      // direction, preserving the freeform shape. Layer
+      // data does not move. If the expanded bbox exceeds
+      // the capacity allocation, the stored result bitmap
+      // still holds the data; allocation grows at the
+      // next capacity ensure (layer-tool transition).
+      const bb = panelBBox();
+      const bw = bb.maxX - bb.minX;
+      const bh = bb.maxY - bb.minY;
+      const expanded = panelMask.map((pt) => {
+        let { x, y } = pt;
+        if (out.w !== Math.round(bw) && bw > 0) {
+          const k = out.w / bw;
+          x = out.dx > 0 ? bb.maxX + (x - bb.maxX) * k : bb.minX + (x - bb.minX) * k;
+        }
+        if (out.h !== Math.round(bh) && bh > 0) {
+          const k = out.h / bh;
+          y = out.dy > 0 ? bb.maxY + (y - bb.maxY) * k : bb.minY + (y - bb.minY) * k;
+        }
+        return { x, y };
+      });
+      setPanelMask(expanded);
+      drawReloadPendingRef.current = true;
+      setPanelDisplayAnchor(null);
+      processZoom.resetView();
+      return true;
+    }
     const shift: AffineMatrix = {
       a: 1, b: 0, c: 0, d: 1, e: out.dx, f: out.dy,
     };
@@ -3959,9 +4053,11 @@ function runFaceDetect() {
     if (!cur) return;
     const composite = renderCompositeThroughActive();
     if (!composite) return;
-    const scale = Math.min(1, 1024 / Math.max(cur.width, cur.height));
-    const sw = Math.max(1, Math.round(cur.width * scale));
-    const sh = Math.max(1, Math.round(cur.height * scale));
+    const rect = panelRect();
+    faceDetectRectRef.current = rect;
+    const scale = Math.min(1, 1024 / Math.max(rect.w, rect.h));
+    const sw = Math.max(1, Math.round(rect.w * scale));
+    const sh = Math.max(1, Math.round(rect.h * scale));
     const send = document.createElement("canvas");
     send.width = sw;
     send.height = sh;
@@ -3969,7 +4065,7 @@ function runFaceDetect() {
     if (!sctx) return;
     sctx.fillStyle = "#ffffff";
     sctx.fillRect(0, 0, sw, sh);
-    sctx.drawImage(composite, 0, 0, sw, sh);
+    sctx.drawImage(composite, rect.x, rect.y, rect.w, rect.h, 0, 0, sw, sh);
     const url = send.toDataURL("image/jpeg", 0.85);
     detectFaces.mutate({
       imageBase64: url.slice(url.indexOf(",") + 1),
@@ -3981,18 +4077,19 @@ function runFaceInpaint() {
     if (!cur) return;
     const selected = faceBoxes.filter((b) => b.selected);
     if (selected.length === 0) return;
+    const rect = panelRect();
     const mask = document.createElement("canvas");
-    mask.width = cur.width;
-    mask.height = cur.height;
+    mask.width = rect.w;
+    mask.height = rect.h;
     const mctx = mask.getContext("2d");
     if (!mctx) return;
     mctx.fillStyle = "#ffffff";
     for (const b of selected) {
       mctx.beginPath();
-      mctx.ellipse(b.x + b.w / 2, b.y + b.h / 2, b.w / 2, b.h / 2, 0, 0, Math.PI * 2);
+      mctx.ellipse(b.x - rect.x + b.w / 2, b.y - rect.y + b.h / 2, b.w / 2, b.h / 2, 0, 0, Math.PI * 2);
       mctx.fill();
     }
-    cropMaskRef.current = { image: mask, x: 0, y: 0, w: cur.width, h: cur.height };
+    cropMaskRef.current = { image: mask, x: rect.x, y: rect.y, w: rect.w, h: rect.h };
     cropPointsRef.current = [];
     cropClosedRef.current = true;
     setCropClosed(true);
@@ -4029,17 +4126,20 @@ function runInpaint() {
     // Crop margin is 3x the blur, at least 32px (keim
     // 2026-12-11 / 2026-12-14).
     const margin = Math.max(blur * 3, 32);
+    // Crop clamp / inverted whole-frame are the panel
+    // bbox (keim 2026-12-26), not the capacity canvas.
+    const bb = panelRect();
     const rect = invert
-      ? { x: 0, y: 0, w: cur.width, h: cur.height }
+      ? bb
       : (() => {
-          const x = Math.max(0, Math.floor(stored.x - margin));
-          const y = Math.max(0, Math.floor(stored.y - margin));
+          const x = Math.max(bb.x, Math.floor(stored.x - margin));
+          const y = Math.max(bb.y, Math.floor(stored.y - margin));
           const x2 = Math.min(
-            cur.width,
+            bb.x + bb.w,
             Math.ceil(stored.x + stored.w + margin),
           );
           const y2 = Math.min(
-            cur.height,
+            bb.y + bb.h,
             Math.ceil(stored.y + stored.h + margin),
           );
           return { x, y, w: x2 - x, h: y2 - y };
@@ -4110,12 +4210,17 @@ function confirmInpaint() {
     if (!out) return;
     const run = inpaintRunRef.current;
     if (run?.outpaint) {
+      const bb = panelRect();
+      const hadMask = panelMask != null;
       expandWorkingSizeForOutpaint(run.outpaint);
       if (
         !insertStoredLayerAboveActive({
           image: out,
-          x: 0,
-          y: 0,
+          // With a frame, the result sits at the expanded
+          // bbox; without one, layers shifted by the band
+          // and the bbox min stays at the origin.
+          x: hadMask ? bb.x - run.outpaint.dx : bb.x,
+          y: hadMask ? bb.y - run.outpaint.dy : bb.y,
           w: run.outpaint.w,
           h: run.outpaint.h,
         })

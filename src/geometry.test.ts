@@ -112,10 +112,21 @@ describe("panel mask / capacity", () => {
       minX: 5, minY: 7, maxX: 805, maxY: 607,
     });
   });
-  it("panelLogicalSize floors at 512", () => {
+  it("panelLogicalSize is the bbox size, no 512 floor (keim 2026-12-26)", () => {
     expect(panelLogicalSize(null, { w: 100, h: 2000 })).toEqual({
-      w: 512, h: 2000,
+      w: 100, h: 2000,
     });
+    expect(
+      panelLogicalSize(
+        [
+          { x: 10, y: 20 },
+          { x: 310, y: 20 },
+          { x: 310, y: 220 },
+          { x: 10, y: 220 },
+        ],
+        { w: 800, h: 600 },
+      ),
+    ).toEqual({ w: 300, h: 200 });
   });
   it("panelCapacityNeeded rounds up to 512 units", () => {
     expect(panelCapacityNeeded({ w: 513, h: 512 })).toEqual({

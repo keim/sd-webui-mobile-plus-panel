@@ -25,6 +25,28 @@ const DATA = join(ROOT, "mock", ".data");
 const FILES = join(DATA, "files");
 
 const nowIso = () => new Date().toISOString();
+// Payload image dimensions from PNG IHDR / JPEG SOF, for
+// probes asserting bbox-based AI payload sizes.
+const imageSizeFromBase64 = (b64) => {
+  if (!b64) return null;
+  const buf = Buffer.from(b64, "base64");
+  if (buf.length > 24 && buf[0] === 0x89 && buf[1] === 0x50) {
+    return { w: buf.readUInt32BE(16), h: buf.readUInt32BE(20) };
+  }
+  if (buf.length > 4 && buf[0] === 0xff && buf[1] === 0xd8) {
+    let i = 2;
+    while (i + 9 < buf.length) {
+      if (buf[i] !== 0xff) break;
+      const marker = buf[i + 1];
+      const len = buf.readUInt16BE(i + 2);
+      if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
+        return { w: buf.readUInt16BE(i + 7), h: buf.readUInt16BE(i + 5) };
+      }
+      i += 2 + len;
+    }
+  }
+  return null;
+};
 const fileUrl = (key) => (key ? `files/${key}` : null);
 
 // --- fixtures ------------------------------------------------------------
@@ -706,6 +728,7 @@ const ACTIONS = {
     return { jobs };
   },
   removeBackground: async (args) => {
+    state.lastRemoveBgSize = imageSizeFromBase64(args.imageBase64);
     if (!state.rembgAvailable) {
       return { ok: false, error: "rembg_unavailable" };
     }
@@ -720,6 +743,7 @@ const ACTIONS = {
     return { ok: true, imageBase64: MOCK_MASK_PNG_B64 };
   },
   estimateDepth: async (args) => {
+    state.lastDepthSize = imageSizeFromBase64(args.imageBase64);
     if (!args.imageBase64) return { ok: false, error: "image required" };
     // A short delay so the pane's processing overlay shows.
     // The canned mask fixture doubles as a depth map (bright
@@ -740,6 +764,8 @@ const ACTIONS = {
       inpaintingFill: args.inpaintingFill,
       inpaintFullRes: args.inpaintFullRes,
       genWidth: args.genWidth, genHeight: args.genHeight,
+      imageSize: imageSizeFromBase64(args.imageBase64),
+      maskSize: imageSizeFromBase64(args.maskBase64),
     };
     if (!args.imageBase64 || !args.maskBase64) {
       return { ok: false, error: "image and mask required" };
@@ -749,6 +775,7 @@ const ACTIONS = {
     return { ok: true, imageBase64: bytes.toString("base64") };
   },
   detectFaces: async (args) => {
+    state.lastFaceSize = imageSizeFromBase64(args.imageBase64);
     if (!args.imageBase64) return { ok: false, error: "image required" };
     await new Promise((r) => setTimeout(r, 300));
     return {
@@ -757,6 +784,8 @@ const ACTIONS = {
     };
   },
   lamaInpaint: async (args) => {
+    state.lastLamaSize = imageSizeFromBase64(args.imageBase64);
+    state.lastLamaMaskSize = imageSizeFromBase64(args.maskBase64);
     if (!state.lamaAvailable) {
       return { ok: false, error: "lama_unavailable" };
     }
@@ -1367,6 +1396,11 @@ const server = Bun.serve({
         savePromptCalls: state.savePromptCalls,
         lastEditedDrawing: state.lastEditedDrawing ?? false,
         lastSdInpaint: state.lastSdInpaint ?? null,
+        lastRemoveBgSize: state.lastRemoveBgSize ?? null,
+        lastDepthSize: state.lastDepthSize ?? null,
+        lastFaceSize: state.lastFaceSize ?? null,
+        lastLamaSize: state.lastLamaSize ?? null,
+        lastLamaMaskSize: state.lastLamaMaskSize ?? null,
         jobUsedParams: Object.fromEntries(
           [...state.jobs.entries()].map(([id, j]) => [id, j.usedParams ?? null])),
         settingsEmpty: state.settings === "",

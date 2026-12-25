@@ -669,12 +669,15 @@ export function pointInQuad(q: LayerQuad, pt: QuadPoint): boolean {
   return lx >= 0 && lx <= axes.w && ly >= 0 && ly <= axes.h;
 }
 
-// Panel-mask logical size / capacity (keim 2026-12-19,
-// A+B adopted): the image size in the process pane IS the
-// panel mask's bounding box (minimum 512x512), while the
-// compositing bitmap is allocated in 512px units with
-// headroom. Allocation happens only on mask drop (grow)
-// and on entering/leaving the layer tool (shrink allowed)
+// Panel-mask logical size / capacity: the user-visible
+// image size in the process pane IS the panel mask's
+// bounding box (keim 2026-12-26: the former 512px floor
+// is abolished; AI payloads, selection, filters and
+// saves are all bbox-based). The compositing bitmap is
+// allocated in 512px units with headroom purely to avoid
+// frequent reallocation — capacity is never a user-visible
+// size. Allocation happens only on mask drop (grow) and
+// on entering/leaving the layer tool (shrink allowed)
 // — never during a drag.
 export const PANEL_CAPACITY_UNIT = 512;
 export function panelMaskBBox(
@@ -704,8 +707,26 @@ export function panelLogicalSize(
 ): { w: number; h: number } {
   const bb = panelMaskBBox(mask, fallback, origin);
   return {
-    w: Math.max(PANEL_CAPACITY_UNIT, Math.round(bb.maxX - bb.minX)),
-    h: Math.max(PANEL_CAPACITY_UNIT, Math.round(bb.maxY - bb.minY)),
+    w: Math.max(1, Math.round(bb.maxX - bb.minX)),
+    h: Math.max(1, Math.round(bb.maxY - bb.minY)),
+  };
+}
+// The bbox as an integer rect in capacity-canvas
+// coordinates: the single user-visible frame every
+// process-pane operation is based on (keim 2026-12-26).
+export function panelBBoxRect(
+  mask: { x: number; y: number }[] | null,
+  fallback: { w: number; h: number },
+  origin: { x: number; y: number } = { x: 0, y: 0 },
+): { x: number; y: number; w: number; h: number } {
+  const bb = panelMaskBBox(mask, fallback, origin);
+  const x = Math.floor(bb.minX);
+  const y = Math.floor(bb.minY);
+  return {
+    x,
+    y,
+    w: Math.max(1, Math.ceil(bb.maxX) - x),
+    h: Math.max(1, Math.ceil(bb.maxY) - y),
   };
 }
 export function panelCapacityNeeded(logical: { w: number; h: number }) {
