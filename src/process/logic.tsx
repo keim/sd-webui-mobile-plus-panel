@@ -48,6 +48,8 @@ import {
   pointInQuad,
   panelMaskBBox,
   panelCapacityNeeded,
+  LAYER_HIT_TEST,
+  drawLayerKindOf,
 } from "../geometry";
 import {
   DENOISE_STEPS,
@@ -78,7 +80,7 @@ import {
   type GradientPoints,
 } from "../gradient";
 import { renderTextBitmap, textBitmapBBox } from "../manga/textRender";
-import { effectLineSegments, paintEffectLines } from "../manga/effectRender";
+import { paintEffectLines } from "../manga/effectRender";
 import { paintGradient } from "../manga/gradientRender";
 import { DEFAULT_EFFECT_SPEC } from "../manga/model";
 import { buildTextHtml, DEFAULT_TEXT_PARAMS } from "../manga/model";
@@ -1812,51 +1814,27 @@ function pickTopDrawLayerAt(point: { x: number; y: number }): number | null {
       const data = drawLayerDataRef.current.get(id);
       if (!data || !data.visible) continue;
       let a = 0;
-      if (id === drawActiveLayerRef.current) {
-        a = alphaAt(canvas, px, py);
-      } else if (data.gradient && data.affine) {
-        // Solid fill: any point inside the placed rect hits.
+      // Full-rect hit test by layer kind (keim 2026-12-25):
+      // kinds flagged "full" in LAYER_HIT_TEST hit anywhere
+      // inside the placed rect, active layer included.
+      const fullRect =
+        LAYER_HIT_TEST[drawLayerKindOf(data)] === "full"
+          ? (data.effect?.rect ?? data.gradient?.rect ?? null)
+          : null;
+      if (fullRect && data.affine) {
         const inv = affineInvert(data.affine);
         if (inv) {
           const bp = affineApply(inv, px, py);
-          const r = data.gradient.rect;
           if (
             bp.x >= 0 &&
             bp.y >= 0 &&
-            bp.x <= r.maxX - r.minX &&
-            bp.y <= r.maxY - r.minY
+            bp.x <= fullRect.maxX - fullRect.minX &&
+            bp.y <= fullRect.maxY - fullRect.minY
           )
             a = 255;
         }
-      } else if (data.effect && data.affine) {
-        // Hit when the point (in spec page coordinates) lies
-        // within a line segment's stroke width.
-        const inv = affineInvert(data.affine);
-        if (inv) {
-          const bp = affineApply(inv, px, py);
-          const r = data.effect.rect;
-          const lx = bp.x + r.minX;
-          const ly = bp.y + r.minY;
-          if (lx >= r.minX && ly >= r.minY && lx <= r.maxX && ly <= r.maxY) {
-            for (const seg of effectLineSegments(data.effect)) {
-              const vx = seg.x2 - seg.x1;
-              const vy = seg.y2 - seg.y1;
-              const len2 = vx * vx + vy * vy || 1;
-              const t = Math.max(
-                0,
-                Math.min(1, ((lx - seg.x1) * vx + (ly - seg.y1) * vy) / len2),
-              );
-              const d = Math.hypot(
-                lx - (seg.x1 + vx * t),
-                ly - (seg.y1 + vy * t),
-              );
-              if (d <= seg.width / 2) {
-                a = 255;
-                break;
-              }
-            }
-          }
-        }
+      } else if (id === drawActiveLayerRef.current) {
+        a = alphaAt(canvas, px, py);
       } else if (data.cutout) {
         // Sample the cutout's bitmap through the inverse
         // affine: layer point -> base placement -> bitmap

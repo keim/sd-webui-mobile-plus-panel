@@ -241,6 +241,8 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
   const layerDragId = useProcessStore((s) => s.layerDragId);
   const layerOpen = useProcessStore((s) => s.layerOpen);
   const newLayerPopupOpen = useProcessStore((s) => s.newLayerPopupOpen);
+  const layerParamOpen = useProcessStore((s) => s.layerParamOpen);
+  const setLayerParamOpen = useProcessStore((s) => s.setLayerParamOpen);
   const maskBlurPopupOpen = useProcessStore((s) => s.maskBlurPopupOpen);
   const mosaicBlockIdx = useProcessStore((s) => s.mosaicBlockIdx);
   const outlineColorPickerOpen = useProcessStore((s) => s.outlineColorPickerOpen);
@@ -1394,9 +1396,9 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                               }}
                             />
                           ) : null}
-                          {layer.outline?.enabled && (
+                          {(layer.text || layer.effect || layer.gradient) && (
                             <span
-                              data-layer-outline-badge="true"
+                              data-layer-kind-badge={layer.text ? "TXT" : layer.effect ? "EFF" : "GRD"}
                               aria-hidden="true"
                               style={{
                                 position: "absolute",
@@ -1410,7 +1412,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                                 color: "var(--accent-text)",
                               }}
                             >
-                              fx
+                              {layer.text ? "TXT" : layer.effect ? "EFF" : "GRD"}
                             </span>
                           )}
                         </button>
@@ -2860,12 +2862,13 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                   </div>
                 )}
                 {/* Parameter editing is separate from new-layer
-                    creation and always shown for parametric
-                    layers, switching by the current layer type
-                    (keim 2026-12-25). Normal layers have no
-                    parameters, so nothing shows. Blend /
-                    outline / alpha popups overlay this panel. */}
-                {(activeText || activeEffect || activeGradient) && (
+                    creation, switching by the current layer
+                    type; visibility toggles from the
+                    プロパティ cell (keim 2026-12-25). Normal
+                    layers have no parameters, so nothing
+                    shows. Blend / outline / alpha popups
+                    overlay this panel. */}
+                {layerParamOpen && (activeText || activeEffect || activeGradient) && (
                   <div
                     className="absolute z-20 border border-[var(--border)] bg-[var(--surface)]"
                     role="group"
@@ -3101,17 +3104,16 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                     )}
                   </div>
                 )}
-                {/* New-layer buttons appear just above 新規,
-                    overlapping the 表示 (property) row
-                    (keim 2026-12-25). */}
+                {/* New-layer buttons: 4 rows x 1 column, full
+                    client width (keim 2026-12-25). */}
                 {newLayerPopupOpen && (
                   <div
                     className="absolute z-30 border border-[var(--border)] bg-[var(--surface)]"
                     role="group"
                     aria-label="新規レイヤーの種類"
-                    style={{ bottom: "7.75rem", left: 0, width: "calc(100% * 5 / 6)", height: "3.25rem" }}
+                    style={{ bottom: "7.75rem", left: 0, width: "100vw", maxWidth: "100%" }}
                   >
-                    <div className="grid h-full grid-cols-4">
+                    <div className="grid grid-cols-1">
                       <button
                         type="button"
                         aria-label="ノーマルレイヤーを追加"
@@ -3283,19 +3285,18 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                       {activeAlpha}%
                     </span>
                   </button>
-                  {/* Type is display-only (keim 2026-12-24):
-                      new-layer buttons open from the layer
-                      panel's 新規 button, overlapping this
-                      row; tapping 種類 opens nothing.
-                      Parameters are always shown above
-                      (keim 2026-12-25). */}
-                  <div
-                    aria-label="レイヤーの種類"
+                  {/* プロパティ cell toggles the parameter
+                      panel (keim 2026-12-25). */}
+                  <button
+                    type="button"
+                    aria-label="レイヤーのプロパティ"
+                    aria-pressed={layerParamOpen}
+                    onClick={() => setLayerParamOpen((v) => !v)}
                     className="flex flex-col items-center justify-center gap-0.5 px-1 py-0"
-                    style={{ minHeight: "3.25rem" }}
+                    style={{ minHeight: "3.25rem", backgroundColor: layerParamOpen ? "var(--surface-alt)" : undefined }}
                   >
                     <span className="text-xs font-semibold leading-none">
-                      種類
+                      プロパティ
                     </span>
                     <span
                       className="whitespace-nowrap font-semibold leading-tight"
@@ -3303,7 +3304,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                     >
                       {activeText ? "テキスト" : activeEffect ? "効果線" : activeGradient ? "グラデーション" : "ノーマル"}
                     </span>
-                  </div>
+                  </button>
                 </div>
                 {layerOpen && !mangaEdit?.frameLocked && (
                   <button

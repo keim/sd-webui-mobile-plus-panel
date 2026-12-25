@@ -59,6 +59,10 @@ export type ProcessState = {
   setAlphaPopupOpen: Setter<boolean>;
   newLayerPopupOpen: boolean;
   setNewLayerPopupOpen: Setter<boolean>;
+  // Parameter panel visibility, toggled by the プロパティ
+  // cell (keim 2026-12-25).
+  layerParamOpen: boolean;
+  setLayerParamOpen: Setter<boolean>;
   layerOpen: boolean;
   setLayerOpen: Setter<boolean>;
   cropOpen: boolean;
@@ -234,6 +238,8 @@ export const useProcessStore = create<ProcessState>()((set, get) => ({
   setAlphaPopupOpen: makeSetter<boolean>(set, get, "alphaPopupOpen"),
   newLayerPopupOpen: false,
   setNewLayerPopupOpen: makeSetter<boolean>(set, get, "newLayerPopupOpen"),
+  layerParamOpen: true,
+  setLayerParamOpen: makeSetter<boolean>(set, get, "layerParamOpen"),
   layerOpen: false,
   setLayerOpen: makeSetter<boolean>(set, get, "layerOpen"),
   cropOpen: false,

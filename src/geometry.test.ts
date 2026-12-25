@@ -16,6 +16,8 @@ import {
   rotateQuad,
   scaleQuad,
   translateQuad,
+  LAYER_HIT_TEST,
+  drawLayerKindOf,
 } from "./geometry";
 
 describe("quad basics", () => {
@@ -91,5 +93,20 @@ describe("panel mask / capacity", () => {
       w: 1024, h: 512,
     });
     expect(panelCapacityNeeded({ w: 10, h: 10 })).toEqual({ w: 512, h: 512 });
+  });
+});
+
+describe("layer hit test flag (keim 2026-12-25)", () => {
+  it("effect / gradient pick by full rect, others by alpha", () => {
+    expect(LAYER_HIT_TEST.effect).toBe("full");
+    expect(LAYER_HIT_TEST.gradient).toBe("full");
+    expect(LAYER_HIT_TEST.normal).toBe("alpha");
+    expect(LAYER_HIT_TEST.text).toBe("alpha");
+  });
+  it("drawLayerKindOf classifies by spec presence", () => {
+    expect(drawLayerKindOf({})).toBe("normal");
+    expect(drawLayerKindOf({ effect: {} as never })).toBe("effect");
+    expect(drawLayerKindOf({ gradient: {} as never })).toBe("gradient");
+    expect(drawLayerKindOf({ text: {} as never })).toBe("text");
   });
 });

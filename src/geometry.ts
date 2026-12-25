@@ -96,6 +96,32 @@ export type DrawTextSpec = {
   balloon: BalloonSpec | null;
 };
 
+// Layer kind + pointer hit-test mode (keim 2026-12-25):
+// the hit-test mode is an independent flag belonging to
+// the layer kind, so other kinds can adopt full-rect
+// picking later by flipping their entry here. "full" =
+// any point inside the placed rect hits (effect lines are
+// mostly transparent, so opaque-pixel picking is hard to
+// aim); "alpha" = only opaque pixels hit.
+export type DrawLayerKind = "normal" | "text" | "effect" | "gradient";
+export type LayerHitTestMode = "alpha" | "full";
+export const LAYER_HIT_TEST: Record<DrawLayerKind, LayerHitTestMode> = {
+  normal: "alpha",
+  text: "alpha",
+  effect: "full",
+  gradient: "full",
+};
+export function drawLayerKindOf(data: {
+  text?: DrawTextSpec | null;
+  effect?: DrawEffectSpec | null;
+  gradient?: DrawGradientSpec | null;
+}): DrawLayerKind {
+  if (data.text) return "text";
+  if (data.effect) return "effect";
+  if (data.gradient) return "gradient";
+  return "normal";
+}
+
 export type DrawLayerData = {
   stored: DrawStoredImage | null;
   cutout: DrawCutout | null;
