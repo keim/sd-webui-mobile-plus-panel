@@ -1330,6 +1330,8 @@ describe("fill layer (keim 2026-12-24, renamed 2026-12-25)", () => {
     expect(withWhiteUnderlay(full, 1700, 2400, ids)).toBe(full);
     const once = withWhiteUnderlay([], 1700, 2400, ids);
     expect(once).toHaveLength(1);
+    // White underlay is a locked solid fill (keim 2026-12-25).
+    expect(once[0]?.locked).toBe(true);
     expect(withWhiteUnderlay(once, 1700, 2400, ids)).toBe(once);
   });
 

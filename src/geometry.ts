@@ -133,10 +133,34 @@ export type LayerHitTestMode = "alpha" | "full";
 export const LAYER_HIT_TEST: Record<DrawLayerKind, LayerHitTestMode> = {
   normal: "alpha",
   balloon: "alpha",
-  text: "alpha",
+  text: "full",
   effect: "full",
   gradient: "full",
 };
+// Font-size slider stops (keim 2026-12-25): plain text
+// uses a coarse ladder up to 256; balloon text uses
+// 12-48 in 2px steps then 52-96 in 4px steps.
+export const TEXT_FONT_SIZE_STOPS = [
+  12, 16, 20, 24, 28, 32, 36, 40, 44, 48, 56, 64, 72, 80, 88, 96,
+  112, 128, 144, 160, 176, 192, 208, 224, 240, 256,
+];
+export const BALLOON_FONT_SIZE_STOPS = [
+  ...Array.from({ length: 19 }, (_, i) => 12 + i * 2),
+  ...Array.from({ length: 12 }, (_, i) => 52 + i * 4),
+];
+export function fontSizeStopsOf(variant?: TextLayerVariant): number[] {
+  return variant === "text" ? TEXT_FONT_SIZE_STOPS : BALLOON_FONT_SIZE_STOPS;
+}
+// Index of the stop nearest to size (ties go to the
+// smaller stop); off-ladder saved sizes keep their value
+// until the slider moves.
+export function fontSizeStopIndex(stops: number[], size: number): number {
+  let best = 0;
+  for (let i = 1; i < stops.length; i++) {
+    if (Math.abs((stops[i] as number) - size) < Math.abs((stops[best] as number) - size)) best = i;
+  }
+  return best;
+}
 export function drawLayerKindOf(data: {
   text?: DrawTextSpec | null;
   effect?: DrawEffectSpec | null;

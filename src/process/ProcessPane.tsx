@@ -14,6 +14,8 @@ import {
   DRAW_BLEND_MODES,
   DRAW_LAYER_MAX,
   SNAP_PX,
+  fontSizeStopIndex,
+  fontSizeStopsOf,
   panelLogicalSize,
   panelMaskBBox,
 } from "../geometry";
@@ -2877,10 +2879,10 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                     <div className="grid items-center gap-1" style={{ gridTemplateColumns: "5.5rem 1fr" }}>
                       <span className="text-xs font-semibold">サイズ {activeText.params.fontSize}px</span>
                       <input
-                        type="range" min={12} max={96} step={1}
+                        type="range" min={0} max={fontSizeStopsOf(activeText.variant).length - 1} step={1}
                         aria-label="テキストの文字サイズ"
-                        value={activeText.params.fontSize}
-                        onChange={(e) => updateActiveTextLayer({ params: { ...activeText.params, fontSize: Number(e.target.value) } })}
+                        value={fontSizeStopIndex(fontSizeStopsOf(activeText.variant), activeText.params.fontSize)}
+                        onChange={(e) => updateActiveTextLayer({ params: { ...activeText.params, fontSize: fontSizeStopsOf(activeText.variant)[Number(e.target.value)] as number } })}
                         className="w-full"
                         style={{ height: "1.25rem", minHeight: "1.25rem", padding: 0, margin: 0 }}
                       />

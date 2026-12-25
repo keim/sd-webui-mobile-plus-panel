@@ -18,6 +18,10 @@ import {
   translateQuad,
   LAYER_HIT_TEST,
   drawLayerKindOf,
+  TEXT_FONT_SIZE_STOPS,
+  BALLOON_FONT_SIZE_STOPS,
+  fontSizeStopsOf,
+  fontSizeStopIndex,
 } from "./geometry";
 
 describe("quad basics", () => {
@@ -97,12 +101,29 @@ describe("panel mask / capacity", () => {
 });
 
 describe("layer hit test flag (keim 2026-12-25)", () => {
-  it("effect / gradient pick by full rect, others by alpha", () => {
+  it("effect / gradient / text pick by full rect, others by alpha", () => {
     expect(LAYER_HIT_TEST.effect).toBe("full");
     expect(LAYER_HIT_TEST.gradient).toBe("full");
     expect(LAYER_HIT_TEST.normal).toBe("alpha");
-    expect(LAYER_HIT_TEST.text).toBe("alpha");
+    expect(LAYER_HIT_TEST.text).toBe("full");
     expect(LAYER_HIT_TEST.balloon).toBe("alpha");
+  });
+  it("font size stops per variant (keim 2026-12-25)", () => {
+    expect(TEXT_FONT_SIZE_STOPS).toEqual([
+      12, 16, 20, 24, 28, 32, 36, 40, 44, 48, 56, 64, 72, 80, 88, 96,
+      112, 128, 144, 160, 176, 192, 208, 224, 240, 256,
+    ]);
+    expect(BALLOON_FONT_SIZE_STOPS[0]).toBe(12);
+    expect(BALLOON_FONT_SIZE_STOPS).toContain(48);
+    expect(BALLOON_FONT_SIZE_STOPS).toContain(52);
+    expect(BALLOON_FONT_SIZE_STOPS[BALLOON_FONT_SIZE_STOPS.length - 1]).toBe(96);
+    expect(BALLOON_FONT_SIZE_STOPS).not.toContain(50);
+    expect(fontSizeStopsOf("text")).toBe(TEXT_FONT_SIZE_STOPS);
+    expect(fontSizeStopsOf("balloon")).toBe(BALLOON_FONT_SIZE_STOPS);
+    expect(fontSizeStopsOf(undefined)).toBe(BALLOON_FONT_SIZE_STOPS);
+    // Off-ladder size (text default 60) sits at nearest stop.
+    expect(TEXT_FONT_SIZE_STOPS[fontSizeStopIndex(TEXT_FONT_SIZE_STOPS, 60)]).toBe(56);
+    expect(BALLOON_FONT_SIZE_STOPS[fontSizeStopIndex(BALLOON_FONT_SIZE_STOPS, 32)]).toBe(32);
   });
   it("drawLayerKindOf classifies by spec presence", () => {
     expect(drawLayerKindOf({})).toBe("normal");

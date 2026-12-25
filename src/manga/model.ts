@@ -507,14 +507,19 @@ export function createWhiteGradientLayer(
   pageHeight: number,
   idGen: IdGen = defaultIdGen,
 ): GradientLayer {
-  return createGradientLayer(
-    { minX: 0, minY: 0, maxX: pageWidth, maxY: pageHeight },
-    "#ffffff",
-    "#ffffff",
-    idGen,
-    "塗り",
-    "solid",
-  );
+  // Locked white solid (keim 2026-12-25): the underlay
+  // is infrastructure, not an editing target.
+  return {
+    ...createGradientLayer(
+      { minX: 0, minY: 0, maxX: pageWidth, maxY: pageHeight },
+      "#ffffff",
+      "#ffffff",
+      idGen,
+      "塗り",
+      "solid",
+    ),
+    locked: true,
+  };
 }
 
 export function isWhiteGradientLayer(layer: Layer): boolean {

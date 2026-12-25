@@ -1750,11 +1750,26 @@ function pickTopDrawLayerAt(point: { x: number; y: number }): number | null {
       // Full-rect hit test by layer kind (keim 2026-12-25):
       // kinds flagged "full" in LAYER_HIT_TEST hit anywhere
       // inside the placed rect, active layer included.
-      const fullRect =
-        LAYER_HIT_TEST[drawLayerKindOf(data)] === "full"
-          ? (data.effect?.rect ?? data.gradient?.rect ?? null)
-          : null;
-      if (fullRect && data.affine) {
+      const fullHit = LAYER_HIT_TEST[drawLayerKindOf(data)] === "full";
+      const fullRect = fullHit
+        ? (data.effect?.rect ?? data.gradient?.rect ?? null)
+        : null;
+      if (fullHit && !fullRect && data.cutout) {
+        // Bitmap-backed full-hit kind (plain text, keim
+        // 2026-12-25): anywhere inside the placed frame
+        // (cutout bitmap rect through its affine) hits.
+        const inv = affineInvert(data.cutout.affine);
+        if (inv) {
+          const bp = affineApply(inv, px, py);
+          if (
+            bp.x >= data.cutout.x &&
+            bp.y >= data.cutout.y &&
+            bp.x <= data.cutout.x + data.cutout.image.width &&
+            bp.y <= data.cutout.y + data.cutout.image.height
+          )
+            a = 255;
+        }
+      } else if (fullRect && data.affine) {
         const inv = affineInvert(data.affine);
         if (inv) {
           const bp = affineApply(inv, px, py);
