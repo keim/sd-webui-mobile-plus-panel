@@ -1728,7 +1728,6 @@ export function App() {
     return "none";
   }
   const [mangaEditActive, setMangaEditActive] = useState(false);
-  const [mangaFrameLocked, setMangaFrameLocked] = useState(false);
   // Page view handed from the manga pane (keim 2026-12-23):
   // consumed by the display-anchor effect so the process
   // pane opens at the same position and magnification.
@@ -1940,7 +1939,6 @@ export function App() {
       origCanvasByProcessId,
     };
     setMangaEditActive(true);
-    setMangaFrameLocked(isTreePanel(page, panel.id));
     // Open at the manga pane's position and magnification
     // (keim 2026-12-23): the anchor effect consumes the
     // pending view instead of fitting the panel. Clearing
@@ -1984,7 +1982,6 @@ export function App() {
     if (!session) return;
     mangaEditRef.current = null;
     setMangaEditActive(false);
-    setMangaFrameLocked(false);
     setMangaReturn({
       docId: session.doc.id,
       panelId: session.panel.id,
@@ -12975,7 +12972,7 @@ export function App() {
           </section>
         )}
 
-        {tab === "process" && <ProcessPane ctx={{ logic: processLogic, createEditedJob, editorCanSaveEdited: editorCanSaveEdited && !mangaEditActive, mangaEdit: mangaEditActive ? { frameLocked: mangaFrameLocked } : null, editorSource, ensurePanelCapacity, estimateDepth, imageNamePlate, inpaintPrompt, lamaInpaint, onProcessBackButton, openMangaPane, processZoom, removeBg, saveEditedFromProcessPane, archiveProcessPage: () => void archiveProcessPage(), imageCandidates: mangaImageCandidates, sdInpaint, switchTab, prompt, setTextTarget }} />}
+        {tab === "process" && <ProcessPane ctx={{ logic: processLogic, createEditedJob, editorCanSaveEdited: editorCanSaveEdited && !mangaEditActive, mangaEdit: mangaEditActive ? {} : null, editorSource, estimateDepth, imageNamePlate, inpaintPrompt, lamaInpaint, onProcessBackButton, openMangaPane, processZoom, removeBg, saveEditedFromProcessPane, archiveProcessPage: () => void archiveProcessPage(), imageCandidates: mangaImageCandidates, sdInpaint, switchTab, prompt, setTextTarget }} />}
         {tab === "manga" && (
           <MangaPane
             onBack={closeMangaPaneToEditor}

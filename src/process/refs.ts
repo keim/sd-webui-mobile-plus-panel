@@ -13,16 +13,6 @@ import type {
 } from "../geometry";
 import type { DrawPenType } from "../stamp";
 
-export const panelMaskDragRef: { current: {
-    pointerId: number;
-    startX: number;
-    startY: number;
-    origMask: { x: number; y: number }[];
-    kind: "mask-vertex" | "mask-edge";
-    index: number;
-  } | null } = {
-  current: null,
-};
 export const panelCompositeRef: { current: HTMLCanvasElement | null } = {
   current: null,
 };

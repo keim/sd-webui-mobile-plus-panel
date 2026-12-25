@@ -10,10 +10,8 @@ import { HexColorPicker } from "react-colorful";
 import { DEFAULT_OUTLINE_EFFECT, type LayerOutlineEffect } from "../outline";
 import { temperatureGains } from "../constants";
 import {
-  DRAG_HIT_HALF_PX,
   DRAW_BLEND_MODES,
   DRAW_LAYER_MAX,
-  SNAP_PX,
   fontSizeStopIndex,
   fontSizeStopsOf,
   panelLogicalSize,
@@ -48,7 +46,6 @@ import {
   filterPreviewCanvasRef,
   gradientOverlayRef,
   layerDragSwallowRef,
-  panelMaskDragRef,
   processBoxRef,
 } from "./refs";
 
@@ -65,17 +62,13 @@ export type ProcessPaneCtx = {
   // Manga group edit (phase 2): non-null while a PanelGroup
   // is expanded here. Leaving writes back locally with no
   // save-confirm dialog (keim 2026-12-23).
-  mangaEdit: {
-    // Split-tree leaf: frame derived from the tree, frame
-    // editing disabled (keim 2026-12-22).
-    frameLocked?: boolean;
-  } | null;
+  // Frame editing lives in the manga pane (keim
+  // 2026-12-26); the process preview only displays the
+  // frame. The quadrilateral frame model itself (vertices,
+  // bbox, clip, logical size, capacity, write-back) stays.
+  mangaEdit: object | null;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   editorSource: any;
-  ensurePanelCapacity: (
-    mask: { x: number; y: number }[] | null,
-    shrink: boolean,
-  ) => void;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   estimateDepth: any;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -119,7 +112,6 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
     editorCanSaveEdited,
     mangaEdit,
     editorSource,
-    ensurePanelCapacity,
     estimateDepth,
     imageNamePlate,
     inpaintPrompt,
@@ -293,7 +285,6 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
   const setMaskBlurChanging = useProcessStore((s) => s.setMaskBlurChanging);
   const setMaskBlurPopupOpen = useProcessStore((s) => s.setMaskBlurPopupOpen);
   const setMosaicBlockIdx = useProcessStore((s) => s.setMosaicBlockIdx);
-  const setPanelMask = useProcessStore((s) => s.setPanelMask);
   const sizeAreaInsetPx = useProcessStore((s) => s.sizeAreaInsetPx);
   const tone = useProcessStore((s) => s.tone);
   const processBox = useProcessStore((s) => s.processBox);
@@ -1014,182 +1005,13 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                       transformOrigin: zoomOrigin(contentRect.left, contentRect.top),
                       touchAction: "none",
                       zIndex: 15,
-                      // The panel frame may extend beyond
-                      // the image (keim 2026-12-19):
-                      // render and hit-test outside the
-                      // image box. Only the 8 drag points
-                      // take pointer events; everywhere
-                      // else the press falls through to
-                      // the layer tool's hit test (topmost
-                      // layer becomes the edit target).
+                      // Display only (keim 2026-12-26):
+                      // frame editing is in the manga
+                      // pane. The frame may extend beyond
+                      // the image; presses fall through
+                      // to the layer tool's hit test.
                       overflow: "visible",
                       pointerEvents: "none",
-                    }}
-                    onPointerDown={(e) => {
-                      if (mangaEdit?.frameLocked) return;
-                      const target = e.target as Element;
-                      const vertexAttr =
-                        target.getAttribute("data-panel-vertex");
-                      const edgeAttr =
-                        target.getAttribute("data-panel-edge");
-                      if (vertexAttr == null && edgeAttr == null) {
-                        return;
-                      }
-                      e.stopPropagation();
-                      const points = panelMask ?? [
-                        { x: panelOrigin.x, y: panelOrigin.y },
-                        { x: panelOrigin.x + drawNatural.w, y: panelOrigin.y },
-                        {
-                          x: panelOrigin.x + drawNatural.w,
-                          y: panelOrigin.y + drawNatural.h,
-                        },
-                        { x: panelOrigin.x, y: panelOrigin.y + drawNatural.h },
-                      ];
-                      panelMaskDragRef.current = {
-                        pointerId: e.pointerId,
-                        startX: e.clientX,
-                        startY: e.clientY,
-                        origMask: points.map((pt) => ({ ...pt })),
-                        kind:
-                          vertexAttr != null
-                            ? "mask-vertex"
-                            : "mask-edge",
-                        index: Number(vertexAttr ?? edgeAttr ?? 0),
-                      };
-                      if (!panelMask) setPanelMask(points);
-                      try {
-                        (e.currentTarget as Element).setPointerCapture?.(
-                          e.pointerId,
-                        );
-                      } catch {
-                        // Synthetic / already-released pointer.
-                      }
-                    }}
-                    onPointerMove={(e) => {
-                      const drag = panelMaskDragRef.current;
-                      if (!drag || drag.pointerId !== e.pointerId) {
-                        return;
-                      }
-                      e.stopPropagation();
-                      const rect = (
-                        e.currentTarget as SVGSVGElement
-                      ).getBoundingClientRect();
-                      const scaleX = panelCapacity.w / rect.width;
-                      const scaleY = panelCapacity.h / rect.height;
-                      const dx = (e.clientX - drag.startX) * scaleX;
-                      const dy = (e.clientY - drag.startY) * scaleY;
-                      // A vertex never crosses the other
-                      // vertices' range (keim 2026-12-19):
-                      // left vertices stay left of both
-                      // right vertices, top vertices above
-                      // both bottom ones, and symmetrically.
-                      const orig = drag.origMask;
-                      const clampVertex = (
-                        i: number,
-                        nx: number,
-                        ny: number,
-                        pts: { x: number; y: number }[],
-                      ) => {
-                        const left = i === 0 || i === 3;
-                        const top = i === 0 || i === 1;
-                        const xs = pts
-                          .filter((_, k) =>
-                            left ? k === 1 || k === 2 : k === 0 || k === 3,
-                          )
-                          .map((pt) => pt.x);
-                        const ys = pts
-                          .filter((_, k) =>
-                            top ? k === 2 || k === 3 : k === 0 || k === 1,
-                          )
-                          .map((pt) => pt.y);
-                        return {
-                          x: left
-                            ? Math.min(nx, Math.min(...xs))
-                            : Math.max(nx, Math.max(...xs)),
-                          y: top
-                            ? Math.min(ny, Math.min(...ys))
-                            : Math.max(ny, Math.max(...ys)),
-                        };
-                      };
-                      if (drag.kind === "mask-edge") {
-                        // Edge midpoint: both vertices move
-                        // together on ONE axis (left/right
-                        // edges x only, top/bottom y only),
-                        // with no detent (keim 2026-12-19).
-                        const i = drag.index;
-                        const j = (i + 1) % 4;
-                        const vertical = i === 1 || i === 3;
-                        let d = vertical ? dx : dy;
-                        for (const k of [i, j]) {
-                          const moved = clampVertex(
-                            k,
-                            orig[k]!.x + (vertical ? d : 0),
-                            orig[k]!.y + (vertical ? 0 : d),
-                            orig,
-                          );
-                          const allowed = vertical
-                            ? moved.x - orig[k]!.x
-                            : moved.y - orig[k]!.y;
-                          if (Math.abs(allowed) < Math.abs(d)) {
-                            d = allowed;
-                          }
-                        }
-                        setPanelMask(
-                          orig.map((pt, k) =>
-                            k === i || k === j
-                              ? {
-                                  x: Math.round(
-                                    pt.x + (vertical ? d : 0),
-                                  ),
-                                  y: Math.round(
-                                    pt.y + (vertical ? 0 : d),
-                                  ),
-                                }
-                              : pt,
-                          ),
-                        );
-                        return;
-                      }
-                      const i = drag.index;
-                      let nx = orig[i]!.x + dx;
-                      let ny = orig[i]!.y + dy;
-                      // Detent (keim 2026-12-19): snap to
-                      // horizontal / vertical edge positions
-                      // within ~12 display px.
-                      const snapX = SNAP_PX * scaleX;
-                      const snapY = SNAP_PX * scaleY;
-                      for (const j of [(i + 1) % 4, (i + 3) % 4]) {
-                        if (Math.abs(nx - orig[j]!.x) <= snapX) {
-                          nx = orig[j]!.x;
-                        }
-                        if (Math.abs(ny - orig[j]!.y) <= snapY) {
-                          ny = orig[j]!.y;
-                        }
-                      }
-                      const clamped = clampVertex(i, nx, ny, orig);
-                      setPanelMask(
-                        orig.map((pt, k) =>
-                          k === i
-                            ? {
-                                x: Math.round(clamped.x),
-                                y: Math.round(clamped.y),
-                              }
-                            : pt,
-                        ),
-                      );
-                    }}
-                    onPointerUp={(e) => {
-                      if (
-                        panelMaskDragRef.current?.pointerId ===
-                        e.pointerId
-                      ) {
-                        panelMaskDragRef.current = null;
-                        // Allocation on drop only (grow).
-                        ensurePanelCapacity(panelMask, false);
-                      }
-                    }}
-                    onPointerCancel={() => {
-                      panelMaskDragRef.current = null;
                     }}
                   >
                     {(() => {
@@ -1203,20 +1025,11 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                         2,
                         Math.round(drawNatural.w / 300),
                       );
-                      // Handles sized in display px: 24px
-                      // visible, 40px hit area (the common
-                      // drag rule).
-                      const displayScale =
-                        contentRect.w / panelCapacity.w;
-                      const handle = 24 / displayScale;
-                      const hit = (DRAG_HIT_HALF_PX * 2) / displayScale;
                       const pts = points
                         .map((pt) => `${pt.x},${pt.y}`)
                         .join(" ");
                       const extent =
                         Math.max(drawNatural.w, drawNatural.h) * 4;
-                      const mid = (a: number, b: number) =>
-                        (a + b) / 2;
                       return (
                         <>
                           {/* Compositing range (keim
@@ -1245,62 +1058,6 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                             strokeWidth={frame}
                             pointerEvents="none"
                           />
-                          {!mangaEdit?.frameLocked && points.map((pt, i) => {
-                            const next = points[(i + 1) % 4]!;
-                            const mx = mid(pt.x, next.x);
-                            const my = mid(pt.y, next.y);
-                            return (
-                              <g key={i}>
-                                <rect
-                                  data-panel-edge={i}
-                                  aria-label={`コマ枠辺 ${i + 1} 中点`}
-                                  x={mx - hit / 2}
-                                  y={my - hit / 2}
-                                  width={hit}
-                                  height={hit}
-                                  fill="transparent"
-                                  pointerEvents="all"
-                                  style={{
-                                    cursor:
-                                      i === 1 || i === 3
-                                        ? "ew-resize"
-                                        : "ns-resize",
-                                  }}
-                                />
-                                <rect
-                                  x={mx - handle / 2}
-                                  y={my - handle / 2}
-                                  width={handle}
-                                  height={handle}
-                                  fill="#fff"
-                                  stroke="#000"
-                                  strokeWidth={frame}
-                                  pointerEvents="none"
-                                />
-                                <rect
-                                  data-panel-vertex={i}
-                                  aria-label={`コマ枠頂点 ${i + 1}`}
-                                  x={pt.x - hit / 2}
-                                  y={pt.y - hit / 2}
-                                  width={hit}
-                                  height={hit}
-                                  fill="transparent"
-                                  pointerEvents="all"
-                                  style={{ cursor: "grab" }}
-                                />
-                                <rect
-                                  x={pt.x - handle / 2}
-                                  y={pt.y - handle / 2}
-                                  width={handle}
-                                  height={handle}
-                                  fill="#fff"
-                                  stroke="#000"
-                                  strokeWidth={frame}
-                                  pointerEvents="none"
-                                />
-                              </g>
-                            );
-                          })}
                         </>
                       );
                     })()}
@@ -3221,23 +2978,6 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                     </>
                   )}
                 </div>
-                {layerOpen && !mangaEdit?.frameLocked && (
-                  <button
-                    type="button"
-                    aria-label="コマ枠マスクを全体に戻す"
-                    onClick={() => {
-                      setPanelMask(null);
-                      ensurePanelCapacity(null, false);
-                    }}
-                    className="absolute left-2 z-[19] flex items-center justify-center rounded-full border border-[var(--border)] bg-[var(--surface)] px-3 text-xs font-semibold text-[var(--text)]"
-                    style={{
-                      bottom: "11.5rem",
-                      minHeight: "2.25rem",
-                    }}
-                  >
-                    枠を全体に
-                  </button>
-                )}
                 {/* Row 2: 表示/ロック/複製/統合/マスク統合/削除 */}
                 <div
                   className="absolute inset-x-0 z-[18] border-t border-[var(--border)] bg-[var(--surface)]"
