@@ -192,7 +192,7 @@ async function renderPanelComposite(
   // No white underlay (keim 2026-12-24): the composite
   // keeps its alpha. Standalone panels composite
   // transparently over what is below; main panels carry a
-  // white gradient layer at the bottom instead.
+  // white fill layer at the bottom instead.
   for (const layer of panel.layers) {
     if (!layer.visible) continue;
     ctx.save();
@@ -293,7 +293,12 @@ async function renderPageExport(
         balloon: layer.variant === "text" ? null : layer.balloon,
         stroke: layer.stroke ?? null,
       });
-      ctx.drawImage(bmp, tb.minX, tb.minY);
+      if (layer.outline?.enabled) {
+        const { canvas: outlined, dx, dy } = outlineBitmap(bmp, layer.outline);
+        ctx.drawImage(outlined, tb.minX + dx, tb.minY + dy);
+      } else {
+        ctx.drawImage(bmp, tb.minX, tb.minY);
+      }
     } else if (layer.kind === "effect_lines") {
       paintEffectLines(
         ctx,

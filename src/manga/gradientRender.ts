@@ -1,6 +1,7 @@
-// Gradient layer rendering (keim 2026-12-24): a horizontal
-// two-color gradient filling spec.rect (left edge color ->
-// right edge color). Equal colors render as a solid fill.
+// Fill layer rendering (keim 2026-12-24, renamed / types
+// added 2026-12-25): two colors filling spec.rect — solid /
+// horizontal / vertical / radial (center start color, end
+// color at half the long side).
 // Canvas-managed (keim 2026-12-24): parameters only, no
 // retained bitmap — the fill is painted directly onto the
 // target canvas wherever the layer is composited (manga
@@ -27,10 +28,21 @@ export function paintGradient(
   } else {
     ctx.translate(rect.minX, rect.minY);
   }
-  if (spec.leftColor === spec.rightColor) {
+  const fillType = spec.fillType ?? "horizontal";
+  if (fillType === "solid" || spec.leftColor === spec.rightColor) {
     ctx.fillStyle = spec.leftColor;
+  } else if (fillType === "radial") {
+    const grad = ctx.createRadialGradient(
+      w / 2, h / 2, 0, w / 2, h / 2, Math.max(w, h) / 2,
+    );
+    grad.addColorStop(0, spec.leftColor);
+    grad.addColorStop(1, spec.rightColor);
+    ctx.fillStyle = grad;
   } else {
-    const grad = ctx.createLinearGradient(0, 0, w, 0);
+    const grad =
+      fillType === "vertical"
+        ? ctx.createLinearGradient(0, 0, 0, h)
+        : ctx.createLinearGradient(0, 0, w, 0);
     grad.addColorStop(0, spec.leftColor);
     grad.addColorStop(1, spec.rightColor);
     ctx.fillStyle = grad;

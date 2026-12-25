@@ -31,6 +31,8 @@ import {
   type BalloonSpec,
   type DrawEffectSpec,
   type DrawGradientSpec,
+  type FillType,
+  type TextAlign,
   type DrawBBox,
   type TextLayerParams,
   type TextLayerVariant,
@@ -39,7 +41,7 @@ import {
   type LayerQuad,
   type QuadPoint,
 } from "../geometry";
-import type { LayerOutlineEffect } from "../outline";
+import { textOutlineEffect, type LayerOutlineEffect } from "../outline";
 
 // New-page defaults (keim 2026-12-22): long side 2400px,
 // aspect 1:sqrt(2) (width:height), short side rounded to a
@@ -369,7 +371,7 @@ export type ImageLayer = LayerBase & {
   painted: boolean;
 };
 
-export type { BalloonSpec, DrawEffectSpec, DrawGradientSpec, TextLayerParams, TextLayerVariant, TextStrokeSpec };
+export type { BalloonSpec, DrawEffectSpec, DrawGradientSpec, FillType, TextAlign, TextLayerParams, TextLayerVariant, TextStrokeSpec };
 export { DEFAULT_TEXT_STROKE };
 
 
@@ -448,13 +450,15 @@ export function createEffectLinesLayer(
   };
 }
 
-// Gradient layer (keim 2026-12-24): parameters only, a
-// horizontal two-color gradient filling rect (left edge
-// color -> right edge color; equal colors = solid fill).
-// The bitmap is regenerated from the spec at composite time
-// and never stored / uploaded. Panel composites keep their
-// alpha (no white underlay); a main (split-tree) panel
-// instead carries a white solid gradient layer at the
+// Fill layer (keim 2026-12-24 as gradient layer, renamed
+// 塗りレイヤー with solid / horizontal / vertical / radial
+// types 2026-12-25): parameters only, two colors filling
+// rect (start color -> end color; stored field names
+// leftColor / rightColor kept, fillType absent in stored
+// data = horizontal). Painted directly at composite time,
+// never stored as a bitmap / uploaded. Panel composites
+// keep their alpha (no white underlay); a main (split-tree)
+// panel instead carries a white solid fill layer at the
 // bottom, placed when the panel is generated, so it stays
 // opaque while standalone panels composite transparently.
 export type GradientLayer = LayerBase & {
@@ -462,6 +466,7 @@ export type GradientLayer = LayerBase & {
   rect: DrawBBox;
   leftColor: string;
   rightColor: string;
+  fillType?: FillType;
 };
 
 export function gradientSpecOf(layer: GradientLayer): DrawGradientSpec {
@@ -469,6 +474,7 @@ export function gradientSpecOf(layer: GradientLayer): DrawGradientSpec {
     rect: layer.rect,
     leftColor: layer.leftColor,
     rightColor: layer.rightColor,
+    fillType: layer.fillType ?? "horizontal",
   };
 }
 
@@ -477,7 +483,8 @@ export function createGradientLayer(
   leftColor: string,
   rightColor: string,
   idGen: IdGen = defaultIdGen,
-  name = "グラデーション",
+  name = "塗り",
+  fillType: FillType = "horizontal",
 ): GradientLayer {
   return {
     ...layerBase(idGen("layer"), name),
@@ -485,6 +492,7 @@ export function createGradientLayer(
     rect,
     leftColor,
     rightColor,
+    fillType,
   };
 }
 
@@ -502,6 +510,8 @@ export function createWhiteGradientLayer(
     "#ffffff",
     "#ffffff",
     idGen,
+    "塗り",
+    "solid",
   );
 }
 
@@ -754,6 +764,7 @@ export const DEFAULT_BALLOON_PARAMS: TextLayerParams = {
   text: "",
   fontSize: 32,
   writingMode: "vertical-rl",
+  align: "center",
   color: "#000000",
   fontFamily: "sans-serif",
   lineHeight: 1.4,
@@ -780,6 +791,7 @@ export function buildTextHtml(params: TextLayerParams): string {
   const body = escapeHtml(params.text).replace(/\n/g, "<br>");
   const style = [
     `writing-mode:${params.writingMode}`,
+    `text-align:${params.align ?? "center"}`,
     `font-size:${params.fontSize}px`,
     `color:${params.color}`,
     `font-family:${params.fontFamily}`,
@@ -798,8 +810,13 @@ export function createTextLayer(
   variant: TextLayerVariant = "balloon",
   stroke: TextStrokeSpec | null = null,
 ): TextLayer {
+  const textStroke =
+    variant === "text" ? (stroke ?? { ...DEFAULT_TEXT_STROKE }) : null;
   return {
     ...layerBase(idGen("layer"), name),
+    // Text border = layer outline effect (keim 2026-12-25):
+    // outside / threshold 128 / opacity 100 fixed.
+    outline: textOutlineEffect(textStroke),
     kind: "text",
     variant,
     params,
@@ -807,7 +824,7 @@ export function createTextLayer(
     rect,
     // Plain text layers never carry a background.
     balloon: variant === "text" ? null : balloon,
-    stroke: variant === "text" ? (stroke ?? { ...DEFAULT_TEXT_STROKE }) : null,
+    stroke: textStroke,
   };
 }
 
@@ -839,21 +856,37 @@ export function migrateDocument(doc: MangaDocument): MangaDocument {
       };
       return rest as Layer;
     }
+    if (layer.kind === "gradient") {
+      // Fill layer rename / types (keim 2026-12-25): stored
+      // data without fillType is the former horizontal
+      // gradient; the stored name follows the rename.
+      return {
+        ...layer,
+        name: layer.name === "グラデーション" ? "塗り" : layer.name,
+        fillType: layer.fillType ?? "horizontal",
+      };
+    }
     if (layer.kind !== "text") return layer;
     // Balloon / plain-text split (keim 2026-12-25): stored
     // layers without a variant are balloon layers; plain
     // text layers never carry a background and gain the
     // default glyph border when missing.
     const variant = layer.variant === "text" ? "text" : "balloon";
-    const normalized: TextLayer =
+    const textStroke =
       variant === "text"
-        ? {
-            ...layer,
-            variant,
-            balloon: null,
-            stroke: layer.stroke ?? { ...DEFAULT_TEXT_STROKE },
-          }
-        : { ...layer, variant };
+        ? (layer.stroke ?? { ...DEFAULT_TEXT_STROKE })
+        : null;
+    const normalized: TextLayer = {
+      ...layer,
+      variant,
+      params: { ...layer.params, align: layer.params.align ?? "center" },
+      balloon: variant === "text" ? null : layer.balloon,
+      stroke: textStroke,
+      // Text border integrated into the outline effect
+      // (keim 2026-12-25), fixed outside / 128 / 100.
+      outline:
+        variant === "text" ? textOutlineEffect(textStroke) : layer.outline,
+    };
     if (!normalized.balloon) return normalized;
     const legacy = (normalized.balloon as { padding?: unknown }).padding;
     if (typeof legacy !== "number") return normalized;

@@ -216,6 +216,16 @@ describe("text layer params -> HTML", () => {
     expect(txt.variant).toBe("text");
     expect(txt.balloon).toBeNull(); // background forced off
     expect(txt.stroke).toEqual({ color: "#ffffff", width: 6 });
+    // Border integrated into outline (outside/128/100 fixed).
+    expect(txt.outline).toEqual({
+      enabled: true,
+      position: "outside",
+      width: 6,
+      color: "#ffffff",
+      opacity: 100,
+      threshold: 128,
+    });
+    expect(DEFAULT_BALLOON_PARAMS.align).toBe("center");
   });
 
   it("withTextParams regenerates html and bumps version", () => {
@@ -1226,7 +1236,7 @@ describe("panel type three states (keim 2026-12-23)", () => {
   });
 });
 
-describe("gradient layer (keim 2026-12-24)", () => {
+describe("fill layer (keim 2026-12-24, renamed 2026-12-25)", () => {
   it("creates a two-color gradient layer; equal colors are solid", () => {
     const g = createGradientLayer(rect, "#ff0000", "#0000ff", seqIds());
     expect(g.kind).toBe("gradient");
@@ -1236,6 +1246,31 @@ describe("gradient layer (keim 2026-12-24)", () => {
     expect(isWhiteGradientLayer(g)).toBe(false);
     const solid = createGradientLayer(rect, "#ffffff", "#ffffff", seqIds());
     expect(isWhiteGradientLayer(solid)).toBe(true);
+    expect(g.name).toBe("塗り");
+    expect(g.fillType).toBe("horizontal");
+  });
+
+  it("migration reads stored gradient as horizontal fill, renames", () => {
+    const doc = createDocument("t", seqIds(), 123, {
+      width: 1700,
+      height: 2400,
+      template: "none",
+    });
+    const legacy = JSON.parse(JSON.stringify(doc));
+    legacy.pages[0].panels[0].layers = [
+      {
+        id: "l1", name: "グラデーション", visible: true,
+        blend: "source-over", alpha: 100, outline: null,
+        contentVersion: 1, kind: "gradient", rect,
+        leftColor: "#ff0000", rightColor: "#0000ff",
+      },
+    ];
+    const layer = migrateDocument(legacy).pages[0]!.panels[0]!.layers[0]!;
+    expect(layer.kind).toBe("gradient");
+    if (layer.kind === "gradient") {
+      expect(layer.name).toBe("塗り");
+      expect(layer.fillType).toBe("horizontal");
+    }
   });
 
   it("template main panels carry a white gradient underlay", () => {

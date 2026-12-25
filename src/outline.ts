@@ -36,6 +36,23 @@ export const DEFAULT_OUTLINE_EFFECT: LayerOutlineEffect = {
 
 export const OUTLINE_WIDTH_MAX = 64;
 
+// Text-layer border = the layer outline effect (keim
+// 2026-12-25 integration): outside, threshold 128, opacity
+// 100 fixed; only color / width come from the border spec.
+export function textOutlineEffect(
+  stroke: { color: string; width: number } | null | undefined,
+): LayerOutlineEffect | null {
+  if (!stroke || stroke.width <= 0) return null;
+  return {
+    enabled: true,
+    position: "outside",
+    width: stroke.width,
+    color: stroke.color,
+    opacity: 100,
+    threshold: 128,
+  };
+}
+
 const INF = 1e12;
 
 // Felzenszwalb & Huttenlocher 1D squared distance

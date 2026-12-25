@@ -17,6 +17,7 @@ import {
 import {
   OUTLINE_WIDTH_MAX,
   outlineBandRGBA,
+  textOutlineEffect,
   signedDistanceField,
   type LayerOutlineEffect,
 } from "./outline";
@@ -1827,7 +1828,12 @@ export function App() {
           visible: layer.visible,
           blend: layer.blend,
           alpha: layer.alpha,
-          outline: layer.outline ? { ...layer.outline } : null,
+          outline:
+            layer.variant === "text"
+              ? textOutlineEffect(layer.stroke)
+              : layer.outline
+                ? { ...layer.outline }
+                : null,
           contentVersion: layer.contentVersion,
           text: spec,
         });
@@ -2008,7 +2014,7 @@ export function App() {
           ];
           edited.push({
             id: origAny?.id ?? `layer-${Date.now().toString(36)}-${pid}`,
-            name: origAny?.name ?? "グラデーション",
+            name: origAny?.name ?? "塗り",
             visible: d.visible,
             blend: d.blend,
             alpha: d.alpha,
@@ -2023,6 +2029,7 @@ export function App() {
             },
             leftColor: spec.leftColor,
             rightColor: spec.rightColor,
+            fillType: spec.fillType ?? "horizontal",
           } satisfies GradientLayer);
           continue;
         }
@@ -2616,8 +2623,6 @@ export function App() {
   // rows carry the blend / alpha / visibility controls; the
   // separate プロパティ tool is gone).
   const setBlendPopupOpen = useProcessStore((s) => s.setBlendPopupOpen);
-  const setOutlinePopupOpen = useProcessStore((s) => s.setOutlinePopupOpen);
-  const setOutlineColorPickerOpen = useProcessStore((s) => s.setOutlineColorPickerOpen);
   const setAlphaPopupOpen = useProcessStore((s) => s.setAlphaPopupOpen);
   const setNewLayerPopupOpen = useProcessStore((s) => s.setNewLayerPopupOpen);
   const layerOpen = useProcessStore((s) => s.layerOpen);
@@ -4503,7 +4508,7 @@ export function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab, drawNatural, processBox]);
 
-  // After a canvas resize (layer cutout), the canvas
+  // After a canvas resize, the canvas
   // elements come back cleared at the new size: repaint
   // the active layer and the composites.
   useEffect(() => {
@@ -7213,7 +7218,7 @@ export function App() {
           layers.push({
             ...base,
             outline: null,
-            name: "グラデーション",
+            name: "塗り",
             kind: "gradient",
             rect: {
               minX: Math.min(...corners.map((c) => c.x)) - origin.x,
@@ -7223,6 +7228,7 @@ export function App() {
             },
             leftColor: spec.leftColor,
             rightColor: spec.rightColor,
+            fillType: spec.fillType ?? "horizontal",
           } satisfies GradientLayer);
           continue;
         }
@@ -7544,8 +7550,6 @@ export function App() {
     setColorPickerOpen(false);
     setDrawTypeOpen(false);
     setBlendPopupOpen(false);
-    setOutlinePopupOpen(false);
-    setOutlineColorPickerOpen(false);
     setAlphaPopupOpen(false);
     setNewLayerPopupOpen(false);
     setAutoSelectOpen(false);
@@ -7569,8 +7573,7 @@ export function App() {
       setDrawOpen(true);
     }
     // Re-measure the working size from the source even when
-    // the same image is reopened: outpaint / layer cutout
-    // may have resized it during the previous visit, and
+    // the same image is reopened: outpaint may have resized it during the previous visit, and
     // the identity check in the sizing effect would
     // otherwise keep the old size (keim 2026-12-14).
     if (!mangaEditRef.current) {
@@ -7607,8 +7610,6 @@ export function App() {
     setColorPickerOpen(false);
     setDrawTypeOpen(false);
     setBlendPopupOpen(false);
-    setOutlinePopupOpen(false);
-    setOutlineColorPickerOpen(false);
     setAlphaPopupOpen(false);
     setNewLayerPopupOpen(false);
     setMaskBlurPopupOpen(false);

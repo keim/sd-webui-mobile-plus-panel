@@ -96,9 +96,10 @@ export type ProcessPaneCtx = {
 export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
   // Which gradient end the color picker edits (keim
   // 2026-12-24); null = picker closed.
-  const [gradientColorTarget, setGradientColorTarget] = useState<
-    "left" | "right" | null
-  >(null);
+  // Type-specific layer cell popup (keim 2026-12-25):
+  // outline color/width, text settings, balloon text/kind,
+  // font size, effect sliders, fill start/end color.
+  const [layerCellPopup, setLayerCellPopup] = useState<string | null>(null);
   const [textColorTarget, setTextColorTarget] = useState<
     "text" | "stroke" | null
   >(null);
@@ -135,7 +136,6 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
     confirmDof,
     confirmFilter,
     cropAnchorButton,
-    cropCanvasToActiveLayer,
     cropRatioButton,
     deleteDrawLayer,
     doAutoSelect,
@@ -244,12 +244,8 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
   const layerDragId = useProcessStore((s) => s.layerDragId);
   const layerOpen = useProcessStore((s) => s.layerOpen);
   const newLayerPopupOpen = useProcessStore((s) => s.newLayerPopupOpen);
-  const layerParamOpen = useProcessStore((s) => s.layerParamOpen);
-  const setLayerParamOpen = useProcessStore((s) => s.setLayerParamOpen);
   const maskBlurPopupOpen = useProcessStore((s) => s.maskBlurPopupOpen);
   const mosaicBlockIdx = useProcessStore((s) => s.mosaicBlockIdx);
-  const outlineColorPickerOpen = useProcessStore((s) => s.outlineColorPickerOpen);
-  const outlinePopupOpen = useProcessStore((s) => s.outlinePopupOpen);
   const outpaintBand = useProcessStore((s) => s.outpaintBand);
   const outpaintDir = useProcessStore((s) => s.outpaintDir);
   const outpaintPreview = useProcessStore((s) => s.outpaintPreview);
@@ -283,8 +279,6 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
   const setMaskBlurChanging = useProcessStore((s) => s.setMaskBlurChanging);
   const setMaskBlurPopupOpen = useProcessStore((s) => s.setMaskBlurPopupOpen);
   const setMosaicBlockIdx = useProcessStore((s) => s.setMosaicBlockIdx);
-  const setOutlineColorPickerOpen = useProcessStore((s) => s.setOutlineColorPickerOpen);
-  const setOutlinePopupOpen = useProcessStore((s) => s.setOutlinePopupOpen);
   const setPanelMask = useProcessStore((s) => s.setPanelMask);
   const sizeAreaInsetPx = useProcessStore((s) => s.sizeAreaInsetPx);
   const tone = useProcessStore((s) => s.tone);
@@ -434,6 +428,107 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
     ...DEFAULT_OUTLINE_EFFECT,
     enabled: false,
   };
+  // Layer panel rework (keim 2026-12-25): row 2 from bottom
+  // is 表示/新規/複製/統合/マスク統合/削除; row 3 switches
+  // five cells by layer type. Popups stack above row 3.
+  const layerKind = activeText
+    ? activeText.variant === "text"
+      ? "text"
+      : "balloon"
+    : activeEffect
+      ? "effect"
+      : activeGradient
+        ? "fill"
+        : "normal";
+  const closeLayerPopups = () => {
+    setBlendPopupOpen(false);
+    setAlphaPopupOpen(false);
+    setLayerCellPopup(null);
+  };
+  const toggleLayerCellPopup = (name: string) => {
+    setBlendPopupOpen(false);
+    setAlphaPopupOpen(false);
+    setNewLayerPopupOpen(false);
+    setLayerCellPopup((v) => (v === name ? null : name));
+  };
+  const layerCell = (
+    label: string,
+    value: string,
+    aria: string,
+    onClick: () => void,
+    opts?: { pressed?: boolean; disabled?: boolean; swatch?: string },
+  ) => (
+    <button
+      type="button"
+      aria-label={aria}
+      aria-pressed={opts?.pressed}
+      disabled={opts?.disabled}
+      onClick={onClick}
+      className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 disabled:opacity-50"
+      style={{ minHeight: "3.25rem" }}
+    >
+      <span className="text-xs font-semibold leading-none">{label}</span>
+      {opts?.swatch ? (
+        <span
+          aria-hidden="true"
+          className="block h-4 w-8 border border-[var(--border)]"
+          style={{ backgroundColor: opts.swatch }}
+        />
+      ) : (
+        <span
+          className="whitespace-nowrap font-semibold leading-tight"
+          style={{ fontSize: "0.65rem" }}
+        >
+          {value}
+        </span>
+      )}
+    </button>
+  );
+  const blendCell = () =>
+    layerCell(
+      "合成",
+      DRAW_BLEND_MODES.find((m: any) => m.value === activeBlend)?.label ?? "通常",
+      "レイヤーの合成",
+      () => {
+        setAlphaPopupOpen(false);
+        setLayerCellPopup(null);
+        setNewLayerPopupOpen(false);
+        setBlendPopupOpen((v) => !v);
+      },
+      { pressed: blendPopupOpen },
+    );
+  const alphaCell = () =>
+    layerCell("アルファ", `${activeAlpha}%`, "レイヤーのアルファ", () => {
+      setBlendPopupOpen(false);
+      setLayerCellPopup(null);
+      setNewLayerPopupOpen(false);
+      setAlphaPopupOpen((v) => !v);
+    }, { pressed: alphaPopupOpen });
+  const alignLabel = (a: string) =>
+    a === "left" ? "左寄せ" : a === "right" ? "右寄せ" : a === "justify" ? "均等" : "中央寄せ";
+  const cycleAlign = () => {
+    if (!activeText) return;
+    const order = ["left", "center", "right", "justify"] as const;
+    const cur = activeText.params.align ?? "center";
+    const next = order[(order.indexOf(cur) + 1) % order.length] as (typeof order)[number];
+    updateActiveTextLayer({ params: { ...activeText.params, align: next } });
+  };
+  const alignCell = () =>
+    layerCell(
+      "寄せ",
+      alignLabel(activeText?.params.align ?? "center"),
+      "テキストの寄せ",
+      cycleAlign,
+    );
+  const sizeCell = () =>
+    layerCell(
+      "サイズ",
+      `${activeText?.params.fontSize ?? 0}px`,
+      "テキストのサイズ",
+      () => toggleLayerCellPopup("size"),
+      { pressed: layerCellPopup === "size" },
+    );
+
   const activeBlendStyle = {
     opacity: activeAlpha / 100,
     mixBlendMode: (activeBlend === "source-over"
@@ -1275,9 +1370,9 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                     bottom edge so an open tool popup never
                     covers it. Each entry is its own floating
                     button with a small vertical gap: on top a
-                    round "+" button (its own outline is the
-                    circle, the same size as a thumbnail)
-                    that adds a new layer; below it, one
+                    round "+" button that opens the new-layer
+                    kind popup to its left and toggles to "-"
+                    while open (keim 2026-12-25); below it, one
                     button per layer (top layer first,
                     mirroring the layer panel) whose face is
                     the layer's thumbnail as a rounded
@@ -1303,29 +1398,78 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                     bottom: "calc(4px + 53px)",
                   }}
                 >
-                  <button
-                    type="button"
-                    aria-label="新規レイヤー"
-                    disabled={drawLayers.length >= DRAW_LAYER_MAX}
-                    onPointerDown={(e) => e.stopPropagation()}
-                    onClick={() => addDrawLayer()}
-                    className="flex shrink-0 items-center justify-center rounded-full border border-[var(--border)] bg-[var(--surface)]"
-                    style={{
-                      width: "2.25rem",
-                      height: "2.25rem",
-                      minHeight: "2.25rem",
-                      padding: 0,
-                      boxShadow: "0 1px 4px rgba(0, 0, 0, 0.3)",
-                      opacity:
-                        drawLayers.length >= DRAW_LAYER_MAX
-                          ? 0.4
-                          : undefined,
-                    }}
-                  >
-                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" aria-hidden="true">
-                      <path d="M12 5v14M5 12h14" />
-                    </svg>
-                  </button>
+                  <div className="relative shrink-0">
+                    {newLayerPopupOpen && (
+                      <div
+                        role="group"
+                        aria-label="新規レイヤーの種類"
+                        className="absolute top-0 z-30 flex border border-[var(--border)] bg-[var(--surface)] shadow-lg"
+                        style={{ right: "calc(100% + 0.5rem)" }}
+                      >
+                        {(
+                          [
+                            ["ノーマル", "ノーマルレイヤーを追加", () => addDrawLayer(), "M4 7h16M4 12h16M4 17h16"],
+                            ["吹き出し", "吹き出しレイヤーを追加", () => addTextDrawLayer("balloon"), "M21 12a8 8 0 1 1-3-6.2L21 5l-1 3.2c.6 1.1 1 2.4 1 3.8Z"],
+                            ["テキスト", "テキストレイヤーを追加", () => addTextDrawLayer("text"), "M5 5h14M12 5v14"],
+                            ["効果線", "効果線レイヤーを追加", () => addEffectDrawLayer(), "M12 3v4M12 17v4M3 12h4M17 12h4M5.6 5.6l2.8 2.8M15.6 15.6l2.8 2.8M18.4 5.6l-2.8 2.8M8.4 15.6l-2.8 2.8"],
+                            ["塗り", "塗りレイヤーを追加", () => addGradientDrawLayer(), "M4 20h16M6 16l8-11 4 5-3 6H6Z"],
+                          ] as const
+                        ).map(([label, aria, add, path]) => (
+                          <button
+                            key={label}
+                            type="button"
+                            aria-label={aria}
+                            disabled={drawLayers.length >= DRAW_LAYER_MAX}
+                            onPointerDown={(e) => e.stopPropagation()}
+                            onClick={() => {
+                              add();
+                              setNewLayerPopupOpen(false);
+                            }}
+                            className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 text-[10px] font-semibold whitespace-nowrap disabled:opacity-50"
+                            style={{ minHeight: "3.25rem", minWidth: "3.5rem" }}
+                          >
+                            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                              <path d={path} />
+                            </svg>
+                            {label}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                    <button
+                      type="button"
+                      aria-label="新規レイヤー"
+                      aria-expanded={newLayerPopupOpen}
+                      disabled={drawLayers.length >= DRAW_LAYER_MAX && !newLayerPopupOpen}
+                      onPointerDown={(e) => e.stopPropagation()}
+                      onClick={() => {
+                        setBlendPopupOpen(false);
+                        setAlphaPopupOpen(false);
+                        setLayerCellPopup(null);
+                        setNewLayerPopupOpen((v) => !v);
+                      }}
+                      className="flex shrink-0 items-center justify-center rounded-full border border-[var(--border)] bg-[var(--surface)]"
+                      style={{
+                        width: "2.25rem",
+                        height: "2.25rem",
+                        minHeight: "2.25rem",
+                        padding: 0,
+                        boxShadow: "0 1px 4px rgba(0, 0, 0, 0.3)",
+                        opacity:
+                          drawLayers.length >= DRAW_LAYER_MAX && !newLayerPopupOpen
+                            ? 0.4
+                            : undefined,
+                      }}
+                    >
+                      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" aria-hidden="true">
+                        {newLayerPopupOpen ? (
+                          <path d="M5 12h14" />
+                        ) : (
+                          <path d="M12 5v14M5 12h14" />
+                        )}
+                      </svg>
+                    </button>
+                  </div>
                   {drawLayers
                     .map((layer, orderIdx) => ({ layer, orderIdx }))
                     .reverse()
@@ -1401,7 +1545,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                           ) : null}
                           {(layer.text || layer.effect || layer.gradient) && (
                             <span
-                              data-layer-kind-badge={layer.text ? (layer.text.variant === "text" ? "TXT" : "BAL") : layer.effect ? "EFF" : "GRD"}
+                              data-layer-kind-badge={layer.text ? (layer.text.variant === "text" ? "TXT" : "BAL") : layer.effect ? "EFF" : "FIL"}
                               aria-hidden="true"
                               style={{
                                 position: "absolute",
@@ -1415,7 +1559,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                                 color: "var(--accent-text)",
                               }}
                             >
-                              {layer.text ? (layer.text.variant === "text" ? "TXT" : "BAL") : layer.effect ? "EFF" : "GRD"}
+                              {layer.text ? (layer.text.variant === "text" ? "TXT" : "BAL") : layer.effect ? "EFF" : "FIL"}
                             </span>
                           )}
                         </button>
@@ -2593,22 +2737,11 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
               )}
               {layerOpen && (
                 <>
-                {/* The layer tool (keim 2026-12-06 rework):
-                    no layer list and no modal backdrop.
-                    The pane shows the thumbnail rail (right
-                    edge, as with the other tools), the former
-                    property panel as a popup above the action
-                    row, and the 4-button action row in the
-                    usual panel slot. The property panel is
-                    5/6 wide and left-aligned so the rail
-                    thumbnails stay visible beside it; its
-                    popups stack above it at the same width.
-                    Five equal buttons (keim 2026-12-19):
-                    visibility / blend / outline / alpha /
-                    type. Alpha is a numeric button opening
-                    a slider popup; type is normal / text
-                    (manga phase 3). All act on the active
-                    layer. */}
+                {/* Layer panel rework (keim 2026-12-25):
+                    row 3 (bottom 7.75rem) switches five cells
+                    by layer type; row 2 (bottom 4.25rem) is
+                    表示/新規/複製/統合/マスク統合/削除.
+                    Cell popups stack above row 3. */}
                 {blendPopupOpen && (
                   <div
                     className="absolute z-30 border border-[var(--border)] bg-[var(--surface)]"
@@ -2642,56 +2775,181 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                     </div>
                   </div>
                 )}
-                {outlinePopupOpen && !activeEffect && !activeGradient && (
+                {alphaPopupOpen && (
                   <div
                     className="absolute z-30 border border-[var(--border)] bg-[var(--surface)] px-2 py-1"
                     role="group"
-                    aria-label="輪郭線効果"
+                    aria-label="アルファの調整"
                     style={{ bottom: "11.25rem", left: 0, width: "calc(100% * 5 / 6)" }}
                   >
-                    <div
-                      className="grid items-center gap-1"
-                      style={{ gridTemplateColumns: "3.5rem 1fr 1fr 1fr" }}
-                    >
+                    <div className="grid items-center gap-1" style={{ gridTemplateColumns: "5.5rem 1fr" }}>
+                      <span className="text-xs font-semibold">アルファ {activeAlpha}%</span>
+                      <input
+                        type="range" min={0} max={100} step={1}
+                        aria-label="レイヤーのアルファ値"
+                        value={activeAlpha}
+                        onChange={(e) => setDrawLayerAlpha(activeDrawLayerId, Number(e.target.value))}
+                        className="w-full"
+                        style={{ height: "1.25rem", minHeight: "1.25rem", padding: 0, margin: 0 }}
+                      />
+                    </div>
+                  </div>
+                )}
+                {layerCellPopup === "outlineWidth" && (
+                  <div className="absolute z-30 border border-[var(--border)] bg-[var(--surface)] px-2 py-1" role="group" aria-label="輪郭太さの調整" style={{ bottom: "11.25rem", left: 0, width: "calc(100% * 5 / 6)" }}>
+                    <div className="grid items-center gap-1" style={{ gridTemplateColumns: "5.5rem 1fr" }}>
+                      <span className="text-xs font-semibold">輪郭太さ {activeOutline.width}px</span>
+                      <input
+                        type="range" min={0.5} max={64} step={0.5}
+                        aria-label="輪郭線の太さ"
+                        value={activeOutline.width}
+                        onChange={(e) => updateOutlineEffect({ width: Number(e.target.value) })}
+                        className="w-full"
+                        style={{ height: "1.25rem", minHeight: "1.25rem", padding: 0, margin: 0 }}
+                      />
+                    </div>
+                  </div>
+                )}
+                {layerCellPopup === "outlineColor" && (
+                  <div className="absolute z-30 border border-[var(--border)] bg-[var(--surface)] px-2 py-1" role="group" aria-label="輪郭色の選択" style={{ bottom: "11.25rem", left: 0, width: "calc(100% * 5 / 6)" }}>
+                    <div className="grid items-center gap-1" style={{ gridTemplateColumns: "5.5rem 1fr 1fr" }}>
+                      <span className="text-xs font-semibold">輪郭色</span>
+                      <button type="button" aria-label="輪郭線の色：黒" aria-pressed={activeOutline.color === "#000000"} onClick={() => updateOutlineEffect({ color: "#000000" })} className="flex items-center justify-center px-1 py-0" style={{ minHeight: "2.25rem" }}>
+                        <span aria-hidden="true" className="block h-5 w-8 border border-[var(--border)]" style={{ backgroundColor: "#000000" }} />
+                      </button>
+                      <button type="button" aria-label="輪郭線の色：白" aria-pressed={activeOutline.color === "#ffffff"} onClick={() => updateOutlineEffect({ color: "#ffffff" })} className="flex items-center justify-center px-1 py-0" style={{ minHeight: "2.25rem" }}>
+                        <span aria-hidden="true" className="block h-5 w-8 border border-[var(--border)]" style={{ backgroundColor: "#ffffff" }} />
+                      </button>
+                    </div>
+                    <HexColorPicker color={activeOutline.color} onChange={(color) => updateOutlineEffect({ color })} style={{ width: "100%", height: 140 }} />
+                  </div>
+                )}
+                {layerCellPopup === "size" && activeText && (
+                  <div className="absolute z-30 border border-[var(--border)] bg-[var(--surface)] px-2 py-1" role="group" aria-label="サイズの調整" style={{ bottom: "11.25rem", left: 0, width: "calc(100% * 5 / 6)" }}>
+                    <div className="grid items-center gap-1" style={{ gridTemplateColumns: "5.5rem 1fr" }}>
+                      <span className="text-xs font-semibold">サイズ {activeText.params.fontSize}px</span>
+                      <input
+                        type="range" min={12} max={96} step={1}
+                        aria-label="テキストの文字サイズ"
+                        value={activeText.params.fontSize}
+                        onChange={(e) => updateActiveTextLayer({ params: { ...activeText.params, fontSize: Number(e.target.value) } })}
+                        className="w-full"
+                        style={{ height: "1.25rem", minHeight: "1.25rem", padding: 0, margin: 0 }}
+                      />
+                    </div>
+                  </div>
+                )}
+                {layerCellPopup === "textSettings" && activeText && (
+                  <div
+                    className="absolute z-30 border border-[var(--border)] bg-[var(--surface)] px-2 py-2"
+                    role="group"
+                    aria-label="テキスト設定"
+                    style={{ bottom: "11.25rem", left: 0, width: "calc(100% * 5 / 6)" }}
+                    onPointerDownCapture={(e) => {
+                      if ((e.target as HTMLElement).closest("textarea")) return;
+                      const a = document.activeElement;
+                      if (a instanceof HTMLTextAreaElement) a.blur();
+                    }}
+                  >
+                    <div className="grid gap-1">
+                      <textarea
+                        aria-label="テキストレイヤーの文字列"
+                        value={activeText.params.text}
+                        rows={2}
+                        onChange={(e) => updateActiveTextLayer({ params: { ...activeText.params, text: e.target.value } })}
+                        className="w-full border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-sm text-[var(--text)]"
+                      />
                       <button
                         type="button"
-                        aria-label="輪郭線の有効切替"
-                        aria-pressed={activeOutline.enabled}
-                        onClick={() =>
-                          updateOutlineEffect({
-                            enabled: !activeOutline.enabled,
-                          })
-                        }
-                        className="flex items-center justify-center px-1 py-0 text-xs font-semibold"
-                        style={{
-                          minHeight: "2.25rem",
-                          backgroundColor: activeOutline.enabled
-                            ? "var(--surface-alt)"
-                            : undefined,
-                        }}
+                        aria-label="縦書き横書き切替"
+                        aria-pressed={activeText.params.writingMode === "vertical-rl"}
+                        onClick={() => updateActiveTextLayer({ params: { ...activeText.params, writingMode: activeText.params.writingMode === "vertical-rl" ? "horizontal-tb" : "vertical-rl" } })}
+                        className="border border-[var(--border)] px-1 text-xs font-semibold"
+                        style={{ minHeight: "2.25rem" }}
                       >
-                        {activeOutline.enabled ? "ON" : "OFF"}
+                        方向：{activeText.params.writingMode === "vertical-rl" ? "縦書き" : "横書き"}
                       </button>
+                      <div className="grid items-center gap-1" style={{ gridTemplateColumns: "5.5rem 1fr" }}>
+                        <span className="text-xs font-semibold">境界線 {activeText.stroke?.width ?? 0}px</span>
+                        <input
+                          type="range" min={0} max={24} step={1}
+                          aria-label="テキストの境界線の太さ"
+                          value={activeText.stroke?.width ?? 0}
+                          onChange={(e) => updateActiveTextLayer({ stroke: { color: activeText.stroke?.color ?? "#ffffff", width: Number(e.target.value) } })}
+                          className="w-full"
+                          style={{ height: "1.25rem", minHeight: "1.25rem", padding: 0, margin: 0 }}
+                        />
+                      </div>
+                      <div className="flex items-center gap-1">
+                        <button type="button" aria-label="テキスト色" aria-expanded={textColorTarget === "text"} onClick={() => setTextColorTarget((v) => (v === "text" ? null : "text"))} className="flex flex-1 items-center justify-center gap-1 border border-[var(--border)] px-1 text-xs font-semibold" style={{ minHeight: "2.25rem" }}>
+                          テキスト色
+                          <span aria-hidden="true" className="block h-5 w-8 border border-[var(--border)]" style={{ backgroundColor: activeText.params.color }} />
+                        </button>
+                        <button type="button" aria-label="境界線色" aria-expanded={textColorTarget === "stroke"} onClick={() => setTextColorTarget((v) => (v === "stroke" ? null : "stroke"))} className="flex flex-1 items-center justify-center gap-1 border border-[var(--border)] px-1 text-xs font-semibold" style={{ minHeight: "2.25rem" }}>
+                          境界色
+                          <span aria-hidden="true" className="block h-5 w-8 border border-[var(--border)]" style={{ backgroundColor: activeText.stroke?.color ?? "#ffffff" }} />
+                        </button>
+                      </div>
+                      {textColorTarget && (
+                        <HexColorPicker
+                          color={textColorTarget === "text" ? activeText.params.color : (activeText.stroke?.color ?? "#ffffff")}
+                          onChange={(color) =>
+                            textColorTarget === "text"
+                              ? updateActiveTextLayer({ params: { ...activeText.params, color } })
+                              : updateActiveTextLayer({ stroke: { color, width: activeText.stroke?.width ?? 6 } })
+                          }
+                          style={{ width: "100%", height: 140 }}
+                        />
+                      )}
+                    </div>
+                  </div>
+                )}
+                {layerCellPopup === "balloonText" && activeText && (
+                  <div className="absolute z-30 border border-[var(--border)] bg-[var(--surface)] px-2 py-2" role="group" aria-label="吹き出しテキスト" style={{ bottom: "11.25rem", left: 0, width: "calc(100% * 5 / 6)" }}>
+                    <textarea
+                      aria-label="テキストレイヤーの文字列"
+                      value={activeText.params.text}
+                      rows={2}
+                      onChange={(e) => updateActiveTextLayer({ params: { ...activeText.params, text: e.target.value } })}
+                      className="w-full border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-sm text-[var(--text)]"
+                    />
+                  </div>
+                )}
+                {layerCellPopup === "balloonKind" && activeText && (
+                  <div className="absolute z-30 border border-[var(--border)] bg-[var(--surface)]" role="group" aria-label="バルーン種類の選択" style={{ bottom: "11.25rem", left: 0, width: "calc(100% * 5 / 6)" }}>
+                    <div className="grid grid-cols-5">
                       {(
                         [
-                          ["outside", "外側"],
-                          ["inside", "内側"],
-                          ["center", "中心"],
+                          ["normal", "通常"],
+                          ["cloud", "雲"],
+                          ["jagged", "ギザ"],
+                          ["rect", "四角"],
+                          ["none", "なし"],
                         ] as const
                       ).map(([value, label]) => (
                         <button
                           key={value}
                           type="button"
-                          aria-label={`輪郭線の位置：${label}`}
-                          aria-pressed={activeOutline.position === value}
-                          onClick={() =>
-                            updateOutlineEffect({ position: value })
-                          }
+                          aria-label={`バルーン${label}`}
+                          aria-pressed={(activeText.balloon?.shape ?? "none") === value}
+                          onClick={() => {
+                            updateActiveTextLayer({
+                              balloon:
+                                value === "none"
+                                  ? null
+                                  : {
+                                      shape: value,
+                                      tail: activeText.balloon?.tail ?? null,
+                                      fill: activeText.balloon?.fill ?? "#ffffff",
+                                    },
+                            });
+                            setLayerCellPopup(null);
+                          }}
                           className="flex items-center justify-center px-1 py-0 text-xs font-semibold"
                           style={{
-                            minHeight: "2.25rem",
+                            minHeight: "2.5rem",
                             backgroundColor:
-                              activeOutline.position === value
+                              (activeText.balloon?.shape ?? "none") === value
                                 ? "var(--surface-alt)"
                                 : undefined,
                           }}
@@ -2700,562 +2958,50 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                         </button>
                       ))}
                     </div>
-                    <div
-                      className="grid items-center gap-1"
-                      style={{ gridTemplateColumns: "5.5rem 1fr" }}
-                    >
-                      <span className="text-xs font-semibold">
-                        太さ {activeOutline.width}px
-                      </span>
-                      <input
-                        type="range"
-                        min={0.5}
-                        max={64}
-                        step={0.5}
-                        aria-label="輪郭線の太さ"
-                        value={activeOutline.width}
-                        onChange={(e) =>
-                          updateOutlineEffect({
-                            width: Number(e.target.value),
-                          })
-                        }
-                        className="w-full"
-                        style={{ height: "1.25rem", minHeight: "1.25rem", padding: 0, margin: 0 }}
-                      />
-                    </div>
-                    <div
-                      className="grid items-center gap-1"
-                      style={{ gridTemplateColumns: "5.5rem 1fr 1fr 1fr" }}
-                    >
-                      <span className="text-xs font-semibold">色</span>
-                      <button
-                        type="button"
-                        aria-label="輪郭線の色：黒"
-                        aria-pressed={activeOutline.color === "#000000"}
-                        onClick={() =>
-                          updateOutlineEffect({ color: "#000000" })
-                        }
-                        className="flex items-center justify-center px-1 py-0"
-                        style={{ minHeight: "2.25rem" }}
-                      >
-                        <span
-                          aria-hidden="true"
-                          className="block h-5 w-8 border border-[var(--border)]"
-                          style={{ backgroundColor: "#000000" }}
-                        />
-                      </button>
-                      <button
-                        type="button"
-                        aria-label="輪郭線の色：白"
-                        aria-pressed={activeOutline.color === "#ffffff"}
-                        onClick={() =>
-                          updateOutlineEffect({ color: "#ffffff" })
-                        }
-                        className="flex items-center justify-center px-1 py-0"
-                        style={{ minHeight: "2.25rem" }}
-                      >
-                        <span
-                          aria-hidden="true"
-                          className="block h-5 w-8 border border-[var(--border)]"
-                          style={{ backgroundColor: "#ffffff" }}
-                        />
-                      </button>
-                      <button
-                        type="button"
-                        aria-label="輪郭線の色：カスタム"
-                        aria-expanded={outlineColorPickerOpen}
-                        onClick={() =>
-                          setOutlineColorPickerOpen((v) => !v)
-                        }
-                        className="flex items-center justify-center px-1 py-0"
-                        style={{ minHeight: "2.25rem" }}
-                      >
-                        <span
-                          aria-hidden="true"
-                          className="block h-5 w-8 border border-[var(--border)]"
-                          style={{ backgroundColor: activeOutline.color }}
-                        />
-                      </button>
-                    </div>
-                    {outlineColorPickerOpen && (
-                      <HexColorPicker
-                        color={activeOutline.color}
-                        onChange={(color) =>
-                          updateOutlineEffect({ color })
-                        }
-                        style={{ width: "100%", height: 140 }}
-                      />
-                    )}
-                    <div
-                      className="grid items-center gap-1"
-                      style={{ gridTemplateColumns: "5.5rem 1fr" }}
-                    >
-                      <span className="text-xs font-semibold">
-                        不透明度 {activeOutline.opacity}%
-                      </span>
-                      <input
-                        type="range"
-                        min={0}
-                        max={100}
-                        step={1}
-                        aria-label="輪郭線の不透明度"
-                        value={activeOutline.opacity}
-                        onChange={(e) =>
-                          updateOutlineEffect({
-                            opacity: Number(e.target.value),
-                          })
-                        }
-                        className="w-full"
-                        style={{ height: "1.25rem", minHeight: "1.25rem", padding: 0, margin: 0 }}
-                      />
-                    </div>
-                    <div
-                      className="grid items-center gap-1"
-                      style={{ gridTemplateColumns: "5.5rem 1fr" }}
-                    >
-                      <span className="text-xs font-semibold">
-                        閾値 {activeOutline.threshold}
-                      </span>
-                      <input
-                        type="range"
-                        min={1}
-                        max={255}
-                        step={1}
-                        aria-label="輪郭線の閾値"
-                        value={activeOutline.threshold}
-                        onChange={(e) =>
-                          updateOutlineEffect({
-                            threshold: Number(e.target.value),
-                          })
-                        }
-                        className="w-full"
-                        style={{ height: "1.25rem", minHeight: "1.25rem", padding: 0, margin: 0 }}
-                      />
-                    </div>
                   </div>
                 )}
-                {alphaPopupOpen && (
-                  <div
-                    className="absolute z-30 border border-[var(--border)] bg-[var(--surface)] px-2 py-1"
-                    role="group"
-                    aria-label="アルファの調整"
-                    style={{ bottom: "11.25rem", left: 0, width: "calc(100% * 5 / 6)" }}
-                  >
-                    <div
-                      className="grid items-center gap-1"
-                      style={{ gridTemplateColumns: "5.5rem 1fr" }}
-                    >
-                      <span className="text-xs font-semibold">
-                        アルファ {activeAlpha}%
-                      </span>
-                      <input
-                        type="range"
-                        min={0}
-                        max={100}
-                        step={1}
-                        aria-label="レイヤーのアルファ値"
-                        value={activeAlpha}
-                        onChange={(e) =>
-                          setDrawLayerAlpha(activeDrawLayerId, Number(e.target.value))
-                        }
-                        className="w-full"
-                        style={{ height: "1.25rem", minHeight: "1.25rem", padding: 0, margin: 0 }}
-                      />
-                    </div>
-                  </div>
-                )}
-                {/* Parameter editing is separate from new-layer
-                    creation, switching by the current layer
-                    type; visibility toggles from the
-                    設定 cell (keim 2026-12-25). Normal
-                    layers have no parameters, so nothing
-                    shows. Blend / outline / alpha popups
-                    overlay this panel. */}
-                {layerParamOpen && (activeText || activeEffect || activeGradient) && (
-                  <div
-                    className="absolute z-20 border border-[var(--border)] bg-[var(--surface)]"
-                    role="group"
-                    aria-label="レイヤーパラメータ"
-                    style={{ bottom: "11.25rem", left: 0, width: "calc(100% * 5 / 6)" }}
-                  >
-                    {activeEffect && (
-                      <div className="grid gap-1 px-2 py-2">
-                        <div className="flex items-center gap-1">
-                          <button
-                            type="button"
-                            aria-label="集中線"
-                            aria-pressed={activeEffect.effect === "concentration"}
-                            onClick={() => updateActiveEffectLayer({ effect: "concentration" })}
-                            className="flex-1 border border-[var(--border)] px-1 text-xs font-semibold"
-                            style={{ minHeight: "2.25rem", backgroundColor: activeEffect.effect === "concentration" ? "var(--surface-alt)" : undefined }}
-                          >
-                            集中線
-                          </button>
-                          <button
-                            type="button"
-                            aria-label="スピード線"
-                            aria-pressed={activeEffect.effect === "speed"}
-                            onClick={() => updateActiveEffectLayer({ effect: "speed" })}
-                            className="flex-1 border border-[var(--border)] px-1 text-xs font-semibold"
-                            style={{ minHeight: "2.25rem", backgroundColor: activeEffect.effect === "speed" ? "var(--surface-alt)" : undefined }}
-                          >
-                            スピード線
-                          </button>
-                        </div>
-                        <div className="grid items-center gap-1" style={{ gridTemplateColumns: "5.5rem 1fr" }}>
-                          <span className="text-xs font-semibold">密度 {activeEffect.density}</span>
-                          <input
-                            type="range" min={10} max={200} step={2}
-                            aria-label="効果線の密度"
-                            value={activeEffect.density}
-                            onChange={(e) => updateActiveEffectLayer({ density: Number(e.target.value) })}
-                            className="w-full"
-                            style={{ height: "1.25rem", minHeight: "1.25rem", padding: 0, margin: 0 }}
-                          />
-                        </div>
-                        {activeEffect.effect === "concentration" && (
-                          <div className="grid items-center gap-1" style={{ gridTemplateColumns: "5.5rem 1fr" }}>
-                            <span className="text-xs font-semibold">内径 {activeEffect.innerRadius}px</span>
-                            <input
-                              type="range" min={0} max={500} step={10}
-                              aria-label="集中線の内径"
-                              value={activeEffect.innerRadius}
-                              onChange={(e) => updateActiveEffectLayer({ innerRadius: Number(e.target.value) })}
-                              className="w-full"
-                              style={{ height: "1.25rem", minHeight: "1.25rem", padding: 0, margin: 0 }}
-                            />
-                          </div>
-                        )}
-                        <div className="grid items-center gap-1" style={{ gridTemplateColumns: "5.5rem 1fr" }}>
-                          <span className="text-xs font-semibold">太さ {activeEffect.lineWidth}px</span>
-                          <input
-                            type="range" min={1} max={10} step={0.5}
-                            aria-label="効果線の太さ"
-                            value={activeEffect.lineWidth}
-                            onChange={(e) => updateActiveEffectLayer({ lineWidth: Number(e.target.value) })}
-                            className="w-full"
-                            style={{ height: "1.25rem", minHeight: "1.25rem", padding: 0, margin: 0 }}
-                          />
-                        </div>
+                {layerCellPopup === "effectSliders" && activeEffect && (
+                  <div className="absolute z-30 border border-[var(--border)] bg-[var(--surface)] px-2 py-1" role="group" aria-label="効果線の調整" style={{ bottom: "11.25rem", left: 0, width: "calc(100% * 5 / 6)" }}>
+                    <div className="grid gap-1">
+                      <div className="grid items-center gap-1" style={{ gridTemplateColumns: "5.5rem 1fr" }}>
+                        <span className="text-xs font-semibold">密度 {activeEffect.density}</span>
+                        <input type="range" min={10} max={200} step={2} aria-label="効果線の密度" value={activeEffect.density} onChange={(e) => updateActiveEffectLayer({ density: Number(e.target.value) })} className="w-full" style={{ height: "1.25rem", minHeight: "1.25rem", padding: 0, margin: 0 }} />
                       </div>
-                    )}
-                    {activeGradient && (
-                      <div className="grid gap-1 px-2 py-2">
-                        <div
-                          aria-hidden="true"
-                          className="h-6 w-full border border-[var(--border)]"
-                          style={{
-                            background: `linear-gradient(to right, ${activeGradient.leftColor}, ${activeGradient.rightColor})`,
-                          }}
-                        />
-                        <div className="flex items-center gap-1">
-                          <button
-                            type="button"
-                            aria-label="グラデーション左端色"
-                            aria-expanded={gradientColorTarget === "left"}
-                            onClick={() =>
-                              setGradientColorTarget((v) =>
-                                v === "left" ? null : "left",
-                              )
-                            }
-                            className="flex flex-1 items-center justify-center gap-1 border border-[var(--border)] px-1 text-xs font-semibold"
-                            style={{ minHeight: "2.25rem" }}
-                          >
-                            左端
-                            <span
-                              aria-hidden="true"
-                              className="block h-5 w-8 border border-[var(--border)]"
-                              style={{ backgroundColor: activeGradient.leftColor }}
-                            />
-                          </button>
-                          <button
-                            type="button"
-                            aria-label="グラデーション右端色"
-                            aria-expanded={gradientColorTarget === "right"}
-                            onClick={() =>
-                              setGradientColorTarget((v) =>
-                                v === "right" ? null : "right",
-                              )
-                            }
-                            className="flex flex-1 items-center justify-center gap-1 border border-[var(--border)] px-1 text-xs font-semibold"
-                            style={{ minHeight: "2.25rem" }}
-                          >
-                            右端
-                            <span
-                              aria-hidden="true"
-                              className="block h-5 w-8 border border-[var(--border)]"
-                              style={{ backgroundColor: activeGradient.rightColor }}
-                            />
-                          </button>
-                        </div>
-                        {gradientColorTarget && (
-                          <HexColorPicker
-                            color={
-                              gradientColorTarget === "left"
-                                ? activeGradient.leftColor
-                                : activeGradient.rightColor
-                            }
-                            onChange={(color) =>
-                              updateActiveGradientLayer(
-                                gradientColorTarget === "left"
-                                  ? { leftColor: color }
-                                  : { rightColor: color },
-                              )
-                            }
-                            style={{ width: "100%", height: 140 }}
-                          />
-                        )}
+                      <div className="grid items-center gap-1" style={{ gridTemplateColumns: "5.5rem 1fr" }}>
+                        <span className="text-xs font-semibold">太さ {activeEffect.lineWidth}px</span>
+                        <input type="range" min={1} max={10} step={0.5} aria-label="効果線の太さ" value={activeEffect.lineWidth} onChange={(e) => updateActiveEffectLayer({ lineWidth: Number(e.target.value) })} className="w-full" style={{ height: "1.25rem", minHeight: "1.25rem", padding: 0, margin: 0 }} />
                       </div>
-                    )}
-                    {activeText && (
-                      <div
-                        className="grid gap-1 px-2 py-2"
-                        onPointerDownCapture={(e) => {
-                          // Touching a slider/button must blur the
-                          // text input for good (keim 2026-12-21):
-                          // Android range drags do not blur it, so
-                          // the software keyboard kept returning
-                          // after the slider drop. Refocus is by
-                          // explicit tap on the textarea only.
-                          if ((e.target as HTMLElement).closest("textarea")) return;
-                          const a = document.activeElement;
-                          if (a instanceof HTMLTextAreaElement) a.blur();
-                        }}
-                      >
-                        <textarea
-                          aria-label="テキストレイヤーの文字列"
-                          value={activeText.params.text}
-                          rows={2}
-                          onChange={(e) =>
-                            updateActiveTextLayer({
-                              params: { ...activeText.params, text: e.target.value },
-                            })
-                          }
-                          className="w-full border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-sm text-[var(--text)]"
-                        />
-                        <div className="grid items-center gap-1" style={{ gridTemplateColumns: "5.5rem 1fr" }}>
-                          <span className="text-xs font-semibold">文字 {activeText.params.fontSize}px</span>
-                          <input
-                            type="range" min={12} max={96} step={1}
-                            aria-label="テキストの文字サイズ"
-                            value={activeText.params.fontSize}
-                            onChange={(e) =>
-                              updateActiveTextLayer({
-                                params: { ...activeText.params, fontSize: Number(e.target.value) },
-                              })
-                            }
-                            className="w-full"
-                            style={{ height: "1.25rem", minHeight: "1.25rem", padding: 0, margin: 0 }}
-                          />
-                        </div>
-                        <div className="flex items-center gap-1">
-                          {/* Writing-mode toggle (keim 2026-12-25):
-                              one button flips vertical/horizontal
-                              for both balloon and text layers. */}
-                          <button
-                            type="button"
-                            aria-label="縦書き横書き切替"
-                            aria-pressed={activeText.params.writingMode === "vertical-rl"}
-                            onClick={() =>
-                              updateActiveTextLayer({
-                                params: {
-                                  ...activeText.params,
-                                  writingMode:
-                                    activeText.params.writingMode === "vertical-rl"
-                                      ? "horizontal-tb"
-                                      : "vertical-rl",
-                                },
-                              })
-                            }
-                            className="flex-1 border border-[var(--border)] px-1 text-xs font-semibold"
-                            style={{ minHeight: "2.25rem" }}
-                          >
-                            {activeText.params.writingMode === "vertical-rl" ? "縦書き" : "横書き"}
-                          </button>
-                          {activeText.variant !== "text" && (
-                            <select
-                              aria-label="バルーン形状"
-                              value={activeText.balloon?.shape ?? "none"}
-                              onChange={(e) => {
-                                const v = e.target.value;
-                                updateActiveTextLayer({
-                                  balloon:
-                                    v === "none"
-                                      ? null
-                                      : {
-                                          shape: v as "normal" | "cloud" | "jagged" | "rect",
-                                          tail: activeText.balloon?.tail ?? null,
-                                          fill: activeText.balloon?.fill ?? "#ffffff",
-                                        },
-                                });
-                              }}
-                              className="flex-1 border border-[var(--border)] bg-[var(--surface)] px-1 text-xs text-[var(--text)]"
-                              style={{ height: "2.25rem" }}
-                            >
-                              <option value="normal">バルーン通常</option>
-                              <option value="cloud">バルーン雲</option>
-                              <option value="jagged">バルーンギザ</option>
-                              <option value="rect">バルーン四角</option>
-                              <option value="none">バルーンなし</option>
-                            </select>
-                          )}
-                        </div>
-                        {activeText.variant === "text" && (
-                          <>
-                            {/* Plain text layer: no background;
-                                glyph border + text color
-                                (keim 2026-12-25). */}
-                            <div className="grid items-center gap-1" style={{ gridTemplateColumns: "5.5rem 1fr" }}>
-                              <span className="text-xs font-semibold">境界線 {activeText.stroke?.width ?? 0}px</span>
-                              <input
-                                type="range" min={0} max={24} step={1}
-                                aria-label="テキストの境界線の太さ"
-                                value={activeText.stroke?.width ?? 0}
-                                onChange={(e) =>
-                                  updateActiveTextLayer({
-                                    stroke: {
-                                      color: activeText.stroke?.color ?? "#ffffff",
-                                      width: Number(e.target.value),
-                                    },
-                                  })
-                                }
-                                className="w-full"
-                                style={{ height: "1.25rem", minHeight: "1.25rem", padding: 0, margin: 0 }}
-                              />
-                            </div>
-                            <div className="flex items-center gap-1">
-                              <button
-                                type="button"
-                                aria-label="テキスト色"
-                                aria-expanded={textColorTarget === "text"}
-                                onClick={() => setTextColorTarget((v) => (v === "text" ? null : "text"))}
-                                className="flex flex-1 items-center justify-center gap-1 border border-[var(--border)] px-1 text-xs font-semibold"
-                                style={{ minHeight: "2.25rem" }}
-                              >
-                                テキスト色
-                                <span aria-hidden="true" className="block h-5 w-8 border border-[var(--border)]" style={{ backgroundColor: activeText.params.color }} />
-                              </button>
-                              <button
-                                type="button"
-                                aria-label="境界線色"
-                                aria-expanded={textColorTarget === "stroke"}
-                                onClick={() => setTextColorTarget((v) => (v === "stroke" ? null : "stroke"))}
-                                className="flex flex-1 items-center justify-center gap-1 border border-[var(--border)] px-1 text-xs font-semibold"
-                                style={{ minHeight: "2.25rem" }}
-                              >
-                                境界線色
-                                <span aria-hidden="true" className="block h-5 w-8 border border-[var(--border)]" style={{ backgroundColor: activeText.stroke?.color ?? "#ffffff" }} />
-                              </button>
-                            </div>
-                            {textColorTarget && (
-                              <HexColorPicker
-                                color={textColorTarget === "text" ? activeText.params.color : (activeText.stroke?.color ?? "#ffffff")}
-                                onChange={(color) =>
-                                  textColorTarget === "text"
-                                    ? updateActiveTextLayer({ params: { ...activeText.params, color } })
-                                    : updateActiveTextLayer({ stroke: { color, width: activeText.stroke?.width ?? 6 } })
-                                }
-                                style={{ width: "100%", height: 140 }}
-                              />
-                            )}
-                          </>
-                        )}
+                      <div className="grid items-center gap-1" style={{ gridTemplateColumns: "5.5rem 1fr" }}>
+                        <span className="text-xs font-semibold">内径 {activeEffect.innerRadius}px</span>
+                        <input type="range" min={0} max={500} step={10} aria-label="集中線の内径" disabled={activeEffect.effect !== "concentration"} value={activeEffect.innerRadius} onChange={(e) => updateActiveEffectLayer({ innerRadius: Number(e.target.value) })} className="w-full" style={{ height: "1.25rem", minHeight: "1.25rem", padding: 0, margin: 0 }} />
                       </div>
-                    )}
-                  </div>
-                )}
-                {/* New-layer buttons: 5 rows x 1 column, full
-                    client width (keim 2026-12-25). */}
-                {newLayerPopupOpen && (
-                  <div
-                    className="absolute z-30 border border-[var(--border)] bg-[var(--surface)]"
-                    role="group"
-                    aria-label="新規レイヤーの種類"
-                    style={{ bottom: "7.75rem", left: 0, width: "100vw", maxWidth: "100%" }}
-                  >
-                    <div className="grid grid-cols-1">
-                      <button
-                        type="button"
-                        aria-label="ノーマルレイヤーを追加"
-                        disabled={drawLayers.length >= DRAW_LAYER_MAX}
-                        onClick={() => {
-                          addDrawLayer();
-                          setNewLayerPopupOpen(false);
-                        }}
-                        className="flex items-center justify-center px-1 py-0 text-xs font-semibold disabled:opacity-50"
-                        style={{
-                          minHeight: "3.25rem"
-                        }}
-                      >
-                        ノーマル
-                      </button>
-                      <button
-                        type="button"
-                        aria-label="吹き出しレイヤーを追加"
-                        disabled={drawLayers.length >= DRAW_LAYER_MAX}
-                        onClick={() => {
-                          addTextDrawLayer("balloon");
-                          setNewLayerPopupOpen(false);
-                        }}
-                        className="flex items-center justify-center px-1 py-0 text-xs font-semibold disabled:opacity-50"
-                        style={{
-                          minHeight: "3.25rem"
-                        }}
-                      >
-                        吹き出し
-                      </button>
-                      <button
-                        type="button"
-                        aria-label="テキストレイヤーを追加"
-                        disabled={drawLayers.length >= DRAW_LAYER_MAX}
-                        onClick={() => {
-                          addTextDrawLayer("text");
-                          setNewLayerPopupOpen(false);
-                        }}
-                        className="flex items-center justify-center px-1 py-0 text-xs font-semibold disabled:opacity-50"
-                        style={{
-                          minHeight: "3.25rem"
-                        }}
-                      >
-                        テキスト
-                      </button>
-                      <button
-                        type="button"
-                        aria-label="効果線レイヤーを追加"
-                        disabled={drawLayers.length >= DRAW_LAYER_MAX}
-                        onClick={() => {
-                          addEffectDrawLayer();
-                          setNewLayerPopupOpen(false);
-                        }}
-                        className="flex items-center justify-center px-1 py-0 text-xs font-semibold disabled:opacity-50"
-                        style={{
-                          minHeight: "3.25rem"
-                        }}
-                      >
-                        効果線
-                      </button>
-                      <button
-                        type="button"
-                        aria-label="グラデーションレイヤーを追加"
-                        disabled={drawLayers.length >= DRAW_LAYER_MAX}
-                        onClick={() => {
-                          addGradientDrawLayer();
-                          setNewLayerPopupOpen(false);
-                        }}
-                        className="flex items-center justify-center px-1 py-0 text-xs font-semibold disabled:opacity-50"
-                        style={{
-                          minHeight: "3.25rem"
-                        }}
-                      >
-                        グラデーション
-                      </button>
+                      <div className="grid items-center gap-1" style={{ gridTemplateColumns: "5.5rem 1fr" }}>
+                        <span className="text-xs font-semibold">アルファ {activeAlpha}%</span>
+                        <input type="range" min={0} max={100} step={1} aria-label="レイヤーのアルファ値" value={activeAlpha} onChange={(e) => setDrawLayerAlpha(activeDrawLayerId, Number(e.target.value))} className="w-full" style={{ height: "1.25rem", minHeight: "1.25rem", padding: 0, margin: 0 }} />
+                      </div>
                     </div>
                   </div>
                 )}
+                {(layerCellPopup === "fillStart" || layerCellPopup === "fillEnd") && activeGradient && (
+                  <div className="absolute z-30 border border-[var(--border)] bg-[var(--surface)] px-2 py-1" role="group" aria-label={layerCellPopup === "fillStart" ? "始点色の選択" : "終点色の選択"} style={{ bottom: "11.25rem", left: 0, width: "calc(100% * 5 / 6)" }}>
+                    <div aria-hidden="true" className="mb-1 h-6 w-full border border-[var(--border)]" style={{ background: `linear-gradient(to right, ${activeGradient.leftColor}, ${activeGradient.rightColor})` }} />
+                    <HexColorPicker
+                      color={layerCellPopup === "fillStart" ? activeGradient.leftColor : activeGradient.rightColor}
+                      onChange={(color) =>
+                        updateActiveGradientLayer(
+                          layerCellPopup === "fillStart" ? { leftColor: color } : { rightColor: color },
+                        )
+                      }
+                      style={{ width: "100%", height: 140 }}
+                    />
+                  </div>
+                )}
+                {/* Row 3: five cells by layer type. */}
                 <div
                   className="absolute z-20 grid border-y border-r border-[var(--border)] bg-[var(--surface)]"
                   role="group"
-                  aria-label="設定パネル"
+                  aria-label="レイヤータイプパネル"
+                  data-layer-kind={layerKind}
                   style={{
                     bottom: "7.75rem",
                     left: 0,
@@ -3263,123 +3009,132 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                     gridTemplateColumns: "repeat(5, minmax(0, 1fr))",
                   }}
                 >
-                  <button
-                    type="button"
-                    aria-label="レイヤーの可視切替"
-                    aria-pressed={activeVisible}
-                    onClick={() => toggleDrawLayerVisible(activeDrawLayerId)}
-                    className="flex flex-col items-center justify-center gap-0.5 px-1 py-0"
-                    style={{ minHeight: "3.25rem" }}
-                  >
-                    <span className="text-xs font-semibold leading-none">
-                      {activeVisible ? "表示" : "非表示"}
-                    </span>
-                    {activeVisible ? (
-                      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                        <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z" />
-                        <circle cx="12" cy="12" r="3" />
-                      </svg>
-                    ) : (
-                      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                        <path d="M9.88 9.88a3 3 0 1 0 4.24 4.24" />
-                        <path d="M10.73 5.08A10.4 10.4 0 0 1 12 5c6.5 0 10 7 10 7a17.2 17.2 0 0 1-2.16 3.19" />
-                        <path d="M6.61 6.61A13.5 13.5 0 0 0 2 12s3.5 7 10 7a9.7 9.7 0 0 0 5.39-1.61" />
-                        <path d="m2 2 20 20" />
-                      </svg>
-                    )}
-                  </button>
-                  <button
-                    type="button"
-                    aria-label="レイヤーの合成"
-                    aria-expanded={blendPopupOpen}
-                    onClick={() => {
-                      setOutlinePopupOpen(false);
-                      setAlphaPopupOpen(false);
-                      setNewLayerPopupOpen(false);
-                      setBlendPopupOpen((v) => !v);
-                    }}
-                    className="flex flex-col items-center justify-center gap-0.5 px-1 py-0"
-                    style={{ minHeight: "3.25rem" }}
-                  >
-                    <span className="text-xs font-semibold leading-none">
-                      合成
-                    </span>
-                    <span
-                      className="whitespace-nowrap font-semibold leading-tight"
-                      style={{ fontSize: "0.65rem" }}
-                    >
-                      {DRAW_BLEND_MODES.find((m: any) => m.value === activeBlend)?.label ?? "通常"}
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    aria-label="レイヤーの輪郭線"
-                    aria-expanded={outlinePopupOpen}
-                    disabled={!!activeEffect || !!activeGradient}
-                    onClick={() => {
-                      setBlendPopupOpen(false);
-                      setAlphaPopupOpen(false);
-                      setNewLayerPopupOpen(false);
-                      setOutlinePopupOpen((v) => !v);
-                    }}
-                    className="flex flex-col items-center justify-center gap-0.5 px-1 py-0"
-                    style={{ minHeight: "3.25rem" }}
-                  >
-                    <span className="text-xs font-semibold leading-none">
-                      輪郭
-                    </span>
-                    <span
-                      className="whitespace-nowrap font-semibold leading-tight"
-                      style={{ fontSize: "0.65rem" }}
-                    >
-                      {activeOutline.enabled
-                        ? `${activeOutline.width}px`
-                        : "OFF"}
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    aria-label="レイヤーのアルファ"
-                    aria-expanded={alphaPopupOpen}
-                    onClick={() => {
-                      setBlendPopupOpen(false);
-                      setOutlinePopupOpen(false);
-                      setNewLayerPopupOpen(false);
-                      setAlphaPopupOpen((v) => !v);
-                    }}
-                    className="flex flex-col items-center justify-center gap-0.5 px-1 py-0"
-                    style={{ minHeight: "3.25rem" }}
-                  >
-                    <span className="text-xs font-semibold leading-none">
-                      アルファ
-                    </span>
-                    <span
-                      className="whitespace-nowrap font-semibold leading-tight"
-                      style={{ fontSize: "0.65rem" }}
-                    >
-                      {activeAlpha}%
-                    </span>
-                  </button>
-                  {/* 設定 cell toggles the parameter
-                      panel (keim 2026-12-25). */}
-                  <button
-                    type="button"
-                    aria-label="レイヤーの設定"
-                    aria-pressed={layerParamOpen}
-                    onClick={() => setLayerParamOpen((v) => !v)}
-                    className="flex flex-col items-center justify-center gap-0.5 px-1 py-0"
-                    style={{ minHeight: "3.25rem", backgroundColor: layerParamOpen ? "var(--surface-alt)" : undefined }}
-                  >
-                    <span className="text-xs font-semibold leading-none">
-                      設定
-                    </span>
-                    <span
-                      className="whitespace-nowrap font-semibold leading-tight"
-                      style={{ fontSize: "0.65rem" }}
-                    >
-                      {activeText ? (activeText.variant === "text" ? "テキスト" : "吹き出し") : activeEffect ? "効果線" : activeGradient ? "グラデーション" : "ノーマル"}
-                    </span>
-                  </button>
+                  {layerKind === "normal" && (
+                    <>
+                      {blendCell()}
+                      {alphaCell()}
+                      {layerCell(
+                        "輪郭",
+                        !activeOutline.enabled
+                          ? "OFF"
+                          : activeOutline.position === "outside"
+                            ? "外側"
+                            : activeOutline.position === "center"
+                              ? "中心"
+                              : "内側",
+                        "レイヤーの輪郭線",
+                        () => {
+                          closeLayerPopups();
+                          if (!activeOutline.enabled) {
+                            updateOutlineEffect({ enabled: true, position: "outside" });
+                          } else if (activeOutline.position === "outside") {
+                            updateOutlineEffect({ position: "center" });
+                          } else if (activeOutline.position === "center") {
+                            updateOutlineEffect({ position: "inside" });
+                          } else {
+                            updateOutlineEffect({ enabled: false });
+                          }
+                        },
+                      )}
+                      {layerCell("輪郭色", "", "輪郭線の色", () => toggleLayerCellPopup("outlineColor"), {
+                        pressed: layerCellPopup === "outlineColor",
+                        swatch: activeOutline.color,
+                      })}
+                      {layerCell("輪郭太さ", `${activeOutline.width}px`, "輪郭線の太さ設定", () => toggleLayerCellPopup("outlineWidth"), {
+                        pressed: layerCellPopup === "outlineWidth",
+                      })}
+                    </>
+                  )}
+                  {layerKind === "text" && activeText && (
+                    <>
+                      {blendCell()}
+                      {alphaCell()}
+                      {alignCell()}
+                      {sizeCell()}
+                      {layerCell("設定", "テキスト", "レイヤーの設定", () => toggleLayerCellPopup("textSettings"), {
+                        pressed: layerCellPopup === "textSettings",
+                      })}
+                    </>
+                  )}
+                  {layerKind === "balloon" && activeText && (
+                    <>
+                      {layerCell("テキスト", activeText.params.text.slice(0, 6) || "—", "吹き出しのテキスト", () => toggleLayerCellPopup("balloonText"), {
+                        pressed: layerCellPopup === "balloonText",
+                      })}
+                      {layerCell(
+                        "方向",
+                        activeText.params.writingMode === "vertical-rl" ? "縦書き" : "横書き",
+                        "縦書き横書き切替",
+                        () =>
+                          updateActiveTextLayer({
+                            params: {
+                              ...activeText.params,
+                              writingMode:
+                                activeText.params.writingMode === "vertical-rl"
+                                  ? "horizontal-tb"
+                                  : "vertical-rl",
+                            },
+                          }),
+                      )}
+                      {alignCell()}
+                      {sizeCell()}
+                      {layerCell(
+                        "バルーン種類",
+                        activeText.balloon
+                          ? { normal: "通常", cloud: "雲", jagged: "ギザ", rect: "四角" }[activeText.balloon.shape]
+                          : "なし",
+                        "バルーン種類",
+                        () => toggleLayerCellPopup("balloonKind"),
+                        { pressed: layerCellPopup === "balloonKind" },
+                      )}
+                    </>
+                  )}
+                  {layerKind === "effect" && activeEffect && (
+                    <>
+                      {layerCell(
+                        "タイプ",
+                        activeEffect.effect === "concentration" ? "集中線" : "スピード線",
+                        "効果線のタイプ",
+                        () =>
+                          updateActiveEffectLayer({
+                            effect:
+                              activeEffect.effect === "concentration" ? "speed" : "concentration",
+                          }),
+                      )}
+                      {layerCell("密度", `${activeEffect.density}`, "効果線の密度設定", () => toggleLayerCellPopup("effectSliders"), { pressed: layerCellPopup === "effectSliders" })}
+                      {layerCell("太さ", `${activeEffect.lineWidth}px`, "効果線の太さ設定", () => toggleLayerCellPopup("effectSliders"), { pressed: layerCellPopup === "effectSliders" })}
+                      {layerCell("内径", `${activeEffect.innerRadius}px`, "効果線の内径設定", () => toggleLayerCellPopup("effectSliders"), { pressed: layerCellPopup === "effectSliders" })}
+                      {layerCell("アルファ", `${activeAlpha}%`, "レイヤーのアルファ", () => toggleLayerCellPopup("effectSliders"), { pressed: layerCellPopup === "effectSliders" })}
+                    </>
+                  )}
+                  {layerKind === "fill" && activeGradient && (
+                    <>
+                      {blendCell()}
+                      {alphaCell()}
+                      {layerCell("始点色", "", "塗りの始点色", () => toggleLayerCellPopup("fillStart"), {
+                        pressed: layerCellPopup === "fillStart",
+                        swatch: activeGradient.leftColor,
+                      })}
+                      {layerCell("終点色", "", "塗りの終点色", () => toggleLayerCellPopup("fillEnd"), {
+                        pressed: layerCellPopup === "fillEnd",
+                        swatch: activeGradient.rightColor,
+                      })}
+                      {layerCell(
+                        "タイプ",
+                        { solid: "単色", horizontal: "左右", vertical: "上下", radial: "円状" }[
+                          activeGradient.fillType ?? "horizontal"
+                        ],
+                        "塗りのタイプ",
+                        () => {
+                          const order = ["solid", "horizontal", "vertical", "radial"] as const;
+                          const cur = activeGradient.fillType ?? "horizontal";
+                          updateActiveGradientLayer({
+                            fillType: order[(order.indexOf(cur) + 1) % order.length],
+                          });
+                        },
+                      )}
+                    </>
+                  )}
                 </div>
                 {layerOpen && !mangaEdit?.frameLocked && (
                   <button
@@ -3398,6 +3153,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                     枠を全体に
                   </button>
                 )}
+                {/* Row 2: 表示/新規/複製/統合/マスク統合/削除 */}
                 <div
                   className="absolute inset-x-0 z-[18] border-t border-[var(--border)] bg-[var(--surface)]"
                   role="group"
@@ -3421,13 +3177,34 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                   >
                     <button
                       type="button"
+                      aria-label="レイヤーの可視切替"
+                      aria-pressed={activeVisible}
+                      onClick={() => toggleDrawLayerVisible(activeDrawLayerId)}
+                      className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 text-[10px] font-semibold whitespace-nowrap"
+                      style={{ minHeight: "3.25rem" }}
+                    >
+                      {activeVisible ? (
+                        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                          <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z" />
+                          <circle cx="12" cy="12" r="3" />
+                        </svg>
+                      ) : (
+                        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                          <path d="M9.88 9.88a3 3 0 1 0 4.24 4.24" />
+                          <path d="M10.73 5.08A10.4 10.4 0 0 1 12 5c6.5 0 10 7 10 7a17.2 17.2 0 0 1-2.16 3.19" />
+                          <path d="M6.61 6.61A13.5 13.5 0 0 0 2 12s3.5 7 10 7a9.7 9.7 0 0 0 5.39-1.61" />
+                          <path d="m2 2 20 20" />
+                        </svg>
+                      )}
+                      {activeVisible ? "表示" : "非表示"}
+                    </button>
+                    <button
+                      type="button"
                       aria-label="レイヤーを追加"
                       aria-expanded={newLayerPopupOpen}
-                      disabled={drawLayers.length >= DRAW_LAYER_MAX}
+                      disabled={drawLayers.length >= DRAW_LAYER_MAX && !newLayerPopupOpen}
                       onClick={() => {
-                        setBlendPopupOpen(false);
-                        setOutlinePopupOpen(false);
-                        setAlphaPopupOpen(false);
+                        closeLayerPopups();
                         setNewLayerPopupOpen((v) => !v);
                       }}
                       className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 text-[10px] font-semibold whitespace-nowrap disabled:opacity-50"
@@ -3452,22 +3229,6 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                         <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
                       </svg>
                       複製
-                    </button>
-                    <button
-                      type="button"
-                      aria-label="レイヤ切抜"
-                      disabled={!activePainted || mangaEdit != null}
-                      onClick={() => cropCanvasToActiveLayer()}
-                      className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 text-[10px] font-semibold whitespace-nowrap disabled:opacity-50"
-                      style={{ minHeight: "3.25rem" }}
-                    >
-                      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                        <path d="M8 3H5a2 2 0 0 0-2 2v3" />
-                        <path d="M16 3h3a2 2 0 0 1 2 2v3" />
-                        <path d="M16 21h3a2 2 0 0 0 2-2v-3" />
-                        <path d="M8 21H5a2 2 0 0 1-2-2v-3" />
-                      </svg>
-                      <span className="whitespace-nowrap">レイヤ切抜</span>
                     </button>
                     <button
                       type="button"

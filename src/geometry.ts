@@ -42,10 +42,13 @@ export type DrawCutout = {
 // circular import; manga/model.ts re-exports these types.
 // Structured params are the editing truth; html is generated
 // one-way from them (buildTextHtml in manga/model.ts).
+export type TextAlign = "left" | "center" | "right" | "justify";
 export type TextLayerParams = {
   text: string;
   fontSize: number;
   writingMode: "vertical-rl" | "horizontal-tb";
+  // 寄せ (keim 2026-12-25); absent in stored data = center.
+  align?: TextAlign;
   color: string;
   fontFamily: string;
   lineHeight: number;
@@ -78,14 +81,20 @@ export type DrawEffectSpec = {
   lineWidth: number;
   color: string;
 };
-// Gradient layer spec (keim 2026-12-24): a horizontal
-// two-color gradient filling rect (left edge color ->
-// right edge color; equal colors = solid fill). Parameters
+// Fill layer spec (renamed from gradient layer, keim
+// 2026-12-25): two colors filling rect. Type solid /
+// horizontal (left->right) / vertical (top->bottom) /
+// radial (center start color -> end color at half the long
+// side). Stored data without fillType reads as horizontal.
+// leftColor = start color, rightColor = end color (field
+// names kept for stored-data compatibility). Parameters
 // only, same contract as text / effect.
+export type FillType = "solid" | "horizontal" | "vertical" | "radial";
 export type DrawGradientSpec = {
   rect: DrawBBox;
   leftColor: string;
   rightColor: string;
+  fillType?: FillType;
 };
 
 // Balloon layer vs plain text layer (keim 2026-12-25): the
@@ -171,8 +180,9 @@ export type DrawLayerData = {
   // layer is composited, through `affine` below. The outline
   // effect does not apply to this kind.
   effect?: DrawEffectSpec | null;
-  // Non-null = gradient layer (keim 2026-12-24), canvas-
-  // managed like `effect`: direct gradient fill, no bitmap.
+  // Non-null = fill layer (keim 2026-12-24, renamed
+  // 2026-12-25), canvas-managed like `effect`: direct fill,
+  // no bitmap.
   gradient?: DrawGradientSpec | null;
   // Placement of a canvas-managed (effect / gradient) layer:
   // maps spec-rect-local coordinates (x - rect.minX,

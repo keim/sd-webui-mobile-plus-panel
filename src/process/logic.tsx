@@ -14,6 +14,7 @@ import {
 } from "../api";
 import {
   DEFAULT_OUTLINE_EFFECT,
+  textOutlineEffect,
   type LayerOutlineEffect,
 } from "../outline";
 import {
@@ -47,7 +48,6 @@ import {
   layerHandleDragQuad,
   pointInQuad,
   panelMaskBBox,
-  panelCapacityNeeded,
   LAYER_HIT_TEST,
   drawLayerKindOf,
 } from "../geometry";
@@ -131,7 +131,6 @@ import {
   inpaintRunRef,
   layerDragRef,
   layerDragSwallowRef,
-  panelCapacityRef,
   panelOriginRef,
   processModifiedRef,
   processTapDoneRef,
@@ -292,16 +291,11 @@ export function useProcessLogic(deps: Record<string, any>) {
   const setNewLayerPopupOpen = useProcessStore((s) => s.setNewLayerPopupOpen);
   const setMaskBlurChanging = useProcessStore((s) => s.setMaskBlurChanging);
   const setMaskBlurPopupOpen = useProcessStore((s) => s.setMaskBlurPopupOpen);
-  const setOutlineColorPickerOpen = useProcessStore((s) => s.setOutlineColorPickerOpen);
-  const setOutlinePopupOpen = useProcessStore((s) => s.setOutlinePopupOpen);
   const setOutpaintBand = useProcessStore((s) => s.setOutpaintBand);
   const setOutpaintDir = useProcessStore((s) => s.setOutpaintDir);
   const setOutpaintDirPopupOpen = useProcessStore((s) => s.setOutpaintDirPopupOpen);
   const setOutpaintPreview = useProcessStore((s) => s.setOutpaintPreview);
-  const setPanelCapacity = useProcessStore((s) => s.setPanelCapacity);
   const setPanelDisplayAnchor = useProcessStore((s) => s.setPanelDisplayAnchor);
-  const setPanelMask = useProcessStore((s) => s.setPanelMask);
-  const setPanelOrigin = useProcessStore((s) => s.setPanelOrigin);
   const setToneOpen = useProcessStore((s) => s.setToneOpen);
   const toneOpen = useProcessStore((s) => s.toneOpen);
   const drawLayersState = useProcessStore((s) => s.drawLayers);
@@ -334,8 +328,6 @@ function onExitProcessTool(tool: ProcessTool | null) {
     if (tool === "crop") onExitCropTool();
     if (tool === "layer") {
       setBlendPopupOpen(false);
-      setOutlinePopupOpen(false);
-      setOutlineColorPickerOpen(false);
       setAlphaPopupOpen(false);
       setNewLayerPopupOpen(false);
       ensurePanelCapacity(panelMask, true);
@@ -403,8 +395,6 @@ function selectProcessTool(tool: ProcessTool) {
     setDownloadOpen(next === "download");
     setColorPickerOpen(false);
     setBlendPopupOpen(false);
-    setOutlinePopupOpen(false);
-    setOutlineColorPickerOpen(false);
     setAlphaPopupOpen(false);
     setNewLayerPopupOpen(false);
   }
@@ -480,6 +470,9 @@ function updateOutlineEffect(patch: Partial<LayerOutlineEffect>) {
       ...(prev ?? DEFAULT_OUTLINE_EFFECT),
       ...patch,
       enabled: patch.enabled ?? prev?.enabled ?? false,
+      // Threshold / alpha fixed (keim 2026-12-25).
+      opacity: 100,
+      threshold: 128,
     };
     markProcessModified();
     if (
@@ -526,103 +519,6 @@ function selectDrawLayer(id: number) {
     setDrawPainted(anyDrawLayerPainted());
     syncDrawLayerUI();
     rebuildDrawComposites();
-  }
-
-function cropCanvasToActiveLayer() {
-    if (drawDrawingRef.current) cancelDrawStrokeForPinch();
-    stashActiveDrawLayer();
-    const activeId = drawActiveLayerRef.current;
-    const active = drawLayerDataRef.current.get(activeId);
-    const canvas = drawCurrentRef.current;
-    if (!active || !canvas || !active.bbox) return;
-    const W = canvas.width;
-    const H = canvas.height;
-    const bb = active.bbox;
-    const rx = Math.max(0, Math.min(W - 1, Math.floor(bb.minX)));
-    const ry = Math.max(0, Math.min(H - 1, Math.floor(bb.minY)));
-    const rx2 = Math.max(rx + 1, Math.min(W, Math.ceil(bb.maxX) + 1));
-    const ry2 = Math.max(ry + 1, Math.min(H, Math.ceil(bb.maxY) + 1));
-    const w = rx2 - rx;
-    const h = ry2 - ry;
-    if (w <= 0 || h <= 0) return;
-    if (rx === 0 && ry === 0 && w === W && h === H) return;
-    // Every layer becomes a cutout layer (keim
-    // 2026-12-09): the bitmaps are kept whole and the
-    // resize is expressed as a translation in each
-    // layer's affine, so content outside the new
-    // frame is not destroyed.
-    const shift: AffineMatrix = { a: 1, b: 0, c: 0, d: 1, e: -rx, f: -ry };
-    for (const [id, data] of drawLayerDataRef.current) {
-      if (!data.stored && !data.cutout && !data.gradient && !data.effect) {
-        data.bbox = null;
-        drawThumbsRef.current.set(id, null);
-        continue;
-      }
-      if (data.cutout) {
-        data.cutout = {
-          ...data.cutout,
-          affine: affineCompose(shift, data.cutout.affine),
-        };
-      } else if (data.affine) {
-        data.affine = affineCompose(shift, data.affine);
-      } else if (data.stored) {
-        data.cutout = {
-          image: data.stored.image,
-          x: data.stored.x,
-          y: data.stored.y,
-          affine: shift,
-        };
-        data.stored = null;
-      }
-      if (data.bbox) {
-        data.bbox = {
-          minX: data.bbox.minX - rx,
-          minY: data.bbox.minY - ry,
-          maxX: data.bbox.maxX - rx,
-          maxY: data.bbox.maxY - ry,
-        };
-      }
-      invalidateOutline(id);
-      if (data.painted) {
-        const solo = document.createElement("canvas");
-        solo.width = w;
-        solo.height = h;
-        const soloCtx = solo.getContext("2d");
-        if (soloCtx) {
-          paintLayerWithOutline(
-            soloCtx,
-            id,
-            data,
-            () => drawInactiveLayerData(soloCtx, data),
-            1,
-          );
-          const tscale = Math.min(56 / w, 56 / h, 1);
-          const tc = document.createElement("canvas");
-          tc.width = Math.max(1, Math.round(w * tscale));
-          tc.height = Math.max(1, Math.round(h * tscale));
-          tc.getContext("2d")?.drawImage(solo, 0, 0, tc.width, tc.height);
-          drawThumbsRef.current.set(id, tc.toDataURL("image/png"));
-        }
-      } else {
-        drawThumbsRef.current.set(id, null);
-      }
-    }
-    drawBBoxRef.current =
-      drawLayerDataRef.current.get(activeId)?.bbox ?? null;
-    clearCropSelection();
-    markProcessModified();
-    drawReloadPendingRef.current = true;
-    panelOriginRef.current = { x: 0, y: 0 };
-    setPanelOrigin({ x: 0, y: 0 });
-    setPanelMask(null);
-    const cap = panelCapacityNeeded({ w, h });
-    panelCapacityRef.current = cap;
-    setPanelCapacity(cap);
-    setDrawNatural({ w, h });
-    setPanelDisplayAnchor(null);
-    processZoom.resetView();
-    setDrawPainted(anyDrawLayerPainted());
-    syncDrawLayerUI();
   }
 
 function addDrawLayer() {
@@ -675,6 +571,8 @@ function installTextBitmap(id: number, spec: DrawTextSpec, keepDelta = true) {
   data.text = spec;
   data.gradient = null;
   data.effect = null;
+  // Text border = outline effect (keim 2026-12-25).
+  if (spec.variant === "text") data.outline = textOutlineEffect(spec.stroke);
   data.affine = null;
   data.stored = null;
   data.cutout = {
@@ -854,12 +752,12 @@ function updateActiveEffectLayer(patch: Partial<DrawEffectSpec>) {
   rebuildDrawComposites();
 }
 
-// Gradient layer (keim 2026-12-24): canvas-managed like
-// the effect layer — parameters + placement affine, direct
-// fill, no retained bitmap and no outline effect. A pixel
-// edit rasterizes it (rasterizeActiveCutout clears
-// gradient). Generated at the image bounding box size,
-// left edge color -> right edge color (equal = solid).
+// Fill layer (keim 2026-12-24, renamed 2026-12-25):
+// canvas-managed like the effect layer — parameters +
+// placement affine, direct fill, no retained bitmap and no
+// outline effect. A pixel edit rasterizes it
+// (rasterizeActiveCutout clears gradient). Generated at
+// the image bounding box size, start color -> end color.
 function installGradientLayer(id: number, spec: DrawGradientSpec, keepDelta = true) {
   const data = drawLayerDataRef.current.get(id);
   if (!data) return;
@@ -898,13 +796,13 @@ function addGradientDrawLayer() {
     ? panelMaskBBox(panelMask, drawNatural, panelOriginRef.current)
     : null;
   const rect = bb ?? { minX: 0, minY: 0, maxX: 800, maxY: 800 };
-  // Default: current draw color at the left edge fading to
-  // white at the right (judgment); both ends are editable
-  // in the type popup, equal colors make a solid fill.
+  // Default: current draw color as start fading to white
+  // as end, horizontal type (judgment).
   const spec: DrawGradientSpec = {
     rect,
     leftColor: drawColor,
     rightColor: "#ffffff",
+    fillType: "horizontal",
   };
   drawLayerDataRef.current.set(id, {
     stored: null,
@@ -4922,7 +4820,6 @@ const renderInpaintToolPanel = () => {
     confirmDof,
     confirmFilter,
     cropAnchorButton,
-    cropCanvasToActiveLayer,
     cropRatioButton,
     deleteDrawLayer,
     doAutoSelect,

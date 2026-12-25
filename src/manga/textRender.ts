@@ -47,9 +47,10 @@ export function textBitmapBBox(spec: DrawTextSpec): DrawBBox {
   maxX = Math.max(maxX, cx + blockW / 2 + 2);
   minY = Math.min(minY, cy - blockH / 2 - 2);
   maxY = Math.max(maxY, cy + blockH / 2 + 2);
-  // Glyph border (plain text layer) extends past the glyphs.
+  // Text border = outline effect outside the glyphs (keim
+  // 2026-12-25), extending the full border width past them.
   const strokePad =
-    spec.variant === "text" && spec.stroke ? spec.stroke.width / 2 + 2 : 0;
+    spec.variant === "text" && spec.stroke ? spec.stroke.width + 2 : 0;
   minX -= strokePad;
   minY -= strokePad;
   maxX += strokePad;
@@ -143,55 +144,67 @@ function drawText(ctx: CanvasRenderingContext2D, spec: DrawTextSpec): void {
   const { params, rect } = spec;
   const text = params.text;
   if (!text) return;
-  // Plain text layer decoration: glyph border stroked under
-  // the fill (keim 2026-12-25); no background is drawn.
-  const stroke =
-    spec.variant === "text" && spec.stroke && spec.stroke.width > 0
-      ? spec.stroke
-      : null;
-  const paint = (draw: (mode: "stroke" | "fill") => void) => {
-    if (stroke) {
-      ctx.strokeStyle = stroke.color;
-      ctx.lineWidth = stroke.width;
-      ctx.lineJoin = "round";
-      ctx.miterLimit = 2;
-      draw("stroke");
-    }
-    ctx.fillStyle = params.color;
-    draw("fill");
-  };
+  // The plain-text border is the layer outline effect (keim
+  // 2026-12-25 integration), painted from the bitmap alpha
+  // by the caller — glyphs themselves are fill only here.
+  ctx.fillStyle = params.color;
   ctx.font = `${params.fontWeight} ${params.fontSize}px ${params.fontFamily}`;
   const lines = text.split("\n");
   const advance = params.fontSize * params.lineHeight;
+  const align = params.align ?? "center";
   if (params.writingMode === "vertical-rl") {
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-    // Columns right to left, centered as a block in the rect.
+    // Columns right to left, centered as a block in the rect;
+    // 寄せ positions each column's glyphs along the rect
+    // height (left = top, right = bottom, justify spreads).
     const blockW = lines.length * advance;
     let colX = (rect.minX + rect.maxX) / 2 + blockW / 2 - advance / 2;
     for (const line of lines) {
       const chars = [...line];
       const blockH = chars.length * params.fontSize;
-      let y = (rect.minY + rect.maxY) / 2 - blockH / 2 + params.fontSize / 2;
-      for (const ch of chars) {
-        paint((mode) =>
-          mode === "stroke" ? ctx.strokeText(ch, colX, y) : ctx.fillText(ch, colX, y),
-        );
-        y += params.fontSize;
-      }
+      const rectH = rect.maxY - rect.minY;
+      chars.forEach((ch, i) => {
+        let y: number;
+        if (align === "justify" && chars.length > 1) {
+          y = rect.minY + params.fontSize / 2 +
+            (rectH - params.fontSize) * (i / (chars.length - 1));
+        } else if (align === "left") {
+          y = rect.minY + params.fontSize / 2 + i * params.fontSize;
+        } else if (align === "right") {
+          y = rect.maxY - blockH + params.fontSize / 2 + i * params.fontSize;
+        } else {
+          y = (rect.minY + rect.maxY) / 2 - blockH / 2 + params.fontSize / 2 +
+            i * params.fontSize;
+        }
+        ctx.fillText(ch, colX, y);
+      });
       colX -= advance;
     }
   } else {
-    ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     const blockH = lines.length * advance;
     let y = (rect.minY + rect.maxY) / 2 - blockH / 2 + advance / 2;
     for (const line of lines) {
-      paint((mode) =>
-        mode === "stroke"
-          ? ctx.strokeText(line, (rect.minX + rect.maxX) / 2, y)
-          : ctx.fillText(line, (rect.minX + rect.maxX) / 2, y),
-      );
+      if (align === "justify" && [...line].length > 1) {
+        ctx.textAlign = "center";
+        const chars = [...line];
+        const rectW = rect.maxX - rect.minX;
+        chars.forEach((ch, i) => {
+          const x = rect.minX + params.fontSize / 2 +
+            (rectW - params.fontSize) * (i / (chars.length - 1));
+          ctx.fillText(ch, x, y);
+        });
+      } else {
+        ctx.textAlign = align === "justify" ? "center" : align;
+        const x =
+          align === "left"
+            ? rect.minX
+            : align === "right"
+              ? rect.maxX
+              : (rect.minX + rect.maxX) / 2;
+        ctx.fillText(line, x, y);
+      }
       y += advance;
     }
   }

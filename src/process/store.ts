@@ -51,18 +51,10 @@ export type ProcessState = {
   setInpaintOpen: Setter<boolean>;
   blendPopupOpen: boolean;
   setBlendPopupOpen: Setter<boolean>;
-  outlinePopupOpen: boolean;
-  setOutlinePopupOpen: Setter<boolean>;
-  outlineColorPickerOpen: boolean;
-  setOutlineColorPickerOpen: Setter<boolean>;
   alphaPopupOpen: boolean;
   setAlphaPopupOpen: Setter<boolean>;
   newLayerPopupOpen: boolean;
   setNewLayerPopupOpen: Setter<boolean>;
-  // Parameter panel visibility, toggled by the プロパティ
-  // cell (keim 2026-12-25).
-  layerParamOpen: boolean;
-  setLayerParamOpen: Setter<boolean>;
   layerOpen: boolean;
   setLayerOpen: Setter<boolean>;
   cropOpen: boolean;
@@ -230,16 +222,10 @@ export const useProcessStore = create<ProcessState>()((set, get) => ({
   setInpaintOpen: makeSetter<boolean>(set, get, "inpaintOpen"),
   blendPopupOpen: false,
   setBlendPopupOpen: makeSetter<boolean>(set, get, "blendPopupOpen"),
-  outlinePopupOpen: false,
-  setOutlinePopupOpen: makeSetter<boolean>(set, get, "outlinePopupOpen"),
-  outlineColorPickerOpen: false,
-  setOutlineColorPickerOpen: makeSetter<boolean>(set, get, "outlineColorPickerOpen"),
   alphaPopupOpen: false,
   setAlphaPopupOpen: makeSetter<boolean>(set, get, "alphaPopupOpen"),
   newLayerPopupOpen: false,
   setNewLayerPopupOpen: makeSetter<boolean>(set, get, "newLayerPopupOpen"),
-  layerParamOpen: true,
-  setLayerParamOpen: makeSetter<boolean>(set, get, "layerParamOpen"),
   layerOpen: false,
   setLayerOpen: makeSetter<boolean>(set, get, "layerOpen"),
   cropOpen: false,
@@ -379,8 +365,6 @@ export const useProcessStore = create<ProcessState>()((set, get) => ({
   resetUi: () =>
     set({
       blendPopupOpen: false,
-      outlinePopupOpen: false,
-      outlineColorPickerOpen: false,
       alphaPopupOpen: false,
       newLayerPopupOpen: false,
       colorPickerOpen: false,
