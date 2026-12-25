@@ -190,6 +190,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
     switchDrawTool,
     toggleBlurLink,
     toggleDrawLayerVisible,
+    toggleDrawLayerLocked,
     updateDofPreview,
     updateFilterPreview,
     updateOutlineEffect,
@@ -420,6 +421,8 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
   const activeBlend = activeLayerEntry?.blend ?? "source-over";
   const activeAlpha = activeLayerEntry?.alpha ?? 100;
   const activeVisible = activeLayerEntry?.visible ?? true;
+  const activeLocked = activeLayerEntry?.locked ?? false;
+  const belowLocked = (() => { const i = drawLayers.findIndex((l) => l.id === activeDrawLayerId); return i > 0 ? (drawLayers[i - 1]?.locked ?? false) : false; })();
   const activeText = activeLayerEntry?.text ?? null;
   const activeEffect = activeLayerEntry?.effect ?? null;
   const activeGradient = activeLayerEntry?.gradient ?? null;
@@ -429,7 +432,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
     enabled: false,
   };
   // Layer panel rework (keim 2026-12-25): row 2 from bottom
-  // is 表示/新規/複製/統合/マスク統合/削除; row 3 switches
+  // is 表示/ロック/複製/統合/マスク統合/削除; row 3 switches
   // five cells by layer type. Popups stack above row 3.
   const layerKind = activeText
     ? activeText.variant === "text"
@@ -462,7 +465,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
       type="button"
       aria-label={aria}
       aria-pressed={opts?.pressed}
-      disabled={opts?.disabled}
+      disabled={opts?.disabled ?? activeLocked}
       onClick={onClick}
       className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 disabled:opacity-50"
       style={{ minHeight: "3.25rem" }}
@@ -1394,7 +1397,10 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                   className="absolute z-10 flex flex-col items-end gap-1"
                   style={{
                     right: "4px",
-                    zIndex: 20,
+                    // Kind popup frontmost (keim 2026-12-25):
+                    // raise the whole rail while it is open so
+                    // it is not hidden behind row 2/3 panels.
+                    zIndex: newLayerPopupOpen ? 40 : 20,
                     bottom: "calc(4px + 53px)",
                   }}
                 >
@@ -1543,6 +1549,48 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                               }}
                             />
                           ) : null}
+                          {(!layer.visible || layer.locked) && (
+                            <span
+                              aria-hidden="true"
+                              style={{
+                                position: "absolute",
+                                left: 2,
+                                top: 2,
+                                display: "flex",
+                                flexDirection: "column",
+                                gap: 2,
+                              }}
+                            >
+                              {!layer.visible && (
+                                <span
+                                  data-layer-hidden-icon={layer.id}
+                                  style={{
+                                    display: "flex",
+                                    padding: 2,
+                                    borderRadius: 4,
+                                    backgroundColor: "rgba(0,0,0,0.55)",
+                                    color: "#fff",
+                                  }}
+                                >
+                                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M9.88 9.88a3 3 0 1 0 4.24 4.24" /><path d="M10.73 5.08A10.4 10.4 0 0 1 12 5c6.5 0 10 7 10 7a17.2 17.2 0 0 1-2.16 3.19" /><path d="M6.61 6.61A13.5 13.5 0 0 0 2 12s3.5 7 10 7a9.7 9.7 0 0 0 5.39-1.61" /><path d="m2 2 20 20" /></svg>
+                                </span>
+                              )}
+                              {layer.locked && (
+                                <span
+                                  data-layer-lock-icon={layer.id}
+                                  style={{
+                                    display: "flex",
+                                    padding: 2,
+                                    borderRadius: 4,
+                                    backgroundColor: "rgba(0,0,0,0.55)",
+                                    color: "#fff",
+                                  }}
+                                >
+                                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect x="4" y="11" width="16" height="10" rx="2" /><path d="M8 11V7a4 4 0 0 1 8 0v4" /></svg>
+                                </span>
+                              )}
+                            </span>
+                          )}
                           {(layer.text || layer.effect || layer.gradient) && (
                             <span
                               data-layer-kind-badge={layer.text ? (layer.text.variant === "text" ? "TXT" : "BAL") : layer.effect ? "EFF" : "FIL"}
@@ -3153,7 +3201,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                     枠を全体に
                   </button>
                 )}
-                {/* Row 2: 表示/新規/複製/統合/マスク統合/削除 */}
+                {/* Row 2: 表示/ロック/複製/統合/マスク統合/削除 */}
                 <div
                   className="absolute inset-x-0 z-[18] border-t border-[var(--border)] bg-[var(--surface)]"
                   role="group"
@@ -3200,21 +3248,24 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                     </button>
                     <button
                       type="button"
-                      aria-label="レイヤーを追加"
-                      aria-expanded={newLayerPopupOpen}
-                      disabled={drawLayers.length >= DRAW_LAYER_MAX && !newLayerPopupOpen}
-                      onClick={() => {
-                        closeLayerPopups();
-                        setNewLayerPopupOpen((v) => !v);
-                      }}
-                      className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 text-[10px] font-semibold whitespace-nowrap disabled:opacity-50"
+                      aria-label="レイヤーのロック切替"
+                      aria-pressed={activeLocked}
+                      onClick={() => toggleDrawLayerLocked(activeDrawLayerId)}
+                      className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 text-[10px] font-semibold whitespace-nowrap"
                       style={{ minHeight: "3.25rem" }}
                     >
-                      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" aria-hidden="true">
-                        <path d="M12 5v14" />
-                        <path d="M5 12h14" />
-                      </svg>
-                      新規
+                      {activeLocked ? (
+                        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                          <rect x="4" y="11" width="16" height="10" rx="2" />
+                          <path d="M8 11V7a4 4 0 0 1 8 0v4" />
+                        </svg>
+                      ) : (
+                        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                          <rect x="4" y="11" width="16" height="10" rx="2" />
+                          <path d="M8 11V7a4 4 0 0 1 7.7-1.5" />
+                        </svg>
+                      )}
+                      ロック
                     </button>
                     <button
                       type="button"
@@ -3233,7 +3284,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                     <button
                       type="button"
                       aria-label="レイヤーを下と統合"
-                      disabled={(drawLayers.findIndex((l) => l.id === activeDrawLayerId) ?? 0) <= 0}
+                      disabled={(drawLayers.findIndex((l) => l.id === activeDrawLayerId) ?? 0) <= 0 || activeLocked || belowLocked}
                       onClick={() => mergeDrawLayerDown()}
                       className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 text-[10px] font-semibold whitespace-nowrap disabled:opacity-50"
                       style={{ minHeight: "3.25rem" }}
@@ -3250,7 +3301,8 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                       aria-label="マスク統合"
                       disabled={
                         (drawLayers.findIndex((l) => l.id === activeDrawLayerId) ?? 0) <= 0 ||
-                        !activePainted
+                        !activePainted ||
+                        activeLocked
                       }
                       onClick={() => doMaskMerge()}
                       className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 text-[10px] font-semibold whitespace-nowrap disabled:opacity-50"
@@ -3266,7 +3318,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                     <button
                       type="button"
                       aria-label="レイヤーを削除"
-                      disabled={drawLayers.length <= 1}
+                      disabled={drawLayers.length <= 1 || activeLocked}
                       onClick={() => deleteDrawLayer(activeDrawLayerId)}
                       className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 text-[10px] font-semibold whitespace-nowrap disabled:opacity-50"
                       style={{ minHeight: "3.25rem" }}

@@ -27,6 +27,7 @@ export type DrawLayerRow = {
   id: number;
   thumb: string | null;
   visible: boolean;
+  locked: boolean;
   blend: string;
   alpha: number;
   painted: boolean;
@@ -278,7 +279,7 @@ export const useProcessStore = create<ProcessState>()((set, get) => ({
   setMaskBlurPopupOpen: makeSetter<boolean>(set, get, "maskBlurPopupOpen"),
   drawPainted: false,
   setDrawPainted: makeSetter<boolean>(set, get, "drawPainted"),
-  drawLayers: [{ id: 1, thumb: null, visible: true, blend: "source-over", alpha: 100, painted: false, outline: null, outlineGeom: null, text: null, effect: null, gradient: null }],
+  drawLayers: [{ id: 1, thumb: null, visible: true, locked: false, blend: "source-over", alpha: 100, painted: false, outline: null, outlineGeom: null, text: null, effect: null, gradient: null }],
   setDrawLayers: makeSetter<DrawLayerRow[]>(set, get, "drawLayers"),
   activeDrawLayerId: 1,
   setActiveDrawLayerId: makeSetter<number>(set, get, "activeDrawLayerId"),

@@ -464,7 +464,7 @@ function updateOutlineEffect(patch: Partial<LayerOutlineEffect>) {
     const id = drawActiveLayerRef.current;
     const data = drawLayerDataRef.current.get(id);
     // Canvas-managed gradient / effect layers: no outline.
-    if (!data || data.gradient || data.effect) return;
+    if (!data || data.locked || data.gradient || data.effect) return;
     const prev = data.outline;
     data.outline = {
       ...(prev ?? DEFAULT_OUTLINE_EFFECT),
@@ -660,7 +660,7 @@ function addTextDrawLayer(variant: TextLayerVariant = "balloon") {
 function updateActiveTextLayer(patch: Partial<DrawTextSpec>) {
   const id = drawActiveLayerRef.current;
   const data = drawLayerDataRef.current.get(id);
-  if (!data?.text) return;
+  if (!data?.text || data.locked) return;
   const spec: DrawTextSpec = { ...data.text, ...patch };
   if (spec.variant === "text") spec.balloon = null;
   spec.html = buildTextHtml(spec.params);
@@ -743,7 +743,7 @@ function addEffectDrawLayer() {
 function updateActiveEffectLayer(patch: Partial<DrawEffectSpec>) {
   const id = drawActiveLayerRef.current;
   const data = drawLayerDataRef.current.get(id);
-  if (!data?.effect) return;
+  if (!data?.effect || data.locked) return;
   installEffectLayer(id, { ...data.effect, ...patch });
   markProcessModified();
   loadDrawLayerToCanvas(id);
@@ -832,7 +832,7 @@ function addGradientDrawLayer() {
 function updateActiveGradientLayer(patch: Partial<DrawGradientSpec>) {
   const id = drawActiveLayerRef.current;
   const data = drawLayerDataRef.current.get(id);
-  if (!data?.gradient) return;
+  if (!data?.gradient || data.locked) return;
   installGradientLayer(id, { ...data.gradient, ...patch });
   markProcessModified();
   loadDrawLayerToCanvas(id);
@@ -842,6 +842,7 @@ function updateActiveGradientLayer(patch: Partial<DrawGradientSpec>) {
 }
 
 function reorderDrawLayerTo(id: number, toIdx: number) {
+    if (drawLayerDataRef.current.get(id)?.locked) return;
     const order = drawLayerOrderRef.current;
     const from = order.indexOf(id);
     if (from < 0) return;
@@ -953,6 +954,7 @@ function onLayerDragPointerEnd(e: ReactPointerEvent<HTMLElement>) {
   }
 
 function deleteDrawLayer(id: number) {
+    if (drawLayerDataRef.current.get(id)?.locked) return;
     const order = drawLayerOrderRef.current;
     if (order.length <= 1) return;
     const i = order.indexOf(id);
@@ -985,9 +987,25 @@ function toggleDrawLayerVisible(id: number) {
     rebuildDrawComposites();
   }
 
+// Layer lock (keim 2026-12-25): a locked layer forbids
+// editing (draw / transform / params / blend / alpha /
+// outline / delete / merge). Selection, visibility toggle,
+// duplication (the copy starts unlocked) and unlocking
+// itself stay allowed.
+function activeLayerLocked(): boolean {
+  return drawLayerDataRef.current.get(drawActiveLayerRef.current)?.locked ?? false;
+}
+function toggleDrawLayerLocked(id: number) {
+  const data = drawLayerDataRef.current.get(id);
+  if (!data) return;
+  markProcessModified();
+  data.locked = !data.locked;
+  syncDrawLayerUI();
+}
+
 function setDrawLayerBlend(id: number, blend: string) {
     const data = drawLayerDataRef.current.get(id);
-    if (!data) return;
+    if (!data || data.locked) return;
     data.blend = blend;
     markProcessModified();
     syncDrawLayerUI();
@@ -996,7 +1014,7 @@ function setDrawLayerBlend(id: number, blend: string) {
 
 function setDrawLayerAlpha(id: number, alpha: number) {
     const data = drawLayerDataRef.current.get(id);
-    if (!data) return;
+    if (!data || data.locked) return;
     data.alpha = Math.max(0, Math.min(100, Math.round(alpha) || 0));
     markProcessModified();
     syncDrawLayerUI();
@@ -1040,6 +1058,7 @@ function duplicateDrawLayer() {
       bbox: src.bbox ? { ...src.bbox } : null,
       painted: src.painted,
       visible: src.visible,
+      locked: false,
       blend: src.blend,
       alpha: src.alpha,
       outline:
@@ -1079,7 +1098,7 @@ function mergeDrawLayerDown() {
     const belowId = order[ai - 1] as number;
     const below = drawLayerDataRef.current.get(belowId);
     const activeData = drawLayerDataRef.current.get(activeId);
-    if (!below || !activeData) return;
+    if (!below || !activeData || below.locked || activeData.locked) return;
     const activePainted = drawHasPaint();
     const tmp = document.createElement("canvas");
     tmp.width = canvas.width;
@@ -1892,7 +1911,7 @@ function onCropPointerDown(e: ReactPointerEvent<HTMLElement>) {
       };
       const bboxBefore = drawBBoxRef.current;
       const frameBefore = activeLayerFrameQuad();
-      if (bboxBefore && frameBefore) {
+      if (bboxBefore && frameBefore && !activeLayerLocked()) {
         const kind = handleAt(frameBefore);
         if (kind && armScale(kind, bboxBefore, frameBefore)) return;
       }
@@ -1909,7 +1928,7 @@ function onCropPointerDown(e: ReactPointerEvent<HTMLElement>) {
       // drag once it moves. No polygon points here.
       const bbox = drawBBoxRef.current;
       const frame = activeLayerFrameQuad();
-      if (bbox && frame) {
+      if (bbox && frame && !activeLayerLocked()) {
         const kind = handleAt(frame);
         if (kind && armScale(kind, bbox, frame)) return;
         if (pointInQuad(frame, point)) {
@@ -2407,7 +2426,7 @@ function eraseCropRegion() {
   }
 
 function doCropCut() {
-    if (!cropClosedRef.current) return;
+    if (!cropClosedRef.current || activeLayerLocked()) return;
     const stored = extractCropStored();
     if (!stored) return;
     drawClipboardRef.current = {
@@ -2449,6 +2468,7 @@ function doMaskSeparate() {
   }
 
 function doMaskMerge() {
+    if (activeLayerLocked()) return;
     const order = drawLayerOrderRef.current;
     const idx = order.indexOf(drawActiveLayerRef.current);
     if (idx <= 0) return;
@@ -3367,6 +3387,7 @@ function alignGradientPoint(axis: "vertical" | "horizontal") {
   }
 
 function confirmGradient() {
+    if (activeLayerLocked()) return;
     const pts = useProcessStore.getState().gradientPoints;
     const cur = drawCurrentRef.current;
     if (!pts || !cur) return;
@@ -4118,7 +4139,7 @@ function activateEyedropper(clientX: number, clientY: number) {
   }
 
 function onDrawPointerDown(e: ReactPointerEvent<HTMLElement>) {
-    if (!drawOpen) return;
+    if (!drawOpen || activeLayerLocked()) return;
     // Only the primary pointer starts a stroke. On the zoom
     // area the zoom handler runs BEFORE this one: the second
     // finger's pointer-down registers the pinch, whose start
@@ -4877,6 +4898,7 @@ const renderInpaintToolPanel = () => {
     switchDrawTool,
     toggleBlurLink,
     toggleDrawLayerVisible,
+    toggleDrawLayerLocked,
     updateDofPreview,
     updateFilterPreview,
     updateOutlineEffect,

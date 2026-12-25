@@ -312,6 +312,8 @@ export type LayerBase = {
   id: string;
   name: string;
   visible: boolean;
+  // Locked (keim 2026-12-25); absent = unlocked.
+  locked?: boolean;
   // Canvas globalCompositeOperation value.
   blend: string;
   // Opacity percent.

@@ -154,6 +154,8 @@ export type DrawLayerData = {
   bbox: DrawBBox | null;
   painted: boolean;
   visible: boolean;
+  // Locked (keim 2026-12-25): editing forbidden while true.
+  locked?: boolean;
   // Compositing against the layers below: a canvas
   // globalCompositeOperation value and an opacity percent.
   blend: string;
