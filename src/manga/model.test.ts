@@ -6,6 +6,8 @@ import {
   addPanel,
   buildTextHtml,
   canAddLayer,
+  placeMangaImageInPanel,
+  duplicateLayer,
   coverAffine,
   createDocument,
   createDocumentFromServerImage,
@@ -1353,5 +1355,30 @@ describe("fill layer (keim 2026-12-24, renamed 2026-12-25)", () => {
     };
     const migrated = migrateDocument(JSON.parse(JSON.stringify(stripped)));
     expect(migrated.pages[0]!.panels[0]!.layers).toHaveLength(0);
+  });
+});
+
+describe("manga-placed image insertion (keim 2026-12-25)", () => {
+  const img = (id: number) =>
+    createServerImageLayer({ kind: "job", id }, null, 100, 100,
+      { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 }, seqIds());
+  it("inserts flagged on top, then replaces in place", () => {
+    const panel = createPanel({ minX: 0, minY: 0, maxX: 100, maxY: 100 }, seqIds());
+    const first = placeMangaImageInPanel(panel, img(1))!;
+    expect(first.layers).toHaveLength(1);
+    expect(first.layers[0]).toMatchObject({ kind: "image", mangaPlaced: true });
+    const locked = { ...first, layers: first.layers.map((l) => ({ ...l, locked: true })) };
+    const second = placeMangaImageInPanel(locked, img(2))!;
+    expect(second.layers).toHaveLength(1);
+    const layer = second.layers[0]!;
+    expect(layer.id).toBe(first.layers[0]!.id);
+    expect(layer.locked).toBe(true);
+    expect(layer.kind === "image" && layer.source.type === "server" && layer.source.ref.id).toBe(2);
+  });
+  it("duplicate clears the flag", () => {
+    const panel = createPanel({ minX: 0, minY: 0, maxX: 100, maxY: 100 }, seqIds());
+    const placed = placeMangaImageInPanel(panel, img(1))!;
+    const copy = duplicateLayer(placed.layers[0]!, seqIds());
+    expect(copy.kind === "image" && copy.mangaPlaced).toBeUndefined();
   });
 });

@@ -26,7 +26,7 @@ export function ImageCandidateGrid(props: {
 }) {
   return (
     <div
-      className="absolute inset-x-0 z-20 border-t bg-[var(--surface)]"
+      className="absolute inset-x-0 z-50 border-t bg-[var(--surface)]"
       role="group"
       aria-label={props.ariaLabel}
       style={{ bottom: "4.25rem" }}

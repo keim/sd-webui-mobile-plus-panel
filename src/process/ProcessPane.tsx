@@ -1422,19 +1422,25 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                       <div
                         role="group"
                         aria-label="新規レイヤーの種類"
-                        className="absolute top-0 z-30 flex border border-[var(--border)] bg-[var(--surface)] shadow-lg"
-                        style={{ right: "calc(100% + 0.5rem)" }}
+                        className="absolute top-0 z-30 grid grid-cols-4 border border-[var(--border)] bg-[var(--surface)] shadow-lg"
+                        style={{ right: "calc(100% + 0.5rem)", gridTemplateColumns: "repeat(4, 3.5rem)" }}
                       >
                         {(
                           [
                             ["ノーマル", "ノーマルレイヤーを追加", () => addDrawLayer(), "M4 7h16M4 12h16M4 17h16"],
-                            ["吹き出し", "吹き出しレイヤーを追加", () => addTextDrawLayer("balloon"), "M21 12a8 8 0 1 1-3-6.2L21 5l-1 3.2c.6 1.1 1 2.4 1 3.8Z"],
-                            ["テキスト", "テキストレイヤーを追加", () => addTextDrawLayer("text"), "M5 5h14M12 5v14"],
-                            ["効果線", "効果線レイヤーを追加", () => addEffectDrawLayer(), "M12 3v4M12 17v4M3 12h4M17 12h4M5.6 5.6l2.8 2.8M15.6 15.6l2.8 2.8M18.4 5.6l-2.8 2.8M8.4 15.6l-2.8 2.8"],
-                            ["塗り", "塗りレイヤーを追加", () => addGradientDrawLayer(), "M4 20h16M6 16l8-11 4 5-3 6H6Z"],
                             ["画像", "画像レイヤーを追加", () => setImageGridOpen(true), "M4 5h16v14H4zM4 16l5-5 3 3 3-3 5 5M9 9h.01"],
+                            ["塗り", "塗りレイヤーを追加", () => addGradientDrawLayer(), "M4 20h16M6 16l8-11 4 5-3 6H6Z"],
+                            null,
+                            ["テキスト", "テキストレイヤーを追加", () => addTextDrawLayer("text"), "M5 5h14M12 5v14"],
+                            ["吹き出し", "吹き出しレイヤーを追加", () => addTextDrawLayer("balloon"), "M21 12a8 8 0 1 1-3-6.2L21 5l-1 3.2c.6 1.1 1 2.4 1 3.8Z"],
+                            ["効果線", "効果線レイヤーを追加", () => addEffectDrawLayer(), "M12 3v4M12 17v4M3 12h4M17 12h4M5.6 5.6l2.8 2.8M15.6 15.6l2.8 2.8M18.4 5.6l-2.8 2.8M8.4 15.6l-2.8 2.8"],
+                            null,
                           ] as const
-                        ).map(([label, aria, add, path]) => (
+                        ).map((entry, entryIdx) =>
+                          entry === null ? (
+                            <div key={`blank-${entryIdx}`} aria-hidden="true" style={{ minHeight: "3.25rem", minWidth: "3.5rem" }} />
+                          ) : (
+                            (([label, aria, add, path]) => (
                           <button
                             key={label}
                             type="button"
@@ -1453,7 +1459,9 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                             </svg>
                             {label}
                           </button>
-                        ))}
+                            ))(entry)
+                          ),
+                        )}
                       </div>
                     )}
                     <button

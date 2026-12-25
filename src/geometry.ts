@@ -180,6 +180,10 @@ export type DrawLayerData = {
   visible: boolean;
   // Locked (keim 2026-12-25): editing forbidden while true.
   locked?: boolean;
+  // Manga-pane placed image flag (keim 2026-12-25),
+  // carried through the process pane so write-back keeps
+  // the replacement target.
+  mangaPlaced?: boolean;
   // Compositing against the layers below: a canvas
   // globalCompositeOperation value and an opacity percent.
   blend: string;

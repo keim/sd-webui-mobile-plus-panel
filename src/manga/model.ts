@@ -371,6 +371,11 @@ export type ImageLayer = LayerBase & {
   // transition the layer to a local asset.
   affine: AffineMatrix;
   painted: boolean;
+  // Placed from the manga pane's image insertion (keim
+  // 2026-12-25): a later manga-pane insertion replaces
+  // this layer instead of stacking a new one. Absent =
+  // not manga-placed.
+  mangaPlaced?: boolean;
 };
 
 export type { BalloonSpec, DrawEffectSpec, DrawGradientSpec, FillType, TextAlign, TextLayerParams, TextLayerVariant, TextStrokeSpec };
@@ -1090,7 +1095,48 @@ export function duplicateLayer(layer: Layer, idGen: IdGen = defaultIdGen): Layer
   // Deep copy through JSON: layers are serializable by design.
   const copy = JSON.parse(JSON.stringify(layer)) as Layer;
   copy.id = idGen("layer");
+  // The copy is not the manga-placed layer (keim
+  // 2026-12-25): only one flagged layer per panel.
+  if (copy.kind === "image") delete copy.mangaPlaced;
   return copy;
+}
+
+// Manga-pane image insertion (keim 2026-12-25): the
+// inserted layer carries the mangaPlaced flag. When the
+// panel already has a flagged layer, the new image
+// replaces it in place (same slot, id, lock, visibility,
+// blend, alpha, outline); otherwise it is inserted on
+// top. Returns null when the panel is at the layer cap
+// and no flagged layer exists to replace.
+export function placeMangaImageInPanel(
+  panel: PanelGroup,
+  layer: ImageLayer,
+): PanelGroup | null {
+  const flagged: ImageLayer = { ...layer, mangaPlaced: true };
+  const idx = panel.layers.findIndex(
+    (l) => l.kind === "image" && l.mangaPlaced,
+  );
+  if (idx >= 0) {
+    const old = panel.layers[idx] as ImageLayer;
+    const layers = panel.layers.slice();
+    layers[idx] = {
+      ...flagged,
+      id: old.id,
+      visible: old.visible,
+      locked: old.locked,
+      blend: old.blend,
+      alpha: old.alpha,
+      outline: old.outline,
+      contentVersion: old.contentVersion + 1,
+    };
+    return { ...panel, layers, contentVersion: panel.contentVersion + 1 };
+  }
+  if (!canAddLayer(panel)) return null;
+  return {
+    ...panel,
+    layers: [...panel.layers, flagged],
+    contentVersion: panel.contentVersion + 1,
+  };
 }
 
 export function duplicatePanel(

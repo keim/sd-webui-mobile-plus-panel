@@ -27,7 +27,7 @@ import {
   MANGA_PAGE_DEFAULT_H,
   MANGA_PAGE_DEFAULT_W,
   NEW_PAGE_TEMPLATES,
-  canAddLayer,
+  placeMangaImageInPanel,
   coverAffine,
   createDocument,
   createLocalImageLayer,
@@ -56,6 +56,7 @@ import {
   updateSplitNode,
   withFramePoints,
   type BleedSides,
+  type ImageLayer,
   type Layer,
   type MangaDocument,
   type MangaPage,
@@ -890,26 +891,26 @@ export function MangaPane(props: {
     // selected (keim 2026-12-22), including after a split.
   };
 
-  // Image placement (approved plan): into the selected panel
-  // as a new top layer, or a fresh panel when none selected.
-  const placeImageLayer = (layer: Layer) => {
+  // Image placement (keim 2026-12-25): the inserted
+  // layer is flagged mangaPlaced; a flagged layer already
+  // in the selected panel is replaced in place, otherwise
+  // the image goes on top. No selection: a fresh panel.
+  const placeImageLayer = (layer: ImageLayer) => {
     if (!page) return;
-    if (selectedPanel && canAddLayer(selectedPanel)) {
-      updatePage(replacePanel(page, {
-        ...selectedPanel,
-        layers: [...selectedPanel.layers, layer],
-        contentVersion: selectedPanel.contentVersion + 1,
-      }));
-    } else if (selectedPanel) {
-      setImportMessage("レイヤー上限（10枚）に達しています。");
-      return;
+    if (selectedPanel) {
+      const placed = placeMangaImageInPanel(selectedPanel, layer);
+      if (!placed) {
+        setImportMessage("レイヤー上限（10枚）に達しています。");
+        return;
+      }
+      updatePage(replacePanel(page, placed));
     } else {
       const margin = pageSettingsOf(page).marginPx;
       const panel = createPanel({
         minX: margin, minY: margin,
         maxX: page.width - margin, maxY: page.height - margin,
       }, undefined, "foreground");
-      updatePage(addPanel(page, { ...panel, layers: [layer] }));
+      updatePage(addPanel(page, { ...panel, layers: [{ ...layer, mangaPlaced: true }] }));
       setSelectedPanelId(panel.id);
     }
     setTool(null);
