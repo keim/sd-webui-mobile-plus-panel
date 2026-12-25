@@ -82,7 +82,8 @@ import {
 import { renderTextBitmap, textBitmapBBox } from "../manga/textRender";
 import { paintEffectLines } from "../manga/effectRender";
 import { paintGradient } from "../manga/gradientRender";
-import { DEFAULT_EFFECT_SPEC } from "../manga/model";
+import { coverAffine, DEFAULT_EFFECT_SPEC } from "../manga/model";
+import type { ImageCandidate } from "../ImageCandidateGrid";
 import { buildTextHtml, DEFAULT_BALLOON_PARAMS, DEFAULT_TEXT_PARAMS, DEFAULT_TEXT_STROKE } from "../manga/model";
 import type { DrawEffectSpec, DrawGradientSpec, DrawTextSpec, TextLayerVariant } from "../geometry";
 import {
@@ -829,6 +830,79 @@ function addGradientDrawLayer() {
   rebuildDrawComposites();
 }
 
+// Image layer (keim 2026-12-25): a candidate image (or a
+// local file) loaded as a new normal layer, cover-fitted
+// to the panel frame bbox like manga image placement. A
+// candidate keeps its server reference as archive
+// provenance, so manga write-back / archive keep the
+// server copy while the bitmap is untouched.
+async function addImageDrawLayer(
+  source:
+    | { candidate: ImageCandidate }
+    | { file: File },
+) {
+  const order = drawLayerOrderRef.current;
+  if (order.length >= DRAW_LAYER_MAX) return;
+  const candidate = "candidate" in source ? source.candidate : null;
+  const url = candidate
+    ? candidate.imageUrl
+    : URL.createObjectURL((source as { file: File }).file);
+  if (!url) return;
+  const img = new Image();
+  img.src = url;
+  try {
+    await img.decode();
+  } catch {
+    if (!candidate) URL.revokeObjectURL(url);
+    return;
+  }
+  if (order.length >= DRAW_LAYER_MAX) return;
+  const w = img.naturalWidth || candidate?.width || 768;
+  const h = img.naturalHeight || candidate?.height || 768;
+  const canvas = document.createElement("canvas");
+  canvas.width = w;
+  canvas.height = h;
+  canvas.getContext("2d")?.drawImage(img, 0, 0);
+  if (!candidate) URL.revokeObjectURL(url);
+  if (drawDrawingRef.current) cancelDrawStrokeForPinch();
+  stashActiveDrawLayer();
+  const id = drawLayerSeqRef.current++;
+  const ai = order.indexOf(drawActiveLayerRef.current);
+  order.splice(ai + 1, 0, id);
+  const bb = drawNatural
+    ? panelMaskBBox(panelMask, drawNatural, panelOriginRef.current)
+    : null;
+  const rect = bb ?? { minX: 0, minY: 0, maxX: w, maxY: h };
+  const affine = coverAffine(w, h, rect);
+  drawLayerDataRef.current.set(id, {
+    stored: null,
+    cutout: { image: canvas, x: 0, y: 0, affine },
+    bbox: {
+      minX: affine.e,
+      minY: affine.f,
+      maxX: affine.e + w * affine.a,
+      maxY: affine.f + h * affine.d,
+    },
+    painted: true,
+    visible: true,
+    blend: "source-over",
+    alpha: 100,
+    outline: null,
+    contentVersion: 1,
+    archiveSourceRef: candidate ? candidate.ref : null,
+    archiveSourceCanvas: candidate ? canvas : null,
+    archiveSourceUrl: candidate ? candidate.imageUrl : null,
+  });
+  drawThumbsRef.current.set(id, null);
+  drawActiveLayerRef.current = id;
+  markProcessModified();
+  loadDrawLayerToCanvas(id);
+  drawThumbsRef.current.set(id, makeDrawThumb());
+  setDrawPainted(anyDrawLayerPainted());
+  syncDrawLayerUI();
+  rebuildDrawComposites();
+}
+
 function updateActiveGradientLayer(patch: Partial<DrawGradientSpec>) {
   const id = drawActiveLayerRef.current;
   const data = drawLayerDataRef.current.get(id);
@@ -896,15 +970,13 @@ function onLayerDragPointerDown(
     cand.timer = window.setTimeout(() => {
       if (layerDragRef.current !== cand) return;
       if (surface === "rail") {
-        // Long-press on a rail thumbnail opens the layer tool.
-        // When it is already open the press is a no-op (the
-        // tool toggle would close it) and the following click
-        // still selects the layer.
+        // Long-press on a rail thumbnail toggles that
+        // layer's lock (keim 2026-12-25; replaces the old
+        // open-layer-tool long-press). The following click
+        // is swallowed so selection does not also change.
         layerDragRef.current = null;
-        if (!layerOpen) {
-          layerDragSwallowRef.current = true;
-          selectProcessTool("layer");
-        }
+        layerDragSwallowRef.current = true;
+        toggleDrawLayerLocked(id);
       } else {
         cand.armed = true;
         setLayerDragId(id);
@@ -1602,10 +1674,13 @@ function cropDragQuad(
         }
       }
     }
-    return layerHandleDragQuad(q0, drag.kind, drag.start, {
-      x: px,
-      y: py,
-    });
+    return layerHandleDragQuad(
+      q0,
+      drag.kind,
+      drag.start,
+      { x: px, y: py },
+      point.scale ?? 1,
+    );
   }
 
 function applyCropDrag(
@@ -4851,6 +4926,7 @@ const renderInpaintToolPanel = () => {
     addEffectDrawLayer,
     updateActiveEffectLayer,
     addGradientDrawLayer,
+    addImageDrawLayer,
     updateActiveGradientLayer,
     closeFilterSession,
     confirmDof,

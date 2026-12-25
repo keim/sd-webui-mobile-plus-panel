@@ -22,6 +22,8 @@ import {
   BALLOON_FONT_SIZE_STOPS,
   fontSizeStopsOf,
   fontSizeStopIndex,
+  layerHandleDragQuad,
+  snapRotationAngle,
 } from "./geometry";
 
 describe("quad basics", () => {
@@ -46,6 +48,29 @@ describe("quad basics", () => {
     const bb = quadBBox(rotateQuad(q, { x: 10, y: 5 }, Math.PI / 2));
     expect(bb.maxX - bb.minX).toBeCloseTo(10);
     expect(bb.maxY - bb.minY).toBeCloseTo(20);
+  });
+  it("rotation snaps to 45-degree steps from 0 (keim 2026-12-25)", () => {
+    // Radius 200 image px at scale 1: SNAP_PX 12 display px
+    // is 0.06 rad of catch range.
+    expect(snapRotationAngle(0.05, 200)).toBe(0);
+    expect(snapRotationAngle(Math.PI / 4 - 0.05, 200)).toBeCloseTo(Math.PI / 4);
+    expect(snapRotationAngle(Math.PI / 2 + 0.05, 200)).toBeCloseTo(Math.PI / 2);
+    expect(snapRotationAngle(0.2, 200)).toBe(0.2);
+    // A rotate drag ending near 45 degrees lands exactly on it.
+    const q = quadFromBBox({ minX: 0, minY: 0, maxX: 200, maxY: 100 });
+    const center = { x: 100, y: 50 };
+    const start = { x: center.x, y: center.y - 200 };
+    const near = Math.PI / 4 - 0.04;
+    const point = {
+      x: center.x + 200 * Math.sin(near),
+      y: center.y - 200 * Math.cos(near),
+    };
+    const out = layerHandleDragQuad(q, "rotate", start, point, 1);
+    const topEdgeAngle = Math.atan2(
+      (out[1] as { y: number }).y - (out[0] as { y: number }).y,
+      (out[1] as { x: number }).x - (out[0] as { x: number }).x,
+    );
+    expect(topEdgeAngle).toBeCloseTo(Math.PI / 4);
   });
   it("pointInQuad inside / outside", () => {
     const q = quadFromBBox({ minX: 0, minY: 0, maxX: 100, maxY: 50 });

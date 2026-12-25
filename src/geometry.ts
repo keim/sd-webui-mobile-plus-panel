@@ -223,6 +223,9 @@ export type DrawLayerData = {
   // as a local asset with this as sourceRef.
   archiveSourceRef?: { kind: "job" | "upload"; id: number } | null;
   archiveSourceCanvas?: HTMLCanvasElement | null;
+  // Display URL of that original (image layers added from
+  // the candidate grid carry their own, keim 2026-12-25).
+  archiveSourceUrl?: string | null;
 };
 // Layer blend modes (value = canvas globalCompositeOperation;
 // the CSS mix-blend-mode name is the same except source-over,
@@ -553,6 +556,22 @@ export function layerFrameHandles(
   ];
 }
 
+// Rotation snap (keim 2026-12-25): the layer's absolute
+// angle catches on 45-degree steps from 0 within the common
+// SNAP_PX display-pixel range, converted to an angle at the
+// pointer's radius. `scale` is image px per display px.
+export function snapRotationAngle(
+  angle: number,
+  radius: number,
+  scale = 1,
+): number {
+  const step = Math.PI / 4;
+  const snapped = Math.round(angle / step) * step;
+  const threshold =
+    radius > 0 ? (SNAP_PX * Math.max(scale, 0.01)) / radius : 0;
+  return Math.abs(snapped - angle) <= threshold ? snapped : angle;
+}
+
 // The quad after a handle drag from `start` to `point`
 // (both natural coordinates). Move drags are handled by
 // the callers (translation + image-edge detent).
@@ -561,6 +580,7 @@ export function layerHandleDragQuad(
   handle: LayerHandleKind,
   start: QuadPoint,
   point: QuadPoint,
+  scale = 1,
 ): LayerQuad {
   const axes = quadAxes(quad0);
   if (!axes) return quad0;
@@ -569,7 +589,14 @@ export function layerHandleDragQuad(
     const center = quadCenter(quad0);
     const a0 = Math.atan2(start.y - center.y, start.x - center.x);
     const a1 = Math.atan2(point.y - center.y, point.x - center.x);
-    return rotateQuad(quad0, center, a1 - a0);
+    const baseAngle = Math.atan2(u.y, u.x);
+    const radius = Math.hypot(point.x - center.x, point.y - center.y);
+    const angle = snapRotationAngle(
+      baseAngle + (a1 - a0),
+      radius,
+      scale,
+    );
+    return rotateQuad(quad0, center, angle - baseAngle);
   }
   // Pointer delta inverse-rotated into local axes.
   const dxw = point.x - start.x;

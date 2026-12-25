@@ -2147,6 +2147,38 @@ export function App() {
         };
         if (
           d.cutout &&
+          !orig &&
+          d.archiveSourceRef &&
+          d.archiveSourceCanvas === d.cutout.image
+        ) {
+          // Image layer added in the process pane from a
+          // candidate (keim 2026-12-25), bitmap untouched:
+          // keep the server reference, no upload.
+          const m = d.cutout.affine;
+          edited.push({
+            ...base,
+            kind: "image",
+            source: {
+              type: "server",
+              ref: d.archiveSourceRef,
+              imageUrl: d.archiveSourceUrl ?? null,
+            },
+            naturalWidth: d.cutout.image.width,
+            naturalHeight: d.cutout.image.height,
+            affine: {
+              a: m.a,
+              b: m.b,
+              c: m.c,
+              d: m.d,
+              e: m.e + m.a * d.cutout.x + m.c * d.cutout.y - origin.x,
+              f: m.f + m.b * d.cutout.x + m.d * d.cutout.y - origin.y,
+            },
+            painted: d.painted,
+          } satisfies ImageLayer);
+          continue;
+        }
+        if (
+          d.cutout &&
           orig &&
           session.origCanvasByProcessId.get(pid) === d.cutout.image
         ) {
@@ -5264,6 +5296,11 @@ export function App() {
             ? { kind: "upload", id: processSource.uploadId }
             : null;
       live.archiveSourceCanvas = live.archiveSourceRef ? full : null;
+      live.archiveSourceUrl = url;
+      // Source layer starts locked (keim 2026-12-25):
+      // entering the process pane from the Editor image
+      // keeps the original untouched until unlocked.
+      live.locked = true;
       // The init layer is the active one: its live bbox follows
       // (a later stash materializes from it).
       drawBBoxRef.current = live.bbox;
@@ -7337,7 +7374,7 @@ export function App() {
             source: {
               type: "server",
               ref: d.archiveSourceRef,
-              imageUrl: processSource?.imageUrl ?? processSource?.displayUrl ?? null,
+              imageUrl: d.archiveSourceUrl ?? processSource?.imageUrl ?? processSource?.displayUrl ?? null,
             },
             naturalWidth: d.archiveSourceCanvas.width,
             naturalHeight: d.archiveSourceCanvas.height,
@@ -12930,7 +12967,7 @@ export function App() {
           </section>
         )}
 
-        {tab === "process" && <ProcessPane ctx={{ logic: processLogic, createEditedJob, editorCanSaveEdited: editorCanSaveEdited && !mangaEditActive, mangaEdit: mangaEditActive ? { frameLocked: mangaFrameLocked } : null, editorSource, ensurePanelCapacity, estimateDepth, imageNamePlate, inpaintPrompt, lamaInpaint, onProcessBackButton, openMangaPane, processZoom, removeBg, saveEditedFromProcessPane, archiveProcessPage: () => void archiveProcessPage(), sdInpaint, switchTab, prompt, setTextTarget }} />}
+        {tab === "process" && <ProcessPane ctx={{ logic: processLogic, createEditedJob, editorCanSaveEdited: editorCanSaveEdited && !mangaEditActive, mangaEdit: mangaEditActive ? { frameLocked: mangaFrameLocked } : null, editorSource, ensurePanelCapacity, estimateDepth, imageNamePlate, inpaintPrompt, lamaInpaint, onProcessBackButton, openMangaPane, processZoom, removeBg, saveEditedFromProcessPane, archiveProcessPage: () => void archiveProcessPage(), imageCandidates: mangaImageCandidates, sdInpaint, switchTab, prompt, setTextTarget }} />}
         {tab === "manga" && (
           <MangaPane
             onBack={closeMangaPaneToEditor}

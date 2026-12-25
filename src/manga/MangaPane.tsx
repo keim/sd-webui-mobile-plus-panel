@@ -82,6 +82,10 @@ import { effectSpecOf, gradientSpecOf } from "./model";
 import { importGenerationJson } from "./importJson";
 import { bytesToBase64 } from "../api";
 import { useImageZoom, type PageViewTransfer } from "../imageZoom";
+import {
+  ImageCandidateGrid,
+  type ImageCandidate,
+} from "../ImageCandidateGrid";
 
 export type MangaCurrentImage = {
   ref: ServerImageRef;
@@ -89,17 +93,9 @@ export type MangaCurrentImage = {
   name: string;
 } | null;
 
-// Image-placement candidate (keim 2026-12-22): the same
-// merged generation + upload list as the Editor side
-// thumbnail column, newest first, capped at 200 by App.
-export type MangaImageCandidate = {
-  ref: ServerImageRef;
-  imageUrl: string | null;
-  thumbUrl: string | null;
-  name: string;
-  width: number | null;
-  height: number | null;
-};
+// Image-placement candidate (keim 2026-12-22): shared
+// with the process pane image layer (keim 2026-12-25).
+export type MangaImageCandidate = ImageCandidate;
 
 type Composite = { url: string; version: number };
 
@@ -2313,77 +2309,14 @@ export function MangaPane(props: {
           </div>
         )}
         {tool === "image" && (
-          <div
-            className="absolute inset-x-0 z-20 border-t bg-[var(--surface)]"
-            role="group"
-            aria-label="画像設置パネル"
-            style={{ bottom: "4.25rem" }}
-          >
-            {/* Thumbnail list (keim 2026-12-22): generation +
-                upload images, same source/order as the Editor
-                side column. 5 rows x 4 columns visible, scroll
-                beyond 20, at most 200 (capped in App). Tap
-                places the image into the selected panel. The
-                file route stays as a slim row above the grid
-                (judgment: keep the existing local-file path). */}
-            <label className="flex items-center justify-center px-1 py-0 text-xs font-semibold"
-              style={{ minHeight: "2.5rem" }}>
-              ファイルから配置
-              <input
-                type="file"
-                accept="image/*"
-                aria-label="画像ファイル選択"
-                className="hidden"
-                onChange={(e) => {
-                  const f = e.target.files?.[0];
-                  if (f) void placeImageFile(f);
-                }}
-              />
-            </label>
-            <div
-              data-manga-image-grid="true"
-              className="grid overflow-y-auto"
-              style={{
-                gridTemplateColumns: "repeat(4, 1fr)",
-                // 5 rows of square cells (cell = 100vw/4).
-                maxHeight: "calc(100vw / 4 * 5)",
-              }}
-            >
-              {(props.imageCandidates ?? []).map((candidate) => (
-                <button
-                  key={`${candidate.ref.kind}-${candidate.ref.id}`}
-                  type="button"
-                  aria-label={`画像を配置 ${candidate.name}`}
-                  disabled={!page}
-                  onClick={() => void placeCandidateImage(candidate)}
-                  className="relative block aspect-square w-full overflow-hidden p-0 disabled:opacity-40"
-                  style={{ minHeight: 0 }}
-                >
-                  <img
-                    src={(candidate.thumbUrl ?? candidate.imageUrl) ?? undefined}
-                    loading="lazy"
-                    alt=""
-                    className="block h-full w-full object-cover"
-                  />
-                  {candidate.ref.kind === "upload" && (
-                    <span
-                      aria-hidden="true"
-                      className="absolute bottom-1 left-1 flex items-center justify-center border border-[var(--border)] bg-[var(--surface)] px-1 text-[10px] font-semibold leading-tight text-[var(--text)]"
-                      style={{ minHeight: "1rem" }}
-                    >
-                      UP
-                    </span>
-                  )}
-                </button>
-              ))}
-              {(props.imageCandidates ?? []).length === 0 && (
-                <div className="col-span-4 flex items-center justify-center px-2 text-xs text-[var(--dim)]"
-                  style={{ minHeight: "3.25rem" }}>
-                  配置できる画像がありません
-                </div>
-              )}
-            </div>
-          </div>
+          <ImageCandidateGrid
+            candidates={props.imageCandidates ?? []}
+            ariaLabel="画像設置パネル"
+            pickLabelPrefix="画像を配置"
+            disabled={!page}
+            onPick={(candidate) => void placeCandidateImage(candidate)}
+            onFile={(f) => void placeImageFile(f)}
+          />
         )}
         {tool === "json" && (
           <div

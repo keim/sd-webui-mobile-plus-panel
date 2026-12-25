@@ -28,6 +28,10 @@ import {
 } from "../stamp";
 import { SIZE_LANDSCAPE_ROW, SIZE_PORTRAIT_COL } from "../constants";
 import { useProcessStore } from "./store";
+import {
+  ImageCandidateGrid,
+  type ImageCandidate,
+} from "../ImageCandidateGrid";
 import type { useProcessLogic } from "./logic";
 import {
   cropOverlayRef,
@@ -87,6 +91,9 @@ export type ProcessPaneCtx = {
   removeBg: any;
   saveEditedFromProcessPane: () => void;
   archiveProcessPage: () => void;
+  // Image-layer candidates (keim 2026-12-25): same list as
+  // the manga pane image placement.
+  imageCandidates: ImageCandidate[];
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   sdInpaint: any;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -102,6 +109,8 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
   // outline color/width, text settings, balloon text/kind,
   // font size, effect sliders, fill start/end color.
   const [layerCellPopup, setLayerCellPopup] = useState<string | null>(null);
+  // Image-layer candidate grid (keim 2026-12-25).
+  const [imageGridOpen, setImageGridOpen] = useState(false);
   const [textColorTarget, setTextColorTarget] = useState<
     "text" | "stroke" | null
   >(null);
@@ -121,6 +130,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
     removeBg,
     saveEditedFromProcessPane,
     archiveProcessPage,
+    imageCandidates,
     sdInpaint,
     switchTab,
     prompt,
@@ -134,6 +144,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
     addEffectDrawLayer,
     updateActiveEffectLayer,
     addGradientDrawLayer,
+    addImageDrawLayer,
     updateActiveGradientLayer,
     confirmDof,
     confirmFilter,
@@ -1421,6 +1432,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                             ["テキスト", "テキストレイヤーを追加", () => addTextDrawLayer("text"), "M5 5h14M12 5v14"],
                             ["効果線", "効果線レイヤーを追加", () => addEffectDrawLayer(), "M12 3v4M12 17v4M3 12h4M17 12h4M5.6 5.6l2.8 2.8M15.6 15.6l2.8 2.8M18.4 5.6l-2.8 2.8M8.4 15.6l-2.8 2.8"],
                             ["塗り", "塗りレイヤーを追加", () => addGradientDrawLayer(), "M4 20h16M6 16l8-11 4 5-3 6H6Z"],
+                            ["画像", "画像レイヤーを追加", () => setImageGridOpen(true), "M4 5h16v14H4zM4 16l5-5 3 3 3-3 5 5M9 9h.01"],
                           ] as const
                         ).map(([label, aria, add, path]) => (
                           <button
@@ -2784,6 +2796,21 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                     </button>
                   </div>
                 </div>
+              )}
+              {imageGridOpen && (
+                <ImageCandidateGrid
+                  candidates={imageCandidates}
+                  ariaLabel="画像レイヤー選択パネル"
+                  pickLabelPrefix="画像レイヤーに読み込む"
+                  onPick={(candidate) => {
+                    setImageGridOpen(false);
+                    void addImageDrawLayer({ candidate });
+                  }}
+                  onFile={(file) => {
+                    setImageGridOpen(false);
+                    void addImageDrawLayer({ file });
+                  }}
+                />
               )}
               {layerOpen && (
                 <>
