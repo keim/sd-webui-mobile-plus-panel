@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { effectLinePolygon, effectLineSegments } from "./effectRender";
+import {
+  effectDensityFactor,
+  effectFoldedDensity,
+  effectLinePolygon,
+  effectLineSegments,
+} from "./effectRender";
 import { DEFAULT_EFFECT_SPEC } from "./model";
 
 const rect = { minX: 0, minY: 0, maxX: 1000, maxY: 800 };
@@ -59,17 +64,110 @@ describe("effect line taper geometry (keim 2026-12-25)", () => {
     }
   });
 
-  it("speed: tip at the right, taper over half the layer width", () => {
+  it("speed: left edge start, tip scattered over the right half, taper over half the layer width", () => {
     const segs = effectLineSegments({
       ...DEFAULT_EFFECT_SPEC,
       effect: "speed",
       rect,
       density: 30,
     });
+    expect(segs).toHaveLength(30);
     for (const s of segs) {
-      expect(s.x1).toBeGreaterThan(s.x2);
+      // Far end starts at the left edge for every line.
+      expect(s.x2).toBe(0);
+      // Tip scatters over [width/2, width].
+      expect(s.x1).toBeGreaterThanOrEqual(500);
+      expect(s.x1).toBeLessThanOrEqual(1000);
       expect(s.y1).toBe(s.y2);
       expect(s.taperLength).toBe(500);
     }
+    // The scatter actually spreads the tips.
+    const tips = segs.map((s) => s.x1);
+    expect(Math.max(...tips) - Math.min(...tips)).toBeGreaterThan(200);
+  });
+});
+
+describe("transformed-rect density / width (keim 2026-12-25)", () => {
+  const speedSpec = {
+    ...DEFAULT_EFFECT_SPEC,
+    effect: "speed" as const,
+    rect,
+    density: 40,
+    lineWidth: 4,
+  };
+  const scaleY2 = { a: 1, b: 0, c: 0, d: 2, e: 0, f: 0 };
+
+  it("speed: doubling the height doubles the count, width and spacing unchanged", () => {
+    const base = effectLineSegments(speedSpec);
+    const grown = effectLineSegments(speedSpec, scaleY2);
+    expect(base).toHaveLength(40);
+    expect(grown).toHaveLength(80);
+    // Same absolute widths for the lines that already existed.
+    for (let i = 0; i < base.length; i++) {
+      expect(grown[i]!.width).toBe(base[i]!.width);
+      // Anchored spacing: existing lines keep their
+      // transformed-space y (local y halves under scaleY 2).
+      expect(grown[i]!.y1 * 2).toBeCloseTo(base[i]!.y1);
+    }
+    // Nominal spacing is rect height / density = 20px.
+    const ys = grown.map((s) => s.y1 * 2).sort((a, b) => a - b);
+    expect(ys[ys.length - 1]!).toBeLessThan(1600);
+    expect(ys[ys.length - 1]!).toBeGreaterThan(1500);
+  });
+
+  it("speed: shrinking the height reduces the count", () => {
+    const shrunk = effectLineSegments(speedSpec, {
+      a: 1, b: 0, c: 0, d: 0.5, e: 0, f: 0,
+    });
+    expect(shrunk).toHaveLength(20);
+  });
+
+  it("speed: rotation alone does not change count or width", () => {
+    const rot = Math.PI / 4;
+    const rotated = effectLineSegments(speedSpec, {
+      a: Math.cos(rot), b: Math.sin(rot),
+      c: -Math.sin(rot), d: Math.cos(rot), e: 0, f: 0,
+    });
+    expect(rotated).toHaveLength(40);
+    const base = effectLineSegments(speedSpec);
+    for (let i = 0; i < base.length; i++) {
+      expect(rotated[i]!.width).toBe(base[i]!.width);
+    }
+  });
+
+  it("concentration: uniform scale grows the count, inner radius and width stay absolute", () => {
+    const spec = {
+      ...DEFAULT_EFFECT_SPEC,
+      rect,
+      center: { x: 500, y: 400 },
+      density: 40,
+      innerRadius: 100,
+      lineWidth: 4,
+    };
+    const base = effectLineSegments(spec);
+    const grown = effectLineSegments(spec, {
+      a: 2, b: 0, c: 0, d: 2, e: 0, f: 0,
+    });
+    expect(base).toHaveLength(40);
+    expect(grown).toHaveLength(80);
+    // Tip radius in transformed space: local distance from
+    // the center times the scale stays around innerRadius.
+    for (const s of grown) {
+      const tipR = Math.hypot(s.x1 - 500, s.y1 - 400) * 2;
+      expect(tipR).toBeGreaterThanOrEqual(75);
+      expect(tipR).toBeLessThanOrEqual(125);
+      expect(s.width).toBeGreaterThanOrEqual(0.5);
+      expect(s.width).toBeLessThanOrEqual(4 * 1.5);
+    }
+  });
+
+  it("density factor / folded density follow the transformed size", () => {
+    expect(effectDensityFactor(speedSpec, scaleY2)).toBe(2);
+    expect(effectFoldedDensity(speedSpec, scaleY2)).toBe(80);
+    expect(effectFoldedDensity(speedSpec, null)).toBe(40);
+    const conc = { ...DEFAULT_EFFECT_SPEC, rect, density: 40 };
+    // Perimeter ratio for scale (2, 1): (2000+800)/(1000+800).
+    expect(effectDensityFactor(conc, { a: 2, b: 0, c: 0, d: 1, e: 0, f: 0 }))
+      .toBeCloseTo(2800 / 1800);
   });
 });

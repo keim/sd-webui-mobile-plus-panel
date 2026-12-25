@@ -7,6 +7,20 @@
 // (keim 2026-12-25): one pointed end like a pen stroke
 // under changing pressure, widening to the specified width
 // over the taper length, then uniform to the far end.
+//
+// Line width / density are computed on the affine-
+// transformed layer rect (keim 2026-12-25): widening the
+// layer keeps the line width and spacing and increases the
+// line count instead of stretching the lines. Segments are
+// therefore generated in transformed-rect coordinates
+// (rect size times the affine axis lengths) with absolute
+// width / inner radius, then mapped back into rect-local
+// coordinates for painting through the affine. `density`
+// is the line count at the untransformed rect size; the
+// painted count scales with the transformed size (speed:
+// height ratio, concentration: perimeter ratio). Write-
+// back folds the same factor into the stored density so
+// the manga-side rect reproduces the same count.
 import type { AffineMatrix, DrawEffectSpec } from "../geometry";
 
 export type EffectSegment = {
@@ -70,28 +84,87 @@ function rand(seed: number): number {
   return (x >>> 0) / 4294967296;
 }
 
-// Line segments in page coordinates filling spec.rect.
-export function effectLineSegments(spec: DrawEffectSpec): EffectSegment[] {
+// Affine axis lengths: how much the placement stretches
+// the rect along its own x / y axes (rotation included,
+// translation ignored). No affine = untransformed.
+export function effectAffineScale(
+  affine?: AffineMatrix | null,
+): { x: number; y: number } {
+  if (!affine) return { x: 1, y: 1 };
+  return {
+    x: Math.max(1e-6, Math.hypot(affine.a, affine.b)),
+    y: Math.max(1e-6, Math.hypot(affine.c, affine.d)),
+  };
+}
+
+// Factor the painted line count grows by under the affine:
+// speed lines keep their vertical spacing, so the count
+// follows the transformed height; concentration lines keep
+// their spacing around the rect, so the count follows the
+// transformed perimeter.
+export function effectDensityFactor(
+  spec: DrawEffectSpec,
+  affine?: AffineMatrix | null,
+): number {
   const { rect } = spec;
   const w = Math.max(1, rect.maxX - rect.minX);
   const h = Math.max(1, rect.maxY - rect.minY);
+  const scale = effectAffineScale(affine);
+  if (spec.effect === "speed") return scale.y;
+  return (w * scale.x + h * scale.y) / (w + h);
+}
+
+const EFFECT_COUNT_MIN = 4;
+const EFFECT_COUNT_MAX = 4000;
+
+function clampEffectCount(n: number): number {
+  return Math.max(EFFECT_COUNT_MIN, Math.min(EFFECT_COUNT_MAX, Math.round(n)));
+}
+
+// Density to store when the placement affine is folded
+// into the rect (manga write-back / archive), so the
+// untransformed rect paints the same line count.
+export function effectFoldedDensity(
+  spec: DrawEffectSpec,
+  affine?: AffineMatrix | null,
+): number {
   const density = Math.max(4, Math.min(400, Math.round(spec.density)));
+  return clampEffectCount(density * effectDensityFactor(spec, affine));
+}
+
+// Segments in transformed-rect coordinates: origin at the
+// rect's top-left, size = rect size times the affine axis
+// lengths. Widths, spacing and the inner radius are
+// absolute (transformed-space) pixels.
+function effectSegmentsTransformed(
+  spec: DrawEffectSpec,
+  scale: { x: number; y: number },
+): EffectSegment[] {
+  const { rect } = spec;
+  const w0 = Math.max(1, rect.maxX - rect.minX);
+  const h0 = Math.max(1, rect.maxY - rect.minY);
+  const w = w0 * scale.x;
+  const h = h0 * scale.y;
+  const density = Math.max(4, Math.min(400, Math.round(spec.density)));
+  const count = clampEffectCount(density * effectDensityFactor(spec, {
+    a: scale.x, b: 0, c: 0, d: scale.y, e: 0, f: 0,
+  }));
   const segments: EffectSegment[] = [];
   if (spec.effect === "concentration") {
-    const cx = spec.center?.x ?? (rect.minX + rect.maxX) / 2;
-    const cy = spec.center?.y ?? (rect.minY + rect.maxY) / 2;
-    const outer = Math.hypot(Math.max(cx - rect.minX, rect.maxX - cx), Math.max(cy - rect.minY, rect.maxY - cy)) + 8;
+    const cx0 = spec.center?.x ?? (rect.minX + rect.maxX) / 2;
+    const cy0 = spec.center?.y ?? (rect.minY + rect.maxY) / 2;
+    const cx = (cx0 - rect.minX) * scale.x;
+    const cy = (cy0 - rect.minY) * scale.y;
+    const outer = Math.hypot(Math.max(cx, w - cx), Math.max(cy, h - cy)) + 8;
     // Radius of the layer's long-side end from the center
     // (keim 2026-12-25): the line widens from its tip at
     // the inner radius to full width at the midpoint
     // between the inner radius and this radius, then stays
     // uniform further out.
     const longEnd =
-      w >= h
-        ? Math.max(cx - rect.minX, rect.maxX - cx)
-        : Math.max(cy - rect.minY, rect.maxY - cy);
-    for (let i = 0; i < density; i++) {
-      const angle = (i / density) * Math.PI * 2 + (rand(i + 1) - 0.5) * (Math.PI / density);
+      w >= h ? Math.max(cx, w - cx) : Math.max(cy, h - cy);
+    for (let i = 0; i < count; i++) {
+      const angle = (i / count) * Math.PI * 2 + (rand(i + 1) - 0.5) * (Math.PI / count);
       const inner = Math.max(0, spec.innerRadius) * (0.75 + rand(i + 1000) * 0.5);
       const cos = Math.cos(angle);
       const sin = Math.sin(angle);
@@ -107,23 +180,25 @@ export function effectLineSegments(spec: DrawEffectSpec): EffectSegment[] {
     return segments;
   }
   // Speed lines: always horizontal (keim 2026-12-24) —
-  // parallel streaks spread across the vertical axis with
-  // varied lengths. Range / angle are edited by transforming
-  // the layer (affine), not by a direction parameter.
-  for (let i = 0; i < density; i++) {
-    const t = density === 1 ? 0.5 : i / (density - 1);
-    const across = rect.minY + t * h + (rand(i + 1) - 0.5) * (h / density);
-    const len = w * (0.35 + rand(i + 1000) * 0.65);
-    const start = rand(i + 2000) * Math.max(0, w - len);
-    const a = rect.minX + start;
-    const b = a + len;
+  // parallel streaks spread across the vertical axis.
+  // Range / angle are edited by transforming the layer
+  // (affine), not by a direction parameter. Every line
+  // starts at the left edge; the pointed tip at the right
+  // scatters over the right half of the layer width
+  // (keim 2026-12-25), widening over half the layer width
+  // going left from the tip, uniform beyond. Line
+  // positions anchor to the nominal spacing (rect height /
+  // density) from the top, so growing the layer height
+  // keeps existing lines in place and adds lines below.
+  const spacing = h0 / density;
+  for (let i = 0; i < count; i++) {
+    const across = (i + 0.5) * spacing + (rand(i + 1) - 0.5) * spacing * 0.5;
+    const tip = w * (0.5 + rand(i + 1000) * 0.5);
     const width = Math.max(0.5, spec.lineWidth * (0.6 + rand(i + 3000) * 0.9));
-    // Tip at the right end (keim 2026-12-25): widen over
-    // half the layer width going left, uniform beyond.
     segments.push({
-      x1: b,
+      x1: tip,
       y1: across,
-      x2: a,
+      x2: 0,
       y2: across,
       width,
       taperLength: w / 2,
@@ -132,13 +207,36 @@ export function effectLineSegments(spec: DrawEffectSpec): EffectSegment[] {
   return segments;
 }
 
+// Line segments in page coordinates filling spec.rect,
+// computed on the affine-transformed rect (see header) and
+// mapped back. Width / taper are reported in transformed
+// (absolute) pixels.
+export function effectLineSegments(
+  spec: DrawEffectSpec,
+  affine?: AffineMatrix | null,
+): EffectSegment[] {
+  const { rect } = spec;
+  const scale = effectAffineScale(affine);
+  return effectSegmentsTransformed(spec, scale).map((seg) => ({
+    x1: rect.minX + seg.x1 / scale.x,
+    y1: rect.minY + seg.y1 / scale.y,
+    x2: rect.minX + seg.x2 / scale.x,
+    y2: rect.minY + seg.y2 / scale.y,
+    width: seg.width,
+    taperLength: seg.taperLength,
+  }));
+}
+
 // Fill the effect-line pentagons into ctx, clipped to
 // spec.rect.
 // `affine` maps rect-local coordinates (x - rect.minX,
 // y - rect.minY) to canvas coordinates (the process pane's
 // placement); omitted, the rect paints at its own page
 // coordinates. The caller sets globalAlpha /
-// globalCompositeOperation.
+// globalCompositeOperation. Pentagon vertices are computed
+// in transformed-rect coordinates (absolute width) and
+// mapped back through the axis scales, so the affine
+// places them without stretching the line width.
 export function paintEffectLines(
   ctx: CanvasRenderingContext2D,
   spec: DrawEffectSpec,
@@ -147,6 +245,7 @@ export function paintEffectLines(
   const { rect } = spec;
   const w = Math.max(1, rect.maxX - rect.minX);
   const h = Math.max(1, rect.maxY - rect.minY);
+  const scale = effectAffineScale(affine);
   ctx.save();
   if (affine) {
     ctx.transform(affine.a, affine.b, affine.c, affine.d, affine.e, affine.f);
@@ -156,8 +255,11 @@ export function paintEffectLines(
   ctx.rect(rect.minX, rect.minY, w, h);
   ctx.clip();
   ctx.fillStyle = spec.color;
-  for (const seg of effectLineSegments(spec)) {
-    const pts = effectLinePolygon(seg);
+  for (const seg of effectSegmentsTransformed(spec, scale)) {
+    const pts = effectLinePolygon(seg).map((p) => ({
+      x: rect.minX + p.x / scale.x,
+      y: rect.minY + p.y / scale.y,
+    }));
     ctx.beginPath();
     ctx.moveTo(pts[0]!.x, pts[0]!.y);
     for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i]!.x, pts[i]!.y);

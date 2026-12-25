@@ -73,7 +73,7 @@ import {
   gradientSpecOf,
 } from "./manga/model";
 import { renderTextBitmap, textBitmapBBox } from "./manga/textRender";
-import { paintEffectLines } from "./manga/effectRender";
+import { effectFoldedDensity, paintEffectLines } from "./manga/effectRender";
 import { paintGradient } from "./manga/gradientRender";
 import {
   getAssetLocal,
@@ -2075,7 +2075,10 @@ export function App() {
               maxX: Math.max(...corners.map((c) => c.x)) - origin.x,
               maxY: Math.max(...corners.map((c) => c.y)) - origin.y,
             },
-            density: spec.density,
+            // Density folds the affine factor in (keim
+            // 2026-12-25) so the enlarged rect keeps the
+            // painted line count / spacing.
+            density: effectFoldedDensity(spec, d.affine),
             innerRadius: spec.innerRadius,
             lineWidth: spec.lineWidth,
             color: spec.color,
@@ -7309,7 +7312,10 @@ export function App() {
               maxX: Math.max(...corners.map((c) => c.x)) - origin.x,
               maxY: Math.max(...corners.map((c) => c.y)) - origin.y,
             },
-            density: spec.density,
+            // Density folds the affine factor in (keim
+            // 2026-12-25) so the enlarged rect keeps the
+            // painted line count / spacing.
+            density: effectFoldedDensity(spec, d.affine),
             innerRadius: spec.innerRadius,
             lineWidth: spec.lineWidth,
             color: spec.color,
