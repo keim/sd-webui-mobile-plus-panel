@@ -1095,9 +1095,9 @@ export function duplicateLayer(layer: Layer, idGen: IdGen = defaultIdGen): Layer
   // Deep copy through JSON: layers are serializable by design.
   const copy = JSON.parse(JSON.stringify(layer)) as Layer;
   copy.id = idGen("layer");
-  // The copy is not the manga-placed layer (keim
-  // 2026-12-25): only one flagged layer per panel.
-  if (copy.kind === "image") delete copy.mangaPlaced;
+  // The mangaPlaced flag survives duplication and splits
+  // (keim 2026-12-25): a panel may hold several flagged
+  // layers; image insertion replaces the topmost one.
   return copy;
 }
 
@@ -1113,9 +1113,12 @@ export function placeMangaImageInPanel(
   layer: ImageLayer,
 ): PanelGroup | null {
   const flagged: ImageLayer = { ...layer, mangaPlaced: true };
-  const idx = panel.layers.findIndex(
-    (l) => l.kind === "image" && l.mangaPlaced,
-  );
+  // Several flagged layers may exist (duplication keeps
+  // the flag); the topmost one is the replacement target.
+  let idx = -1;
+  panel.layers.forEach((l, i) => {
+    if (l.kind === "image" && l.mangaPlaced) idx = i;
+  });
   if (idx >= 0) {
     const old = panel.layers[idx] as ImageLayer;
     const layers = panel.layers.slice();

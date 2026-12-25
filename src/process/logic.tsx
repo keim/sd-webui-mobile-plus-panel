@@ -1144,6 +1144,7 @@ function duplicateDrawLayer() {
       effect: src.effect ? (JSON.parse(JSON.stringify(src.effect)) as DrawEffectSpec) : null,
       gradient: src.gradient ? (JSON.parse(JSON.stringify(src.gradient)) as DrawGradientSpec) : null,
       affine: src.affine ? { ...src.affine } : null,
+      mangaPlaced: src.mangaPlaced ?? false,
     });
     const srcOutlineEntry = drawOutlineCacheRef.current.get(srcId);
     if (srcOutlineEntry) {

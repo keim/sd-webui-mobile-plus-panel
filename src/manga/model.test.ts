@@ -1375,10 +1375,18 @@ describe("manga-placed image insertion (keim 2026-12-25)", () => {
     expect(layer.locked).toBe(true);
     expect(layer.kind === "image" && layer.source.type === "server" && layer.source.ref.id).toBe(2);
   });
-  it("duplicate clears the flag", () => {
+  it("duplicate keeps the flag; insertion replaces the topmost flagged", () => {
     const panel = createPanel({ minX: 0, minY: 0, maxX: 100, maxY: 100 }, seqIds());
     const placed = placeMangaImageInPanel(panel, img(1))!;
     const copy = duplicateLayer(placed.layers[0]!, seqIds());
-    expect(copy.kind === "image" && copy.mangaPlaced).toBeUndefined();
+    expect(copy.kind === "image" && copy.mangaPlaced).toBe(true);
+    const two = { ...placed, layers: [...placed.layers, copy] };
+    const replaced = placeMangaImageInPanel(two, img(2))!;
+    expect(replaced.layers).toHaveLength(2);
+    const bottom = replaced.layers[0]!;
+    const top = replaced.layers[1]!;
+    expect(bottom.kind === "image" && bottom.source.type === "server" && bottom.source.ref.id).toBe(1);
+    expect(top.kind === "image" && top.source.type === "server" && top.source.ref.id).toBe(2);
+    expect(top.id).toBe(copy.id);
   });
 });
