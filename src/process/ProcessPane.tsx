@@ -3172,7 +3172,8 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                       disabled={
                         (drawLayers.findIndex((l) => l.id === activeDrawLayerId) ?? 0) <= 0 ||
                         !activePainted ||
-                        activeLocked
+                        activeLocked ||
+                        belowLocked
                       }
                       onClick={() => doMaskMerge()}
                       className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 text-[10px] font-semibold whitespace-nowrap disabled:opacity-50"

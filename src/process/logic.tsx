@@ -2665,6 +2665,12 @@ function doMaskMerge() {
     const order = drawLayerOrderRef.current;
     const idx = order.indexOf(drawActiveLayerRef.current);
     if (idx <= 0) return;
+    // Mask merge deletes the active layer into a selection
+    // over the layer below, so a locked layer below blocks
+    // it from the layer above (keim 2026-12-26), matching
+    // mergeDrawLayerDown.
+    const belowId = order[idx - 1] as number;
+    if (drawLayerDataRef.current.get(belowId)?.locked) return;
     const rendered = renderActiveLayerCanvas();
     if (!rendered) return;
     const white = document.createElement("canvas");
