@@ -47,6 +47,28 @@ const imageSizeFromBase64 = (b64) => {
   }
   return null;
 };
+
+// Actual bitmap dimensions from a Buffer (PNG IHDR / JPEG
+// SOF); archiveImage mirrors the backend's img.size read.
+const imageSizeFromBytes = (buf) => {
+  if (!buf) return null;
+  if (buf.length > 24 && buf[0] === 0x89 && buf[1] === 0x50) {
+    return { w: buf.readUInt32BE(16), h: buf.readUInt32BE(20) };
+  }
+  if (buf.length > 4 && buf[0] === 0xff && buf[1] === 0xd8) {
+    let i = 2;
+    while (i + 9 < buf.length) {
+      if (buf[i] !== 0xff) break;
+      const marker = buf[i + 1];
+      const len = buf.readUInt16BE(i + 2);
+      if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
+        return { w: buf.readUInt16BE(i + 7), h: buf.readUInt16BE(i + 5) };
+      }
+      i += 2 + len;
+    }
+  }
+  return null;
+};
 const fileUrl = (key) => (key ? `files/${key}` : null);
 
 // --- fixtures ------------------------------------------------------------
@@ -1228,7 +1250,10 @@ const ACTIONS = {
     const name = `${counter}-${seed}`;
     let pageId = `page-${name}`;
     if (state.archivePages.has(pageId)) pageId = `${pageId}-${Date.now().toString(36)}`;
-    const width = src.width ?? 768, height = src.height ?? 1024;
+    const actual = imageSizeFromBytes(
+      await readFile(join(FILES, src.imageKey)).catch(() => null),
+    );
+    const width = actual?.w ?? src.width ?? 768, height = actual?.h ?? src.height ?? 1024;
     const doc = {
       version: 2, id: pageId, title: name, storage: "page",
       archive: { counter, seed, sourceKind: args.sourceKind,

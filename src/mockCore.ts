@@ -21,6 +21,33 @@ type Rec = { [key: string]: any };
 
 const nowIso = () => new Date().toISOString();
 
+// Actual bitmap dimensions from PNG IHDR / JPEG SOF. The
+// backend archiveImage reads img.size (actual pixels), so
+// the mock must too: seed job metadata (1984x832 etc.)
+// deliberately differs from fixture bitmaps (768x768).
+function imageSizeFromBytes(bytes: Uint8Array | null | undefined): { w: number; h: number } | null {
+  if (!bytes) return null;
+  const u32be = (o: number) =>
+    ((bytes[o]! << 24) | (bytes[o + 1]! << 16) | (bytes[o + 2]! << 8) | bytes[o + 3]!) >>> 0;
+  const u16be = (o: number) => (bytes[o]! << 8) | bytes[o + 1]!;
+  if (bytes.length > 24 && bytes[0] === 0x89 && bytes[1] === 0x50) {
+    return { w: u32be(16), h: u32be(20) };
+  }
+  if (bytes.length > 4 && bytes[0] === 0xff && bytes[1] === 0xd8) {
+    let i = 2;
+    while (i + 9 < bytes.length) {
+      if (bytes[i] !== 0xff) break;
+      const marker = bytes[i + 1]!;
+      const len = u16be(i + 2);
+      if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
+        return { w: u16be(i + 7), h: u16be(i + 5) };
+      }
+      i += 2 + len;
+    }
+  }
+  return null;
+}
+
 // --- file store (bytes in memory, blob URLs cached per key) --------------
 const files = new Map<string, Uint8Array>();
 const blobUrls = new Map<string, string>();
@@ -1136,7 +1163,8 @@ const ACTIONS: Record<string, (args: Rec) => Promise<unknown>> = {
     const name = `${counter}-${seed}`;
     let pageId = `page-${name}`;
     if (state.archivePages.has(pageId)) pageId = `${pageId}-${Date.now().toString(36)}`;
-    const width = src.width ?? 768, height = src.height ?? 1024;
+    const actual = imageSizeFromBytes(files.get(src.imageKey));
+    const width = actual?.w ?? src.width ?? 768, height = actual?.h ?? src.height ?? 1024;
     const doc = {
       version: 2, id: pageId, title: name, storage: "page",
       archive: { counter, seed, sourceKind: args.sourceKind,
