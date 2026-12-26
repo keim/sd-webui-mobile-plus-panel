@@ -7,7 +7,7 @@
 // phase 5.
 import { useState, type CSSProperties } from "react";
 import { HexColorPicker } from "react-colorful";
-import { DEFAULT_OUTLINE_EFFECT, type LayerOutlineEffect } from "../outline";
+import { DEFAULT_OUTLINE_EFFECT, DEFAULT_TEXT_OUTLINE_EFFECT, type LayerOutlineEffect } from "../outline";
 import { temperatureGains } from "../constants";
 import {
   DRAW_BLEND_MODES,
@@ -105,7 +105,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
   // Image-layer candidate grid (keim 2026-12-25).
   const [imageGridOpen, setImageGridOpen] = useState(false);
   const [textColorTarget, setTextColorTarget] = useState<
-    "text" | "stroke" | null
+    "text" | "stroke" | "balloon" | null
   >(null);
   const {
     createEditedJob,
@@ -2719,12 +2719,12 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                         方向：{activeText.params.writingMode === "vertical-rl" ? "縦書き" : "横書き"}
                       </button>
                       <div className="grid items-center gap-1" style={{ gridTemplateColumns: "5.5rem 1fr" }}>
-                        <span className="text-xs font-semibold">境界線 {activeText.stroke?.width ?? 0}px</span>
+                        <span className="text-xs font-semibold">境界線 {activeText.outline?.width ?? 0}px</span>
                         <input
                           type="range" min={0} max={24} step={1}
                           aria-label="テキストの境界線の太さ"
-                          value={activeText.stroke?.width ?? 0}
-                          onChange={(e) => updateActiveTextLayer({ stroke: { color: activeText.stroke?.color ?? "#ffffff", width: Number(e.target.value) } })}
+                          value={activeText.outline?.width ?? 0}
+                          onChange={(e) => { const w = Number(e.target.value); updateActiveTextLayer({ outline: w > 0 ? { ...(activeText.outline ?? DEFAULT_TEXT_OUTLINE_EFFECT), width: w } : null }); }}
                           className="w-full"
                           style={{ height: "1.25rem", minHeight: "1.25rem", padding: 0, margin: 0 }}
                         />
@@ -2736,16 +2736,16 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                         </button>
                         <button type="button" aria-label="境界線色" aria-expanded={textColorTarget === "stroke"} onClick={() => setTextColorTarget((v) => (v === "stroke" ? null : "stroke"))} className="flex flex-1 items-center justify-center gap-1 border border-[var(--border)] px-1 text-xs font-semibold" style={{ minHeight: "2.25rem" }}>
                           境界色
-                          <span aria-hidden="true" className="block h-5 w-8 border border-[var(--border)]" style={{ backgroundColor: activeText.stroke?.color ?? "#ffffff" }} />
+                          <span aria-hidden="true" className="block h-5 w-8 border border-[var(--border)]" style={{ backgroundColor: activeText.outline?.color ?? "#ffffff" }} />
                         </button>
                       </div>
                       {textColorTarget && (
                         <HexColorPicker
-                          color={textColorTarget === "text" ? activeText.params.color : (activeText.stroke?.color ?? "#ffffff")}
+                          color={textColorTarget === "text" ? activeText.params.color : (activeText.outline?.color ?? "#ffffff")}
                           onChange={(color) =>
                             textColorTarget === "text"
                               ? updateActiveTextLayer({ params: { ...activeText.params, color } })
-                              : updateActiveTextLayer({ stroke: { color, width: activeText.stroke?.width ?? 6 } })
+                              : updateActiveTextLayer({ outline: { ...(activeText.outline ?? DEFAULT_TEXT_OUTLINE_EFFECT), color } })
                           }
                           style={{ width: "100%", height: 140 }}
                         />
@@ -2755,13 +2755,28 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                 )}
                 {layerCellPopup === "balloonText" && activeText && (
                   <div className="absolute z-30 border border-[var(--border)] bg-[var(--surface)] px-2 py-2" role="group" aria-label="吹き出しテキスト" style={{ bottom: "11.25rem", left: 0, width: "calc(100% * 5 / 6)" }}>
-                    <textarea
-                      aria-label="テキストレイヤーの文字列"
-                      value={activeText.params.text}
-                      rows={2}
-                      onChange={(e) => updateActiveTextLayer({ params: { ...activeText.params, text: e.target.value } })}
-                      className="w-full border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-sm text-[var(--text)]"
-                    />
+                    <div className="grid gap-1">
+                      <textarea
+                        aria-label="テキストレイヤーの文字列"
+                        value={activeText.params.text}
+                        rows={2}
+                        onChange={(e) => updateActiveTextLayer({ params: { ...activeText.params, text: e.target.value } })}
+                        className="w-full border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-sm text-[var(--text)]"
+                      />
+                      {/* Balloon color (keim 2026-12-27), default
+                          white; disabled with no balloon. */}
+                      <button type="button" aria-label="吹き出し色" aria-expanded={textColorTarget === "balloon"} disabled={!activeText.balloon} onClick={() => setTextColorTarget((v) => (v === "balloon" ? null : "balloon"))} className="flex items-center justify-center gap-1 border border-[var(--border)] px-1 text-xs font-semibold disabled:opacity-50" style={{ minHeight: "2.25rem" }}>
+                        吹き出し色
+                        <span aria-hidden="true" className="block h-5 w-8 border border-[var(--border)]" style={{ backgroundColor: activeText.balloon?.fill ?? "#ffffff" }} />
+                      </button>
+                      {textColorTarget === "balloon" && activeText.balloon && (
+                        <HexColorPicker
+                          color={activeText.balloon.fill}
+                          onChange={(color) => { const b = activeText.balloon; if (b) updateActiveTextLayer({ balloon: { shape: b.shape, tail: b.tail, fill: color } }); }}
+                          style={{ width: "100%", height: 140 }}
+                        />
+                      )}
+                    </div>
                   </div>
                 )}
                 {layerCellPopup === "balloonKind" && activeText && (

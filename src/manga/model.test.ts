@@ -212,7 +212,16 @@ describe("text layer defaults", () => {
     );
     expect(txt.variant).toBe("text");
     expect(txt.balloon).toBeNull(); // background forced off
-    expect(txt.stroke).toEqual({ color: "#ffffff", width: 6 });
+    expect("stroke" in txt).toBe(false); // unified into outline
+    // Balloon outline default: outside / black / 100% / 6px.
+    expect(bal.outline).toEqual({
+      enabled: true,
+      position: "outside",
+      width: 6,
+      color: "#000000",
+      opacity: 100,
+      threshold: 128,
+    });
     expect(txt.outline).toEqual({
       enabled: true,
       position: "outside",
@@ -247,7 +256,7 @@ describe("derivable-value stripping (keim 2026-12-26)", () => {
     const eff = createEffectLinesLayer(
       { ...DEFAULT_EFFECT_SPEC, rect, center: { x: 300, y: 250 } }, ids);
     const txt = createTextLayer(DEFAULT_BALLOON_PARAMS, rect,
-      { shape: "normal", tail: null, fill: "#fff" }, ids);
+      { shape: "normal", tail: null, fill: "#ffffff" }, ids);
     const withLayers = {
       ...doc,
       pages: [{ ...page, panels: page.panels.map((pn, i) =>
@@ -271,6 +280,12 @@ describe("derivable-value stripping (keim 2026-12-26)", () => {
     expect(layers[2]).not.toHaveProperty("html");
     expect((layers[2]!.params as Record<string, unknown>)).not.toHaveProperty("align");
     expect((layers[2]!.balloon as Record<string, unknown>)).not.toHaveProperty("tail");
+    // Balloon color white and the default balloon outline
+    // are derivable: omitted stored, restored on expand.
+    expect((layers[2]!.balloon as Record<string, unknown>)).not.toHaveProperty("fill");
+    expect(layers[2]).not.toHaveProperty("outline");
+    // Effect / fill / IMG carry no outline parameter at all.
+    expect(layers[1]).not.toHaveProperty("outline");
     // Round trip restores the in-memory shape.
     const back = expandStoredDocument(stored);
     const bl = back.pages[0]!.panels[0]!.layers;
@@ -280,8 +295,60 @@ describe("derivable-value stripping (keim 2026-12-26)", () => {
     const bt = bl[2] as Extract<typeof bl[number], { kind: "text" }>;
     expect(bt.params.align).toBe("center");
     expect(bt.balloon?.tail).toBeNull();
+    expect(bt.balloon?.fill).toBe("#ffffff");
+    expect(bt.outline).toEqual({
+      enabled: true, position: "outside", width: 6,
+      color: "#000000", opacity: 100, threshold: 128,
+    });
+    expect("outline" in bl[1]!).toBe(false);
   });
 
+});
+
+describe("per-kind outline (keim 2026-12-27)", () => {
+  it("explicit null and custom balloon outline/color survive; fill/effect/IMG have none", () => {
+    const ids = seqIds();
+    const doc = createDocument("t", ids, 0, { width: 800, height: 1000, template: "none" });
+    const page = doc.pages[0]!;
+    const custom = {
+      enabled: true, position: "center" as const, width: 10,
+      color: "#ff0000", opacity: 50, threshold: 200,
+    };
+    const bal = {
+      ...createTextLayer(DEFAULT_BALLOON_PARAMS, rect,
+        { shape: "normal" as const, tail: null, fill: "#ffeecc" }, ids),
+      outline: custom,
+    };
+    const txt = {
+      ...createTextLayer(DEFAULT_TEXT_PARAMS, rect, null, ids, "テキスト", "text" as const),
+      outline: null,
+    };
+    const grad = createGradientLayer(rect, "#ff0000", "#0000ff", ids);
+    const img = createServerImageLayer({ kind: "job", id: 2 }, "files/jobs/2.png", 10, 10,
+      { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 }, ids);
+    expect("outline" in grad).toBe(false);
+    expect("outline" in img).toBe(false);
+    const withLayers = {
+      ...doc,
+      pages: [{ ...page, panels: page.panels.map((pn, i) =>
+        i === 0 ? { ...pn, layers: [bal, txt, grad, img] } : pn) }],
+    };
+    const stored = stripDerivableDocument(withLayers);
+    const layers = stored.pages[0]!.panels[0]!.layers as unknown as Record<string, unknown>[];
+    expect(layers[0]!.outline).toEqual(custom);
+    expect((layers[0]!.balloon as Record<string, unknown>).fill).toBe("#ffeecc");
+    expect(layers[1]!.outline).toBeNull(); // explicit null kept
+    expect(layers[2]).not.toHaveProperty("outline");
+    expect(layers[3]).not.toHaveProperty("outline");
+    const back = expandStoredDocument(stored).pages[0]!.panels[0]!.layers;
+    const bb = back[0] as Extract<typeof back[number], { kind: "text" }>;
+    expect(bb.outline).toEqual(custom);
+    expect(bb.balloon?.fill).toBe("#ffeecc");
+    const bt = back[1] as Extract<typeof back[number], { kind: "text" }>;
+    expect(bt.outline).toBeNull();
+    expect("outline" in back[2]!).toBe(false);
+    expect("outline" in back[3]!).toBe(false);
+  });
 });
 
 describe("layer affine complete reproduction (keim 2026-12-26)", () => {

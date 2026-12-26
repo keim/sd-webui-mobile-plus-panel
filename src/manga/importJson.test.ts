@@ -53,7 +53,7 @@ describe("importGenerationJson", () => {
     if (sfx.kind !== "text") throw new Error("kind");
     expect(sfx.balloon).toBeNull();
     expect(sfx.variant).toBe("text");
-    expect(sfx.stroke).toEqual({ color: "#ffffff", width: 6 });
+    expect(sfx.outline).toMatchObject({ color: "#ffffff", width: 6, position: "outside" });
     const title = page.pageLayers[0]!;
     if (title.kind !== "text") throw new Error("kind");
     expect(title.variant).toBe("text");

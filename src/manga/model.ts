@@ -47,12 +47,15 @@ import {
   type DrawBBox,
   type TextLayerParams,
   type TextLayerVariant,
-  type TextStrokeSpec,
-  DEFAULT_TEXT_STROKE,
   type LayerQuad,
   type QuadPoint,
 } from "../geometry";
-import { textOutlineEffect, type LayerOutlineEffect } from "../outline";
+import {
+  DEFAULT_BALLOON_OUTLINE_EFFECT,
+  DEFAULT_TEXT_OUTLINE_EFFECT,
+  outlineEffectEquals,
+  type LayerOutlineEffect,
+} from "../outline";
 
 // New-page defaults (keim 2026-12-22): long side 2400px,
 // aspect 1:sqrt(2) (width:height), short side rounded to a
@@ -302,6 +305,11 @@ export type PanelGroup = {
   contentVersion: number;
 };
 
+// Common layer parameters (7): id / name / visible /
+// locked / blend / alpha / contentVersion. The outline is
+// NOT common (keim 2026-12-27): only normal (raster image),
+// balloon and text layers carry it, as a per-kind parameter;
+// image (IMG) / effect / fill layers have no outline.
 export type LayerBase = {
   id: string;
   name: string;
@@ -312,7 +320,6 @@ export type LayerBase = {
   blend: string;
   // Opacity percent.
   alpha: number;
-  outline: LayerOutlineEffect | null;
   contentVersion: number;
 };
 
@@ -360,10 +367,14 @@ export type ImageLayer = LayerBase & {
   naturalWidth: number;
   naturalHeight: number;
   // Affine mapping natural image coordinates to page
-  // coordinates. Affine / alpha / blend / outline changes are
+  // coordinates. Affine / alpha / blend changes are
   // parameters and keep a server reference; only pixel edits
   // transition the layer to a local asset.
   affine: AffineMatrix;
+  // Outline effect, NORMAL (raster) layers only (keim
+  // 2026-12-27 per-kind outline). Image (IMG) layers never
+  // carry it; absent/null = no outline.
+  outline?: LayerOutlineEffect | null;
   // Normal raster layer vs image layer (IMG) distinction
   // (keim 2026-12-26 unification): raster=true is the
   // process pane's normal layer; absent = image layer
@@ -383,8 +394,8 @@ export type ImageLayer = LayerBase & {
   tone?: DrawImageTone | null;
 };
 
-export type { BalloonSpec, DrawEffectSpec, DrawGradientSpec, DrawImageTone, FillType, TextAlign, TextLayerParams, TextLayerVariant, TextStrokeSpec };
-export { DEFAULT_TEXT_STROKE };
+export type { BalloonSpec, DrawEffectSpec, DrawGradientSpec, DrawImageTone, FillType, TextAlign, TextLayerParams, TextLayerVariant };
+export { DEFAULT_BALLOON_OUTLINE_EFFECT, DEFAULT_TEXT_OUTLINE_EFFECT };
 
 
 // Layer placement affine (keim 2026-12-26, complete
@@ -421,8 +432,7 @@ export type TextLayer = LayerBase & {
   kind: "text";
   // Balloon layer vs plain text layer (keim 2026-12-25);
   // absent in stored data = balloon layer. Text layers
-  // carry no balloon background and
-  // decorate glyphs with `stroke` instead.
+  // carry no balloon background.
   variant?: TextLayerVariant;
   params: TextLayerParams;
   // No stored html (keim 2026-12-26): it was generated
@@ -430,8 +440,15 @@ export type TextLayer = LayerBase & {
   // so it is derivable dead weight.
   rect: DrawBBox;
   affine: AffineMatrix;
+  // Balloon spec; fill is the balloon color (default white,
+  // keim 2026-12-27). Null = no balloon.
   balloon: BalloonSpec | null;
-  stroke?: TextStrokeSpec | null;
+  // Per-kind outline (keim 2026-12-27): for a balloon layer
+  // this IS the balloon's own outline line (default outside
+  // / black / 100% / 6px / threshold 128, no UI yet); for a
+  // plain text layer it is the glyph border (the former
+  // stroke spec, unified). Null = no outline.
+  outline: LayerOutlineEffect | null;
 };
 
 // Parameters only (phase 5): the bitmap is regenerated from
@@ -738,7 +755,6 @@ function layerBase(id: string, name: string): LayerBase {
     visible: true,
     blend: "source-over",
     alpha: 100,
-    outline: null,
     contentVersion: 1,
   };
 }
@@ -825,15 +841,10 @@ export function createTextLayer(
   idGen: IdGen = defaultIdGen,
   name = "吹き出し",
   variant: TextLayerVariant = "balloon",
-  stroke: TextStrokeSpec | null = null,
+  outline: LayerOutlineEffect | null = null,
 ): TextLayer {
-  const textStroke =
-    variant === "text" ? (stroke ?? { ...DEFAULT_TEXT_STROKE }) : null;
   return {
     ...layerBase(idGen("layer"), name),
-    // Text border = layer outline effect (keim 2026-12-25):
-    // outside / threshold 128 / opacity 100 fixed.
-    outline: textOutlineEffect(textStroke),
     kind: "text",
     variant,
     params,
@@ -841,7 +852,13 @@ export function createTextLayer(
     affine: defaultLayerAffine(rect),
     // Plain text layers never carry a background.
     balloon: variant === "text" ? null : balloon,
-    stroke: textStroke,
+    // Per-kind outline default (keim 2026-12-27): balloon
+    // outline line / text glyph border.
+    outline:
+      outline ??
+      (variant === "text"
+        ? { ...DEFAULT_TEXT_OUTLINE_EFFECT }
+        : { ...DEFAULT_BALLOON_OUTLINE_EFFECT }),
   };
 }
 
@@ -867,22 +884,30 @@ export function expandStoredDocument(doc: MangaDocument): MangaDocument {
       visible: raw.visible ?? true,
       blend: raw.blend ?? "source-over",
       alpha: raw.alpha ?? 100,
-      outline: raw.outline ?? null,
       contentVersion: raw.contentVersion ?? 1,
     };
     const filled = { ...raw, ...base } as Layer;
-    if (filled.kind === "gradient") {
+    if (filled.kind === "gradient" || filled.kind === "effect_lines") {
+      // No outline parameter on these kinds (keim
+      // 2026-12-27 per-kind outline).
+      const { outline: _dropped, ...rest } = filled as Layer &
+        Record<string, unknown>;
       return {
-        ...filled,
-        fillType: filled.fillType ?? "horizontal",
+        ...rest,
+        ...(filled.kind === "gradient"
+          ? { fillType: filled.fillType ?? "horizontal" }
+          : {}),
         affine: filled.affine ?? defaultLayerAffine(filled.rect),
-      };
+      } as Layer;
     }
-    if (filled.kind === "effect_lines") {
-      return {
-        ...filled,
-        affine: filled.affine ?? defaultLayerAffine(filled.rect),
-      };
+    if (filled.kind === "image") {
+      // Outline rides only on normal (raster) layers; IMG
+      // layers never carry it (keim 2026-12-27).
+      if (!filled.raster) {
+        const { outline: _dropped, ...rest } = filled;
+        return rest as Layer;
+      }
+      return { ...filled, outline: filled.outline ?? null };
     }
     if (filled.kind !== "text") return filled;
     // Balloon / plain-text split (keim 2026-12-25): absent
@@ -890,10 +915,6 @@ export function expandStoredDocument(doc: MangaDocument): MangaDocument {
     // carry a background and gain the default glyph border
     // when missing.
     const variant = filled.variant === "text" ? "text" : "balloon";
-    const textStroke =
-      variant === "text"
-        ? (filled.stroke ?? { ...DEFAULT_TEXT_STROKE })
-        : null;
     return {
       ...filled,
       variant,
@@ -903,13 +924,22 @@ export function expandStoredDocument(doc: MangaDocument): MangaDocument {
         variant === "text"
           ? null
           : filled.balloon
-            ? { ...filled.balloon, tail: filled.balloon.tail ?? null }
+            ? {
+                ...filled.balloon,
+                tail: filled.balloon.tail ?? null,
+                // Balloon color default white (keim 2026-12-27).
+                fill: filled.balloon.fill ?? "#ffffff",
+              }
             : null,
-      stroke: textStroke,
-      // Text border integrated into the outline effect
-      // (keim 2026-12-25), fixed outside / 128 / 100.
+      // Per-kind outline (keim 2026-12-27): absent = the
+      // kind default (balloon outline line / text glyph
+      // border); explicit null = no outline.
       outline:
-        variant === "text" ? textOutlineEffect(textStroke) : filled.outline,
+        "outline" in raw
+          ? (filled.outline ?? null)
+          : variant === "text"
+            ? { ...DEFAULT_TEXT_OUTLINE_EFFECT }
+            : { ...DEFAULT_BALLOON_OUTLINE_EFFECT },
     };
   };
   return {
@@ -953,10 +983,11 @@ export function expandStoredDocument(doc: MangaDocument): MangaDocument {
 // expandStoredDocument fills the defaults back in on load.
 // This omission shorthand is part of the current spec, not
 // backward compatibility. Removed: base defaults
-// (visible, source-over, alpha 100, outline null, unlocked);
+// (visible, source-over, alpha 100, unlocked);
 // image defaults (mangaPlaced/flip false, zero tone);
 // text defaults (balloon variant, center align, no balloon,
-// no stroke); effect values equal to DEFAULT_EFFECT_SPEC and
+// outline equal to the kind default, balloon fill white);
+// effect values equal to DEFAULT_EFFECT_SPEC and
 // a center at the rect center; gradient horizontal fillType;
 // page settings equal to the page defaults; panel drawLayer
 // when it matches the tree/free derivation; frame style
@@ -979,9 +1010,11 @@ export function stripDerivableDocument(doc: MangaDocument): MangaDocument {
     if (l.visible === true) delete l.visible;
     if (l.blend === "source-over") delete l.blend;
     if (l.alpha === 100) delete l.alpha;
-    if (l.outline == null) delete l.outline;
     if (!l.locked) delete l.locked;
     if (layer.kind === "image") {
+      // Outline is normal-layer only (keim 2026-12-27):
+      // IMG layers never store it; raster null is omitted.
+      if (!layer.raster || layer.outline == null) delete l.outline;
       if (!layer.mangaPlaced) delete l.mangaPlaced;
       if (!layer.flipX) delete l.flipX;
       if (!layer.flipY) delete l.flipY;
@@ -994,12 +1027,28 @@ export function stripDerivableDocument(doc: MangaDocument): MangaDocument {
       if ((layer.params.align ?? "center") === "center")
         delete (layer.params as Record<string, unknown>).align;
       if (layer.balloon == null) delete l.balloon;
-      else if (layer.balloon.tail == null)
-        delete (layer.balloon as Record<string, unknown>).tail;
-      if (layer.stroke == null) delete l.stroke;
-      // Text-variant outline is derived from stroke.
-      if (layer.variant === "text") delete l.outline;
+      else {
+        if (layer.balloon.tail == null)
+          delete (layer.balloon as Record<string, unknown>).tail;
+        // Balloon color default white is omitted (keim
+        // 2026-12-27); expansion fills it back.
+        if ((layer.balloon.fill ?? "#ffffff") === "#ffffff")
+          delete (layer.balloon as Record<string, unknown>).fill;
+      }
+      // Per-kind outline equal to the kind default is
+      // omitted (keim 2026-12-27); explicit null (no
+      // outline) is kept so expansion does not refill it.
+      if (
+        outlineEffectEquals(
+          layer.outline,
+          layer.variant === "text"
+            ? DEFAULT_TEXT_OUTLINE_EFFECT
+            : DEFAULT_BALLOON_OUTLINE_EFFECT,
+        )
+      )
+        delete l.outline;
     } else if (layer.kind === "effect_lines") {
+      delete l.outline;
       if (layer.density === DEFAULT_EFFECT_SPEC.density) delete l.density;
       if (layer.innerRadius === DEFAULT_EFFECT_SPEC.innerRadius)
         delete l.innerRadius;
@@ -1014,6 +1063,7 @@ export function stripDerivableDocument(doc: MangaDocument): MangaDocument {
       }
       if (layer.center == null) delete l.center;
     } else if (layer.kind === "gradient") {
+      delete l.outline;
       if ((layer.fillType ?? "horizontal") === "horizontal")
         delete l.fillType;
     }
@@ -1148,7 +1198,7 @@ export function duplicateLayer(layer: Layer, idGen: IdGen = defaultIdGen): Layer
 // inserted layer carries the mangaPlaced flag. When the
 // panel already has a flagged layer, the new image
 // replaces it in place (same slot, id, lock, visibility,
-// blend, alpha, outline); otherwise it is inserted on
+// blend, alpha); otherwise it is inserted on
 // top. Returns null when the panel is at the layer cap
 // and no flagged layer exists to replace.
 export function placeMangaImageInPanel(
@@ -1172,7 +1222,6 @@ export function placeMangaImageInPanel(
       locked: old.locked,
       blend: old.blend,
       alpha: old.alpha,
-      outline: old.outline,
       contentVersion: old.contentVersion + 1,
     };
     return { ...panel, layers, contentVersion: panel.contentVersion + 1 };

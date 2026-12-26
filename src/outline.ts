@@ -36,21 +36,45 @@ export const DEFAULT_OUTLINE_EFFECT: LayerOutlineEffect = {
 
 export const OUTLINE_WIDTH_MAX = 64;
 
-// Text-layer border = the layer outline effect (keim
-// 2026-12-25 integration): outside, threshold 128, opacity
-// 100 fixed; only color / width come from the border spec.
-export function textOutlineEffect(
-  stroke: { color: string; width: number } | null | undefined,
-): LayerOutlineEffect | null {
-  if (!stroke || stroke.width <= 0) return null;
-  return {
-    enabled: true,
-    position: "outside",
-    width: stroke.width,
-    color: stroke.color,
-    opacity: 100,
-    threshold: 128,
-  };
+// Balloon outline default (keim 2026-12-27): the balloon
+// layer's outline parameter IS the balloon's own outline
+// line (formerly a fixed black 3px stroke at render time).
+// No UI yet; threshold 128, outside, black, opacity 100,
+// width 6px.
+export const DEFAULT_BALLOON_OUTLINE_EFFECT: LayerOutlineEffect = {
+  enabled: true,
+  position: "outside",
+  width: 6,
+  color: "#000000",
+  opacity: 100,
+  threshold: 128,
+};
+
+// Plain-text glyph border default: the same outline
+// parameter, unified (keim 2026-12-27; the former separate
+// stroke spec is gone). Outside, white 6px.
+export const DEFAULT_TEXT_OUTLINE_EFFECT: LayerOutlineEffect = {
+  enabled: true,
+  position: "outside",
+  width: 6,
+  color: "#ffffff",
+  opacity: 100,
+  threshold: 128,
+};
+
+export function outlineEffectEquals(
+  a: LayerOutlineEffect | null | undefined,
+  b: LayerOutlineEffect | null | undefined,
+): boolean {
+  if (a == null || b == null) return a == null && b == null;
+  return (
+    a.enabled === b.enabled &&
+    a.position === b.position &&
+    a.width === b.width &&
+    a.color === b.color &&
+    a.opacity === b.opacity &&
+    a.threshold === b.threshold
+  );
 }
 
 const INF = 1e12;

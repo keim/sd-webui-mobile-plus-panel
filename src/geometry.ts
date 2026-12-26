@@ -58,6 +58,7 @@ export type TextLayerParams = {
 export type BalloonSpec = {
   shape: "normal" | "cloud" | "jagged" | "rect";
   tail: { x: number; y: number } | null;
+  // Balloon color (keim 2026-12-27); default white.
   fill: string;
   // No padding concept (keim 2026-12-21): the layer rect IS
   // the balloon rect. Font size is absolute; scaling the
@@ -154,15 +155,12 @@ export function imageToneFilter(spec: DrawImageSpec): string {
 // Balloon layer vs plain text layer (keim 2026-12-25): the
 // former text layer became the balloon layer (BAL, balloon
 // background incl. a no-balloon setting); the new text layer
-// (TXT) has no background and decorates the lettering with a
-// glyph border (stroke) instead. Stored layers without a
-// variant are balloon layers.
+// (TXT) has no background. Both carry their own outline
+// parameter (keim 2026-12-27, per-kind instead of common):
+// for BAL it is the balloon's own outline line, for TXT the
+// glyph border. Stored layers without a variant are balloon
+// layers.
 export type TextLayerVariant = "balloon" | "text";
-export type TextStrokeSpec = { color: string; width: number };
-export const DEFAULT_TEXT_STROKE: TextStrokeSpec = {
-  color: "#ffffff",
-  width: 6,
-};
 
 export type DrawTextSpec = {
   variant?: TextLayerVariant;
@@ -170,8 +168,10 @@ export type DrawTextSpec = {
   // Layer (= balloon) rect in page coordinates.
   rect: DrawBBox;
   balloon: BalloonSpec | null;
-  // Glyph border decoration (text variant only).
-  stroke?: TextStrokeSpec | null;
+  // Per-kind outline (keim 2026-12-27): balloon outline line
+  // (BAL) / glyph border (TXT), baked into the rendered
+  // bitmap. Null = no outline.
+  outline: LayerOutlineEffect | null;
 };
 
 // Layer kind + pointer hit-test mode (keim 2026-12-25):
@@ -250,12 +250,15 @@ export type DrawLayerData = {
   // globalCompositeOperation value and an opacity percent.
   blend: string;
   alpha: number;
-  // Non-destructive outline effect (keim 2026-12-19):
-  // params only, the layer pixels are never touched. The
-  // stroke is generated from the layer alpha in page
-  // (image-pixel) coordinates at paint time; null = no
-  // effect ever configured on this layer.
-  outline: LayerOutlineEffect | null;
+  // Non-destructive outline effect, NORMAL layers only
+  // (keim 2026-12-27 per-kind outline): params only, the
+  // layer pixels are never touched. The stroke is generated
+  // from the layer alpha in page (image-pixel) coordinates
+  // at paint time; null/absent = no effect. Balloon / text
+  // layers carry the outline inside their text spec (baked
+  // into the bitmap); image / effect / fill layers have no
+  // outline parameter at all.
+  outline?: LayerOutlineEffect | null;
   // Bumped when the layer pixels settle into a new state
   // (stroke / drag / crop erase); outline cache entries
   // record the version they were generated from.

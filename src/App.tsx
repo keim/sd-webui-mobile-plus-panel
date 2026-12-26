@@ -17,7 +17,6 @@ import {
 import {
   OUTLINE_WIDTH_MAX,
   outlineBandRGBA,
-  textOutlineEffect,
   signedDistanceField,
   type LayerOutlineEffect,
 } from "./outline";
@@ -1812,7 +1811,7 @@ export function App() {
           params: layer.params,
           rect: layer.rect,
           balloon: layer.variant === "text" ? null : layer.balloon,
-          stroke: layer.stroke ?? null,
+          outline: layer.outline ? { ...layer.outline } : null,
         }));
         const { canvas, bbox } = renderTextBitmap(spec);
         origCanvasByProcessId.set(id, canvas);
@@ -1851,12 +1850,8 @@ export function App() {
           locked: layer.locked ?? false,
           blend: layer.blend,
           alpha: layer.alpha,
-          outline:
-            layer.variant === "text"
-              ? textOutlineEffect(layer.stroke)
-              : layer.outline
-                ? { ...layer.outline }
-                : null,
+          // Outline lives in the text spec (baked into the
+          // bitmap); the record outline is normal-only.
           contentVersion: layer.contentVersion,
           text: spec,
         });
@@ -1865,9 +1860,8 @@ export function App() {
       if (layer.kind === "effect_lines") {
         const spec = effectSpecOf(layer);
         // Canvas-managed (keim 2026-12-24): no bitmap, the
-        // placement affine alone rides on the record. A
-        // stored outline is preserved as data (keim
-        // 2026-12-26) though it is not painted for this kind.
+        // placement affine alone rides on the record. No
+        // outline parameter on this kind (keim 2026-12-27).
         data.set(id, {
           mangaId: layer.id,
           name: layer.name,
@@ -1897,7 +1891,6 @@ export function App() {
           locked: layer.locked ?? false,
           blend: layer.blend,
           alpha: layer.alpha,
-          outline: layer.outline ? { ...layer.outline } : null,
           contentVersion: layer.contentVersion,
           effect: spec,
         });
@@ -1934,7 +1927,6 @@ export function App() {
           locked: layer.locked ?? false,
           blend: layer.blend,
           alpha: layer.alpha,
-          outline: layer.outline ? { ...layer.outline } : null,
           contentVersion: layer.contentVersion,
           gradient: spec,
         });
@@ -1971,7 +1963,9 @@ export function App() {
         image: layer.raster ? null : imageSpecOf(layer),
         blend: layer.blend,
         alpha: layer.alpha,
-        outline: layer.outline ? { ...layer.outline } : null,
+        // Outline is normal-layer only; IMG has none.
+        outline:
+          layer.raster && layer.outline ? { ...layer.outline } : null,
         contentVersion: layer.contentVersion,
       });
     });
@@ -2075,7 +2069,6 @@ export function App() {
             locked: d.locked ?? false,
             blend: d.blend,
             alpha: d.alpha,
-            outline: d.outline ? { ...d.outline } : null,
             contentVersion: Math.max(d.contentVersion, origAny?.contentVersion ?? 1),
             kind: "gradient",
             rect: {
@@ -2106,7 +2099,6 @@ export function App() {
             locked: d.locked ?? false,
             blend: d.blend,
             alpha: d.alpha,
-            outline: d.outline ? { ...d.outline } : null,
             contentVersion: Math.max(d.contentVersion, origAny?.contentVersion ?? 1),
             kind: "effect_lines",
             effect: spec.effect,
@@ -2148,7 +2140,7 @@ export function App() {
             locked: d.locked ?? false,
             blend: d.blend,
             alpha: d.alpha,
-            outline: d.outline ? { ...d.outline } : null,
+            outline: spec.outline ? { ...spec.outline } : null,
             contentVersion: Math.max(d.contentVersion, origAny?.contentVersion ?? 1),
             kind: "text",
             variant: spec.variant ?? "balloon",
@@ -2175,7 +2167,6 @@ export function App() {
                     : null,
                 }
               : null,
-            stroke: spec.variant === "text" ? (spec.stroke ?? null) : null,
           } satisfies TextLayer);
           continue;
         }
@@ -2200,7 +2191,10 @@ export function App() {
             : {}),
           blend: d.blend,
           alpha: d.alpha,
-          outline: d.outline ? { ...d.outline } : null,
+          // Outline only on normal layers; IMG has none.
+          ...(d.image
+            ? {}
+            : { outline: d.outline ? { ...d.outline } : null }),
           contentVersion: Math.max(d.contentVersion, orig?.contentVersion ?? 1),
         };
         if (
@@ -4791,9 +4785,10 @@ export function App() {
   // distance field is retained only for the active layer,
   // where the parameter sliders redraw the band from it.
   function getOutlineEntry(id: number, data: DrawLayerData) {
-    // Canvas-managed gradient / effect layers have no
-    // outline effect (keim 2026-12-24).
-    if (data.gradient || data.effect) return null;
+    // Outline is normal-layer only (keim 2026-12-27):
+    // balloon / text bake it into their bitmap, image /
+    // effect / fill have no outline parameter.
+    if (data.gradient || data.effect || data.text || data.image) return null;
     const effect = data.outline;
     if (!effect?.enabled || !data.painted) return null;
     const cached = drawOutlineCacheRef.current.get(id);
@@ -4884,7 +4879,11 @@ export function App() {
     opacityScale: number = data.alpha / 100,
   ) {
     const position =
-      data.outline?.enabled && !data.gradient && !data.effect
+      data.outline?.enabled &&
+      !data.gradient &&
+      !data.effect &&
+      !data.text &&
+      !data.image
         ? data.outline.position
         : null;
     if (position === "outside") {
@@ -4918,7 +4917,9 @@ export function App() {
       !data?.outline?.enabled ||
       !data.visible ||
       data.gradient ||
-      data.effect
+      data.effect ||
+      data.text ||
+      data.image
     )
       return;
     const target =
@@ -4969,7 +4970,7 @@ export function App() {
         painted: drawLayerDataRef.current.get(id)?.painted ?? false,
         outline: (() => {
           const d = drawLayerDataRef.current.get(id);
-          if (d?.gradient || d?.effect) return null;
+          if (d?.gradient || d?.effect || d?.text || d?.image) return null;
           const o = d?.outline;
           return o ? { ...o } : null;
         })(),
@@ -7359,7 +7360,6 @@ export function App() {
             : {}),
           blend: d.blend,
           alpha: d.alpha,
-          outline: d.outline ? { ...d.outline } : null,
           contentVersion: Math.max(d.contentVersion, 1),
         };
         if (d.gradient) {
@@ -7449,7 +7449,7 @@ export function App() {
                     : null,
                 }
               : null,
-            stroke: spec.variant === "text" ? (spec.stroke ?? null) : null,
+            outline: spec.outline ? { ...spec.outline } : null,
           } satisfies TextLayer);
           continue;
         }
@@ -7464,7 +7464,12 @@ export function App() {
           layers.push({
             ...base,
             name: d.name ?? "画像",
-            ...(d.image ? {} : { raster: true }),
+            ...(d.image
+              ? {}
+              : {
+                  raster: true,
+                  outline: d.outline ? { ...d.outline } : null,
+                }),
             // mangaPlaced survives process archive too
             // (keim 2026-12-26; it used to drop here).
             ...(d.mangaPlaced ? { mangaPlaced: true } : {}),
@@ -7514,7 +7519,12 @@ export function App() {
         layers.push({
           ...base,
           name: d.name ?? "画像",
-          ...(d.image ? {} : { raster: true }),
+          ...(d.image
+            ? {}
+            : {
+                raster: true,
+                outline: d.outline ? { ...d.outline } : null,
+              }),
           ...(d.mangaPlaced ? { mangaPlaced: true } : {}),
           kind: "image",
           source: {

@@ -13,8 +13,9 @@ import {
   bytesToBase64,
 } from "../api";
 import {
+  DEFAULT_BALLOON_OUTLINE_EFFECT,
   DEFAULT_OUTLINE_EFFECT,
-  textOutlineEffect,
+  DEFAULT_TEXT_OUTLINE_EFFECT,
   type LayerOutlineEffect,
 } from "../outline";
 import {
@@ -88,7 +89,7 @@ import { paintEffectLines } from "../manga/effectRender";
 import { paintGradient } from "../manga/gradientRender";
 import { coverAffine, DEFAULT_EFFECT_SPEC } from "../manga/model";
 import type { ImageCandidate } from "../ImageCandidateGrid";
-import { DEFAULT_BALLOON_PARAMS, DEFAULT_TEXT_PARAMS, DEFAULT_TEXT_STROKE } from "../manga/model";
+import { DEFAULT_BALLOON_PARAMS, DEFAULT_TEXT_PARAMS } from "../manga/model";
 import type { DrawEffectSpec, DrawGradientSpec, DrawTextSpec, TextLayerVariant } from "../geometry";
 import {
   cropClosedRef,
@@ -502,8 +503,16 @@ function redrawOutlineBand(id: number, data: DrawLayerData) {
 function updateOutlineEffect(patch: Partial<LayerOutlineEffect>) {
     const id = drawActiveLayerRef.current;
     const data = drawLayerDataRef.current.get(id);
-    // Canvas-managed gradient / effect layers: no outline.
-    if (!data || data.locked || data.gradient || data.effect) return;
+    // Outline is normal-layer only (keim 2026-12-27).
+    if (
+      !data ||
+      data.locked ||
+      data.gradient ||
+      data.effect ||
+      data.text ||
+      data.image
+    )
+      return;
     const prev = data.outline;
     data.outline = {
       ...(prev ?? DEFAULT_OUTLINE_EFFECT),
@@ -537,6 +546,12 @@ function updateOutlineEffect(patch: Partial<LayerOutlineEffect>) {
 function rasterizeActiveCutout() {
     const data = drawLayerDataRef.current.get(drawActiveLayerRef.current);
     if (!data?.cutout && !data?.gradient && !data?.effect) return;
+    // Balloon / text outline is baked into the bitmap and
+    // image / effect / fill have none: the rasterized normal
+    // layer starts with no outline parameter. A normal
+    // cutout keeps its outline (still parametric).
+    if (data.text || data.image || data.gradient || data.effect)
+      data.outline = null;
     data.cutout = null;
     data.affine = null;
     // A pixel edit on a text layer rasterizes it into an
@@ -615,8 +630,9 @@ function installTextBitmap(id: number, spec: DrawTextSpec, keepDelta = true) {
   data.gradient = null;
   data.effect = null;
   data.image = null;
-  // Text border = outline effect (keim 2026-12-25).
-  if (spec.variant === "text") data.outline = textOutlineEffect(spec.stroke);
+  // Outline lives in the spec, baked into the bitmap
+  // (keim 2026-12-27); the record outline is normal-only.
+  data.outline = null;
   data.affine = null;
   data.stored = null;
   data.cutout = {
@@ -665,15 +681,18 @@ function addTextDrawLayer(variant: TextLayerVariant = "balloon") {
           params: { ...DEFAULT_TEXT_PARAMS, text: "テキスト" },
           rect: { minX: cx - 180, minY: cy - 60, maxX: cx + 180, maxY: cy + 60 },
           balloon: null,
-          stroke: { ...DEFAULT_TEXT_STROKE },
+          outline: { ...DEFAULT_TEXT_OUTLINE_EFFECT },
         }
       : {
           variant,
           // Balloon layer (keim 2026-12-25): vertical 32px.
           params: { ...DEFAULT_BALLOON_PARAMS, text: "セリフ" },
           rect: { minX: cx - 118, minY: cy - 178, maxX: cx + 118, maxY: cy + 178 },
+          // Balloon color default white; outline line
+          // default outside / black / 100% / 6px (keim
+          // 2026-12-27).
           balloon: { shape: "normal", tail: null, fill: "#ffffff" },
-          stroke: null,
+          outline: { ...DEFAULT_BALLOON_OUTLINE_EFFECT },
         };
   drawLayerDataRef.current.set(id, {
     name: variant === "text" ? "テキスト" : "吹き出し",
@@ -684,7 +703,6 @@ function addTextDrawLayer(variant: TextLayerVariant = "balloon") {
     visible: true,
     blend: "source-over",
     alpha: 100,
-    outline: null,
     contentVersion: 0,
     text: null,
   });
@@ -716,7 +734,7 @@ function updateActiveTextLayer(patch: Partial<DrawTextSpec>) {
 // Effect-lines layer (manga phase 5): canvas-managed
 // (keim 2026-12-24) — parameters + placement affine on the
 // record, lines stroked directly wherever composited, no
-// retained bitmap and no outline effect. A pixel edit
+// retained bitmap and no outline parameter. A pixel edit
 // rasterizes it (rasterizeActiveCutout clears effect).
 function installEffectLayer(id: number, spec: DrawEffectSpec, keepDelta = true) {
   const data = drawLayerDataRef.current.get(id);
@@ -736,7 +754,6 @@ function installEffectLayer(id: number, spec: DrawEffectSpec, keepDelta = true) 
   data.image = null;
   data.stored = null;
   data.cutout = null;
-  data.outline = null;
   data.affine = affine;
   data.bbox = quadBBox([
     affineApply(affine, 0, 0),
@@ -771,7 +788,6 @@ function addEffectDrawLayer() {
     visible: true,
     blend: "source-over",
     alpha: 100,
-    outline: null,
     contentVersion: 0,
     text: null,
     effect: null,
@@ -802,7 +818,7 @@ function updateActiveEffectLayer(patch: Partial<DrawEffectSpec>) {
 // Fill layer (keim 2026-12-24, renamed 2026-12-25):
 // canvas-managed like the effect layer — parameters +
 // placement affine, direct fill, no retained bitmap and no
-// outline effect. A pixel edit rasterizes it
+// outline parameter. A pixel edit rasterizes it
 // (rasterizeActiveCutout clears gradient). Generated at
 // the image bounding box size, start color -> end color.
 function installGradientLayer(id: number, spec: DrawGradientSpec, keepDelta = true) {
@@ -822,7 +838,6 @@ function installGradientLayer(id: number, spec: DrawGradientSpec, keepDelta = tr
   data.image = null;
   data.stored = null;
   data.cutout = null;
-  data.outline = null;
   data.affine = affine;
   data.bbox = quadBBox([
     affineApply(affine, 0, 0),
@@ -864,7 +879,6 @@ function addGradientDrawLayer() {
     visible: true,
     blend: "source-over",
     alpha: 100,
-    outline: null,
     contentVersion: 0,
     text: null,
     effect: null,
@@ -940,7 +954,6 @@ async function addImageDrawLayer(
     visible: true,
     blend: "source-over",
     alpha: 100,
-    outline: null,
     contentVersion: 1,
     image: JSON.parse(JSON.stringify(DEFAULT_IMAGE_SPEC)) as DrawImageSpec,
     archiveSourceRef: candidate ? candidate.ref : null,

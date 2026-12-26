@@ -4,8 +4,11 @@
 // edits the string, the bitmap regenerates on every change).
 // Vertical writing (vertical-rl) is the manga default:
 // columns run right to left, characters top to bottom.
-// The outline effect applies to this bitmap's alpha, so it
-// fringes balloon line and lettering alike.
+// The per-kind outline (keim 2026-12-27) is baked into this
+// bitmap: for a balloon layer it is the balloon's own
+// outline line (from the balloon shape alpha only, so
+// lettering overflowing the balloon gets no fringe); for a
+// plain text layer it is the glyph border.
 import type { DrawBBox, DrawTextSpec } from "../geometry";
 import {
   outlineBandRGBA,
@@ -47,14 +50,21 @@ export function textBitmapBBox(spec: DrawTextSpec): DrawBBox {
   maxX = Math.max(maxX, cx + blockW / 2 + 2);
   minY = Math.min(minY, cy - blockH / 2 - 2);
   maxY = Math.max(maxY, cy + blockH / 2 + 2);
-  // Text border = outline effect outside the glyphs (keim
-  // 2026-12-25), extending the full border width past them.
-  const strokePad =
-    spec.variant === "text" && spec.stroke ? spec.stroke.width + 2 : 0;
-  minX -= strokePad;
-  minY -= strokePad;
-  maxX += strokePad;
-  maxY += strokePad;
+  // Outline band extent (keim 2026-12-27): outside extends
+  // the full width past the shape, center half of it.
+  const outline = spec.outline;
+  const outlinePad =
+    outline?.enabled && (spec.variant === "text" || spec.balloon)
+      ? (outline.position === "outside"
+          ? outline.width
+          : outline.position === "center"
+            ? outline.width / 2
+            : 0) + 2
+      : 0;
+  minX -= outlinePad;
+  minY -= outlinePad;
+  maxX += outlinePad;
+  maxY += outlinePad;
   const tail = spec.balloon?.tail;
   if (tail) {
     minX = Math.min(minX, tail.x);
@@ -144,9 +154,8 @@ function drawText(ctx: CanvasRenderingContext2D, spec: DrawTextSpec): void {
   const { params, rect } = spec;
   const text = params.text;
   if (!text) return;
-  // The plain-text border is the layer outline effect (keim
-  // 2026-12-25 integration), painted from the bitmap alpha
-  // by the caller — glyphs themselves are fill only here.
+  // Glyphs are fill only here; the outline band is painted
+  // from the alpha by renderTextBitmap.
   ctx.fillStyle = params.color;
   ctx.font = `${params.fontWeight} ${params.fontSize}px ${params.fontFamily}`;
   const lines = text.split("\n");
@@ -210,8 +219,37 @@ function drawText(ctx: CanvasRenderingContext2D, spec: DrawTextSpec): void {
   }
 }
 
+// Outline band canvas from a subject canvas's alpha (same
+// SDF band as the normal-layer outline effect).
+function outlineBandCanvas(
+  subject: HTMLCanvasElement,
+  effect: LayerOutlineEffect,
+): HTMLCanvasElement | null {
+  const w = subject.width;
+  const h = subject.height;
+  const sctx = subject.getContext("2d");
+  if (!sctx) return null;
+  const img = sctx.getImageData(0, 0, w, h);
+  const alpha = new Uint8ClampedArray(w * h);
+  for (let i = 0; i < w * h; i++) alpha[i] = img.data[i * 4 + 3] ?? 0;
+  const sdf = signedDistanceField(alpha, w, h, effect.threshold);
+  const { rgba } = outlineBandRGBA(sdf, w, h, effect);
+  const band = document.createElement("canvas");
+  band.width = w;
+  band.height = h;
+  band.getContext("2d")?.putImageData(new ImageData(rgba, w, h), 0, 0);
+  return band;
+}
+
 // Render balloon+text into a transparent canvas whose origin
 // sits at textBitmapBBox(spec).minX/minY in page coordinates.
+// The outline parameter is applied here (keim 2026-12-27):
+// balloon variant = the balloon's own outline line, drawn
+// from the balloon shape alpha (fill color = balloon color,
+// default white; lettering on top, overflowing lettering
+// gets no fringe); text variant = glyph border from the
+// glyph alpha. A balloon layer with no balloon draws no
+// outline (there is no balloon line to apply it to).
 export function renderTextBitmap(spec: DrawTextSpec): {
   canvas: HTMLCanvasElement;
   bbox: DrawBBox;
@@ -221,25 +259,88 @@ export function renderTextBitmap(spec: DrawTextSpec): {
   canvas.width = Math.max(1, bbox.maxX - bbox.minX);
   canvas.height = Math.max(1, bbox.maxY - bbox.minY);
   const ctx = canvas.getContext("2d");
-  if (ctx) {
-    ctx.translate(-bbox.minX, -bbox.minY);
-    if (spec.variant !== "text" && spec.balloon) {
-      balloonPath(ctx, spec);
-      ctx.fillStyle = spec.balloon.fill;
-      ctx.fill();
-      ctx.strokeStyle = "#000000";
-      ctx.lineWidth = 3;
-      ctx.stroke();
+  if (!ctx) return { canvas, bbox };
+  const outline = spec.outline?.enabled ? spec.outline : null;
+  const paintBand = (subject: HTMLCanvasElement) => {
+    if (!outline) return;
+    const band = outlineBandCanvas(subject, outline);
+    if (!band) return;
+    ctx.save();
+    ctx.globalAlpha = outline.opacity / 100;
+    ctx.drawImage(band, 0, 0);
+    ctx.restore();
+  };
+  if (spec.variant !== "text" && spec.balloon) {
+    const balloonCanvas = document.createElement("canvas");
+    balloonCanvas.width = canvas.width;
+    balloonCanvas.height = canvas.height;
+    const bctx = balloonCanvas.getContext("2d");
+    if (bctx) {
+      bctx.translate(-bbox.minX, -bbox.minY);
+      balloonPath(bctx, spec);
+      bctx.fillStyle = spec.balloon.fill;
+      bctx.fill();
     }
+    // Outside band below the fill; center / inside band
+    // above the fill (below the lettering either way).
+    if (outline?.position === "outside") paintBand(balloonCanvas);
+    ctx.drawImage(balloonCanvas, 0, 0);
+    if (outline && outline.position !== "outside") paintBand(balloonCanvas);
+    ctx.save();
+    ctx.translate(-bbox.minX, -bbox.minY);
     drawText(ctx, spec);
+    ctx.restore();
+  } else if (spec.variant === "text" && outline) {
+    const glyphCanvas = document.createElement("canvas");
+    glyphCanvas.width = canvas.width;
+    glyphCanvas.height = canvas.height;
+    const gctx = glyphCanvas.getContext("2d");
+    if (gctx) {
+      gctx.translate(-bbox.minX, -bbox.minY);
+      drawText(gctx, spec);
+    }
+    if (outline.position === "outside") paintBand(glyphCanvas);
+    ctx.drawImage(glyphCanvas, 0, 0);
+    if (outline.position !== "outside") paintBand(glyphCanvas);
+  } else {
+    ctx.save();
+    ctx.translate(-bbox.minX, -bbox.minY);
+    drawText(ctx, spec);
+    ctx.restore();
   }
   return { canvas, bbox };
 }
 
-// Outline fringe from the bitmap alpha (balloon line +
-// lettering alike), padded so an outside band is not
-// clipped. Returns the padded canvas and its origin offset
-// relative to the input bitmap origin.
+// Outline band only (no subject), padded so an outside
+// band is not clipped. Returns the band canvas and its
+// origin offset relative to the input bitmap origin.
+export function outlineBandBitmap(
+  source: HTMLCanvasElement,
+  effect: LayerOutlineEffect,
+): { canvas: HTMLCanvasElement; dx: number; dy: number } {
+  const pad = Math.ceil(effect.width) + 2;
+  const w = source.width + pad * 2;
+  const h = source.height + pad * 2;
+  const probe = document.createElement("canvas");
+  probe.width = w;
+  probe.height = h;
+  const pctx = probe.getContext("2d");
+  const band = document.createElement("canvas");
+  band.width = w;
+  band.height = h;
+  if (!pctx) return { canvas: band, dx: -pad, dy: -pad };
+  pctx.drawImage(source, pad, pad);
+  const img = pctx.getImageData(0, 0, w, h);
+  const alpha = new Uint8ClampedArray(w * h);
+  for (let i = 0; i < w * h; i++) alpha[i] = img.data[i * 4 + 3] ?? 0;
+  const sdf = signedDistanceField(alpha, w, h, effect.threshold);
+  const { rgba } = outlineBandRGBA(sdf, w, h, effect);
+  band.getContext("2d")?.putImageData(new ImageData(rgba, w, h), 0, 0);
+  return { canvas: band, dx: -pad, dy: -pad };
+}
+
+// Outline fringe composited with the subject (normal raster
+// layers), padded so an outside band is not clipped.
 export function outlineBitmap(
   source: HTMLCanvasElement,
   effect: LayerOutlineEffect,
@@ -252,21 +353,7 @@ export function outlineBitmap(
   canvas.height = h;
   const ctx = canvas.getContext("2d");
   if (!ctx) return { canvas: source, dx: 0, dy: 0 };
-  const probe = document.createElement("canvas");
-  probe.width = w;
-  probe.height = h;
-  const pctx = probe.getContext("2d");
-  if (!pctx) return { canvas: source, dx: 0, dy: 0 };
-  pctx.drawImage(source, pad, pad);
-  const img = pctx.getImageData(0, 0, w, h);
-  const alpha = new Uint8ClampedArray(w * h);
-  for (let i = 0; i < w * h; i++) alpha[i] = img.data[i * 4 + 3] ?? 0;
-  const sdf = signedDistanceField(alpha, w, h, effect.threshold);
-  const { rgba } = outlineBandRGBA(sdf, w, h, effect);
-  const band = document.createElement("canvas");
-  band.width = w;
-  band.height = h;
-  band.getContext("2d")?.putImageData(new ImageData(rgba, w, h), 0, 0);
+  const { canvas: band } = outlineBandBitmap(source, effect);
   // Outside fringe below the subject; inside/center above
   // (same rule as the process pane).
   ctx.globalAlpha = effect.opacity / 100;

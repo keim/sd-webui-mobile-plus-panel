@@ -80,7 +80,7 @@ import {
 } from "./localStore";
 import { api } from "../api";
 import { savePageToArchive } from "./serverSync";
-import { outlineBitmap, renderTextBitmap } from "./textRender";
+import { outlineBandBitmap, renderTextBitmap } from "./textRender";
 import { paintEffectLines } from "./effectRender";
 import { paintGradient } from "./gradientRender";
 import { effectSpecOf, gradientSpecOf } from "./model";
@@ -178,6 +178,49 @@ async function layerBitmap(
   return img;
 }
 
+// Normal (raster) layer outline in the manga composite
+// (keim 2026-12-27 per-kind outline): the band is generated
+// from the layer alpha in page coordinates, painted normal
+// blend below (outside) or above (inside / center) the
+// subject, whose own blend / alpha the caller set on ctx.
+// IMG / effect / fill layers carry no outline parameter.
+function drawRasterImageLayer(
+  ctx: CanvasRenderingContext2D,
+  img: HTMLImageElement,
+  layer: ImageLayer,
+  targetW: number,
+  targetH: number,
+  originX: number,
+  originY: number,
+): void {
+  const outline = layer.raster ? layer.outline : null;
+  if (!outline?.enabled) {
+    drawImageLayerBitmap(ctx, img, 0, 0, layer.affine, imageSpecOf(layer));
+    return;
+  }
+  const subject = document.createElement("canvas");
+  subject.width = Math.max(1, targetW);
+  subject.height = Math.max(1, targetH);
+  const sctx = subject.getContext("2d");
+  if (!sctx) {
+    drawImageLayerBitmap(ctx, img, 0, 0, layer.affine, imageSpecOf(layer));
+    return;
+  }
+  sctx.translate(-originX, -originY);
+  drawImageLayerBitmap(sctx, img, 0, 0, layer.affine, imageSpecOf(layer));
+  const { canvas: band, dx, dy } = outlineBandBitmap(subject, outline);
+  const paintBand = () => {
+    ctx.save();
+    ctx.globalCompositeOperation = "source-over";
+    ctx.globalAlpha = (layer.alpha / 100) * (outline.opacity / 100);
+    ctx.drawImage(band, originX + dx, originY + dy);
+    ctx.restore();
+  };
+  if (outline.position === "outside") paintBand();
+  drawImageLayerBitmap(ctx, img, 0, 0, layer.affine, imageSpecOf(layer));
+  if (outline.position !== "outside") paintBand();
+}
+
 // Local composite generation: layers painted in order, cut
 // out by the frame polygon last (overall mask, keim
 // 2026-12-18). Text layers render formally (phase 3).
@@ -227,19 +270,18 @@ async function renderPanelCanvas(
     if (layer.kind === "image") {
       const img = await layerBitmap(docId, panel.id, layer);
       if (img) {
-        // Flip / tone parameters (keim 2026-12-26).
-        drawImageLayerBitmap(ctx, img, 0, 0, layer.affine, imageSpecOf(layer));
+        drawRasterImageLayer(ctx, img, layer, canvas.width, canvas.height, rect.minX, rect.minY);
       }
     } else if (layer.kind === "text") {
       // Formal rendering (phase 3): balloon shapes + tail +
-      // vertical/horizontal text; outline fringes the
-      // composite alpha.
+      // vertical/horizontal text; the per-kind outline is
+      // baked into the bitmap (keim 2026-12-27).
       const { canvas: bmp, bbox: tb } = renderTextBitmap({
         variant: layer.variant ?? "balloon",
         params: layer.params,
         rect: layer.rect,
         balloon: layer.variant === "text" ? null : layer.balloon,
-        stroke: layer.stroke ?? null,
+        outline: layer.outline,
       });
       // Placement affine maps rect-local to page (keim
       // 2026-12-26); the bitmap sits at its bbox offset
@@ -248,20 +290,10 @@ async function renderPanelCanvas(
         layer.affine.a, layer.affine.b, layer.affine.c,
         layer.affine.d, layer.affine.e, layer.affine.f,
       );
-      if (layer.outline?.enabled) {
-        const { canvas: outlined, dx, dy } = outlineBitmap(bmp, layer.outline);
-        ctx.drawImage(
-          outlined,
-          tb.minX - layer.rect.minX + dx,
-          tb.minY - layer.rect.minY + dy,
-        );
-      } else {
-        ctx.drawImage(bmp, tb.minX - layer.rect.minX, tb.minY - layer.rect.minY);
-      }
+      ctx.drawImage(bmp, tb.minX - layer.rect.minX, tb.minY - layer.rect.minY);
     } else if (layer.kind === "effect_lines") {
       // Canvas-managed (keim 2026-12-24): direct stroke, no
-      // bitmap; the outline effect does not apply (any
-      // stored outline specification is ignored).
+      // bitmap and no outline parameter (keim 2026-12-27).
       paintEffectLines(ctx, effectSpecOf(layer), layer.affine);
     } else if (layer.kind === "gradient") {
       paintGradient(ctx, gradientSpecOf(layer), layer.affine);
@@ -348,7 +380,7 @@ async function renderPageExport(
         params: layer.params,
         rect: layer.rect,
         balloon: layer.variant === "text" ? null : layer.balloon,
-        stroke: layer.stroke ?? null,
+        outline: layer.outline,
       });
       // Placement affine maps rect-local to page (keim
       // 2026-12-26); the bitmap sits at its bbox offset
@@ -357,16 +389,7 @@ async function renderPageExport(
         layer.affine.a, layer.affine.b, layer.affine.c,
         layer.affine.d, layer.affine.e, layer.affine.f,
       );
-      if (layer.outline?.enabled) {
-        const { canvas: outlined, dx, dy } = outlineBitmap(bmp, layer.outline);
-        ctx.drawImage(
-          outlined,
-          tb.minX - layer.rect.minX + dx,
-          tb.minY - layer.rect.minY + dy,
-        );
-      } else {
-        ctx.drawImage(bmp, tb.minX - layer.rect.minX, tb.minY - layer.rect.minY);
-      }
+      ctx.drawImage(bmp, tb.minX - layer.rect.minX, tb.minY - layer.rect.minY);
     } else if (layer.kind === "effect_lines") {
       paintEffectLines(ctx, effectSpecOf(layer), layer.affine);
     } else if (layer.kind === "gradient") {
@@ -374,7 +397,7 @@ async function renderPageExport(
     } else if (layer.kind === "image") {
       const img = await layerBitmap(doc.id, "_page", layer);
       if (img) {
-        drawImageLayerBitmap(ctx, img, 0, 0, layer.affine, imageSpecOf(layer));
+        drawRasterImageLayer(ctx, img, layer, canvas.width, canvas.height, 0, 0);
       }
     }
     ctx.restore();

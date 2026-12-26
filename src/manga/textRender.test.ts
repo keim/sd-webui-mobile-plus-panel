@@ -7,6 +7,7 @@ const base: DrawTextSpec = {
   params: { ...DEFAULT_BALLOON_PARAMS, text: "セリフ" },
   rect: { minX: 400, minY: 200, maxX: 600, maxY: 500 },
   balloon: { shape: "normal", tail: null, fill: "#ffffff" },
+  outline: null,
 };
 
 describe("textBitmapBBox", () => {
@@ -57,6 +58,16 @@ describe("expandStoredDocument", () => {
     expect(l0.variant).toBe("balloon");
     expect(l1.variant).toBe("text");
     expect(l1.balloon).toBeNull();
-    expect(l1.stroke).toEqual({ color: "#ffffff", width: 6 });
+    expect(l1.outline).toEqual({
+      enabled: true, position: "outside", width: 6,
+      color: "#ffffff", opacity: 100, threshold: 128,
+    });
+    // Balloon default outline: outside / black / 100% / 6px,
+    // threshold 128 (keim 2026-12-27).
+    expect(l0.outline).toEqual({
+      enabled: true, position: "outside", width: 6,
+      color: "#000000", opacity: 100, threshold: 128,
+    });
+    expect(l0.balloon?.fill).toBe("#ffffff");
   });
 });
