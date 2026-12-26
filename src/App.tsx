@@ -47,6 +47,8 @@ import {
   affineCompose,
   affineApply,
   drawBitmapAffine,
+  drawImageLayerBitmap,
+  imageSpecOf,
   layerFrameHandles,
   PANEL_CAPACITY_UNIT,
   panelMaskBBox,
@@ -1911,6 +1913,9 @@ export function App() {
         visible: layer.visible,
         locked: layer.locked ?? false,
         mangaPlaced: layer.mangaPlaced ?? false,
+        // Manga image layers expand as image layers (IMG,
+        // keim 2026-12-26) with their flip / tone params.
+        image: imageSpecOf(layer),
         blend: layer.blend,
         alpha: layer.alpha,
         outline: layer.outline ? { ...layer.outline } : null,
@@ -2147,6 +2152,16 @@ export function App() {
           visible: d.visible,
           locked: d.locked ?? false,
           mangaPlaced: d.mangaPlaced ?? false,
+          // Flip / tone params ride back only while the
+          // layer is still an image layer; a pixel edit
+          // rasterized it (spec cleared, effect baked).
+          ...(d.image
+            ? {
+                flipX: d.image.flipX,
+                flipY: d.image.flipY,
+                tone: { ...d.image.tone },
+              }
+            : {}),
           blend: d.blend,
           alpha: d.alpha,
           outline: d.outline ? { ...d.outline } : null,
@@ -4633,13 +4648,24 @@ export function App() {
     } else if (data.effect) {
       paintEffectLines(ctx, data.effect, data.affine);
     } else if (data.cutout) {
-      drawBitmapAffine(
-        ctx,
-        data.cutout.image,
-        data.cutout.x,
-        data.cutout.y,
-        data.cutout.affine,
-      );
+      if (data.image) {
+        drawImageLayerBitmap(
+          ctx,
+          data.cutout.image,
+          data.cutout.x,
+          data.cutout.y,
+          data.cutout.affine,
+          data.image,
+        );
+      } else {
+        drawBitmapAffine(
+          ctx,
+          data.cutout.image,
+          data.cutout.x,
+          data.cutout.y,
+          data.cutout.affine,
+        );
+      }
     } else if (data.stored) {
       drawStoredImage(ctx, data.stored);
     }
@@ -4710,13 +4736,12 @@ export function App() {
       const shift: AffineMatrix = {
         a: 1, b: 0, c: 0, d: 1, e: -rx, f: -ry,
       };
-      drawBitmapAffine(
-        ctx,
-        data.cutout.image,
-        data.cutout.x,
-        data.cutout.y,
-        affineCompose(shift, data.cutout.affine),
-      );
+      const m = affineCompose(shift, data.cutout.affine);
+      if (data.image) {
+        drawImageLayerBitmap(ctx, data.cutout.image, data.cutout.x, data.cutout.y, m, data.image);
+      } else {
+        drawBitmapAffine(ctx, data.cutout.image, data.cutout.x, data.cutout.y, m);
+      }
     } else if (
       data.stored &&
       (id !== drawActiveLayerRef.current || !drawHasPaint())
@@ -4923,6 +4948,7 @@ export function App() {
         text: drawLayerDataRef.current.get(id)?.text ?? null,
         effect: drawLayerDataRef.current.get(id)?.effect ?? null,
         gradient: drawLayerDataRef.current.get(id)?.gradient ?? null,
+        image: drawLayerDataRef.current.get(id)?.image ?? null,
         outlineGeom: (() => {
           const e = drawOutlineCacheRef.current.get(id);
           return e
@@ -7295,6 +7321,13 @@ export function App() {
           id: `layer-${pid}`,
           visible: d.visible,
           locked: d.locked ?? false,
+          ...(d.image
+            ? {
+                flipX: d.image.flipX,
+                flipY: d.image.flipY,
+                tone: { ...d.image.tone },
+              }
+            : {}),
           blend: d.blend,
           alpha: d.alpha,
           outline: d.outline ? { ...d.outline } : null,

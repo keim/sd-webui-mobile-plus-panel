@@ -24,6 +24,9 @@ import {
   fontSizeStopIndex,
   layerHandleDragQuad,
   snapRotationAngle,
+  imageToneFilter,
+  imageSpecOf,
+  DEFAULT_IMAGE_SPEC,
 } from "./geometry";
 
 describe("quad basics", () => {
@@ -168,5 +171,38 @@ describe("layer hit test flag (keim 2026-12-25)", () => {
     // Absent variant = balloon layer; variant text = TXT.
     expect(drawLayerKindOf({ text: {} as never })).toBe("balloon");
     expect(drawLayerKindOf({ text: { variant: "text" } as never })).toBe("text");
+  });
+});
+
+describe("image layer (keim 2026-12-26)", () => {
+  it("kind + hit test", () => {
+    expect(drawLayerKindOf({ image: DEFAULT_IMAGE_SPEC })).toBe("image");
+    expect(LAYER_HIT_TEST.image).toBe("alpha");
+  });
+  it("edge drag keeps aspect with keepAspect, anchored at opposite edge midpoint", () => {
+    const q = quadFromBBox({ minX: 0, minY: 0, maxX: 200, maxY: 100 });
+    // East edge dragged +100: uniform 1.5x around west midpoint.
+    const out = layerHandleDragQuad(q, "e", { x: 200, y: 50 }, { x: 300, y: 50 }, 1, true);
+    expect(quadBBox(out)).toEqual({ minX: 0, minY: -25, maxX: 300, maxY: 125 });
+    // Without keepAspect only the width changes.
+    const flat = layerHandleDragQuad(q, "e", { x: 200, y: 50 }, { x: 300, y: 50 }, 1);
+    expect(quadBBox(flat)).toEqual({ minX: 0, minY: 0, maxX: 300, maxY: 100 });
+    // South edge dragged +50: uniform 1.5x around north midpoint.
+    const south = layerHandleDragQuad(q, "s", { x: 100, y: 100 }, { x: 100, y: 150 }, 1, true);
+    expect(quadBBox(south)).toEqual({ minX: -50, minY: 0, maxX: 250, maxY: 150 });
+  });
+  it("tone filter string follows filter tone math", () => {
+    expect(imageToneFilter(DEFAULT_IMAGE_SPEC)).toBe("none");
+    expect(
+      imageToneFilter({
+        flipX: false,
+        flipY: false,
+        tone: { brightness: 10, saturation: -20, contrast: 5 },
+      }),
+    ).toBe("brightness(1.1) contrast(1.05) saturate(0.8)");
+  });
+  it("imageSpecOf defaults legacy layers", () => {
+    expect(imageSpecOf({})).toEqual(DEFAULT_IMAGE_SPEC);
+    expect(imageSpecOf({ flipX: true, tone: { brightness: 5, saturation: 0, contrast: 0 } }).flipX).toBe(true);
   });
 });

@@ -137,6 +137,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
     updateActiveEffectLayer,
     addGradientDrawLayer,
     addImageDrawLayer,
+    updateActiveImageLayer,
     updateActiveGradientLayer,
     confirmDof,
     confirmFilter,
@@ -433,6 +434,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
   const activeText = activeLayerEntry?.text ?? null;
   const activeEffect = activeLayerEntry?.effect ?? null;
   const activeGradient = activeLayerEntry?.gradient ?? null;
+  const activeImage = activeLayerEntry?.image ?? null;
   const activePainted = activeLayerEntry?.painted ?? false;
   const activeOutline: LayerOutlineEffect = activeLayerEntry?.outline ?? {
     ...DEFAULT_OUTLINE_EFFECT,
@@ -441,15 +443,17 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
   // Layer panel rework (keim 2026-12-25): row 2 from bottom
   // is 表示/ロック/複製/統合/マスク統合/削除; row 3 switches
   // five cells by layer type. Popups stack above row 3.
-  const layerKind = activeText
-    ? activeText.variant === "text"
-      ? "text"
-      : "balloon"
-    : activeEffect
-      ? "effect"
-      : activeGradient
-        ? "fill"
-        : "normal";
+  const layerKind = activeImage
+    ? "image"
+    : activeText
+      ? activeText.variant === "text"
+        ? "text"
+        : "balloon"
+      : activeEffect
+        ? "effect"
+        : activeGradient
+          ? "fill"
+          : "normal";
   const closeLayerPopups = () => {
     setBlendPopupOpen(false);
     setAlphaPopupOpen(false);
@@ -1373,9 +1377,9 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                               )}
                             </span>
                           )}
-                          {(layer.text || layer.effect || layer.gradient) && (
+                          {(layer.image || layer.text || layer.effect || layer.gradient) && (
                             <span
-                              data-layer-kind-badge={layer.text ? (layer.text.variant === "text" ? "TXT" : "BAL") : layer.effect ? "EFF" : "FIL"}
+                              data-layer-kind-badge={layer.image ? "IMG" : layer.text ? (layer.text.variant === "text" ? "TXT" : "BAL") : layer.effect ? "EFF" : "FIL"}
                               aria-hidden="true"
                               style={{
                                 position: "absolute",
@@ -1389,7 +1393,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                                 color: "var(--accent-text)",
                               }}
                             >
-                              {layer.text ? (layer.text.variant === "text" ? "TXT" : "BAL") : layer.effect ? "EFF" : "FIL"}
+                              {layer.image ? "IMG" : layer.text ? (layer.text.variant === "text" ? "TXT" : "BAL") : layer.effect ? "EFF" : "FIL"}
                             </span>
                           )}
                         </button>
@@ -2827,6 +2831,63 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                     </div>
                   </div>
                 )}
+                {layerCellPopup === "imageTone" && activeImage && (
+                  <div className="absolute z-30 border border-[var(--border)] bg-[var(--surface)] px-2 py-1" role="group" aria-label="画像レイヤーの色補正" style={{ bottom: "11.25rem", left: 0, width: "calc(100% * 5 / 6)" }}>
+                    {/* Same slider ranges / steps as the filter
+                        tone correction, without temperature
+                        (keim 2026-12-26). Applied directly and
+                        non-destructively to the image layer. */}
+                    <div className="flex flex-col">
+                      {(
+                        [
+                          ["brightness", "明度", -50, 50, 5],
+                          ["saturation", "彩度", -100, 100, 10],
+                          ["contrast", "明暗", -50, 50, 5],
+                        ] as const
+                      ).map(([key, label, rangeMin, rangeMax, rangeStep], rowIdx) => (
+                        <div key={key} className="grid" style={{ gridTemplateColumns: "1fr 3fr 1fr", minHeight: "2.25rem" }}>
+                          <span className="self-center whitespace-nowrap px-2 font-semibold" style={{ fontSize: "0.7rem" }}>
+                            {label} {activeImage.tone[key] > 0 ? `+${activeImage.tone[key]}%` : `${activeImage.tone[key]}%`}
+                          </span>
+                          <input
+                            type="range"
+                            min={rangeMin}
+                            max={rangeMax}
+                            step={rangeStep}
+                            value={activeImage.tone[key]}
+                            aria-label={`画像レイヤーの${label}の調整`}
+                            disabled={activeLocked}
+                            onChange={(e) =>
+                              updateActiveImageLayer({
+                                tone: { ...activeImage.tone, [key]: Number(e.target.value) },
+                              })
+                            }
+                            className="min-w-0 w-full self-center"
+                            style={{ height: "1.25rem", minHeight: "1.25rem", padding: 0, margin: 0 }}
+                          />
+                          {rowIdx === 0 ? (
+                            <button
+                              type="button"
+                              aria-label="画像レイヤーの色補正をリセット"
+                              disabled={activeLocked}
+                              onClick={() =>
+                                updateActiveImageLayer({
+                                  tone: { brightness: 0, saturation: 0, contrast: 0 },
+                                })
+                              }
+                              className="flex items-center justify-center px-1 py-0 text-xs font-semibold disabled:opacity-50"
+                              style={{ minHeight: "2.25rem" }}
+                            >
+                              リセット
+                            </button>
+                          ) : (
+                            <span aria-hidden="true" />
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
                 {(layerCellPopup === "fillStart" || layerCellPopup === "fillEnd") && activeGradient && (
                   <div className="absolute z-30 border border-[var(--border)] bg-[var(--surface)] px-2 py-1" role="group" aria-label={layerCellPopup === "fillStart" ? "始点色の選択" : "終点色の選択"} style={{ bottom: "11.25rem", left: 0, width: "calc(100% * 5 / 6)" }}>
                     <div aria-hidden="true" className="mb-1 h-6 w-full border border-[var(--border)]" style={{ background: `linear-gradient(to right, ${activeGradient.leftColor}, ${activeGradient.rightColor})` }} />
@@ -2887,6 +2948,35 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                       })}
                       {layerCell("輪郭太さ", `${activeOutline.width}px`, "輪郭線の太さ設定", () => toggleLayerCellPopup("outlineWidth"), {
                         pressed: layerCellPopup === "outlineWidth",
+                      })}
+                    </>
+                  )}
+                  {layerKind === "image" && activeImage && (
+                    <>
+                      {blendCell()}
+                      {alphaCell()}
+                      {layerCell(
+                        "左右反転",
+                        activeImage.flipX ? "ON" : "OFF",
+                        "画像レイヤーの左右反転",
+                        () => {
+                          closeLayerPopups();
+                          updateActiveImageLayer({ flipX: !activeImage.flipX });
+                        },
+                        { pressed: activeImage.flipX },
+                      )}
+                      {layerCell(
+                        "上下反転",
+                        activeImage.flipY ? "ON" : "OFF",
+                        "画像レイヤーの上下反転",
+                        () => {
+                          closeLayerPopups();
+                          updateActiveImageLayer({ flipY: !activeImage.flipY });
+                        },
+                        { pressed: activeImage.flipY },
+                      )}
+                      {layerCell("色補正", "", "画像レイヤーの色補正", () => toggleLayerCellPopup("imageTone"), {
+                        pressed: layerCellPopup === "imageTone",
                       })}
                     </>
                   )}

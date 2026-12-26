@@ -15,6 +15,8 @@ import {
   DRAG_HIT_HALF_PX,
   ROT_HANDLE_DIST_PX,
   SNAP_PX,
+  drawImageLayerBitmap,
+  imageSpecOf,
   type LayerQuad,
 } from "../geometry";
 import {
@@ -223,9 +225,8 @@ async function renderPanelCanvas(
     if (layer.kind === "image") {
       const img = await layerBitmap(docId, panel.id, layer);
       if (img) {
-        const m = layer.affine;
-        ctx.transform(m.a, m.b, m.c, m.d, m.e, m.f);
-        ctx.drawImage(img, 0, 0);
+        // Flip / tone parameters (keim 2026-12-26).
+        drawImageLayerBitmap(ctx, img, 0, 0, layer.affine, imageSpecOf(layer));
       }
     } else if (layer.kind === "text") {
       // Formal rendering (phase 3): balloon shapes + tail +
@@ -354,9 +355,7 @@ async function renderPageExport(
     } else if (layer.kind === "image") {
       const img = await layerBitmap(doc.id, "_page", layer);
       if (img) {
-        const m = layer.affine;
-        ctx.transform(m.a, m.b, m.c, m.d, m.e, m.f);
-        ctx.drawImage(img, 0, 0);
+        drawImageLayerBitmap(ctx, img, 0, 0, layer.affine, imageSpecOf(layer));
       }
     }
     ctx.restore();

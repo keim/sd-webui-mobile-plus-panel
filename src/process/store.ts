@@ -9,7 +9,7 @@
 // the active PanelGroup through it.
 import { create } from "zustand";
 import type { SetStateAction } from "react";
-import { PANEL_CAPACITY_UNIT, type DrawEffectSpec, type DrawGradientSpec, type DrawTextSpec } from "../geometry";
+import { PANEL_CAPACITY_UNIT, type DrawEffectSpec, type DrawGradientSpec, type DrawImageSpec, type DrawTextSpec } from "../geometry";
 import type { LayerOutlineEffect } from "../outline";
 import type { GradientPoints } from "../gradient";
 
@@ -39,6 +39,8 @@ export type DrawLayerRow = {
   effect: DrawEffectSpec | null;
   // Gradient spec (keim 2026-12-24); null = not gradient.
   gradient: DrawGradientSpec | null;
+  // Image-layer spec (keim 2026-12-26); null = not image.
+  image: DrawImageSpec | null;
 };
 
 type Setter<T> = (value: SetStateAction<T>) => void;
@@ -279,7 +281,7 @@ export const useProcessStore = create<ProcessState>()((set, get) => ({
   setMaskBlurPopupOpen: makeSetter<boolean>(set, get, "maskBlurPopupOpen"),
   drawPainted: false,
   setDrawPainted: makeSetter<boolean>(set, get, "drawPainted"),
-  drawLayers: [{ id: 1, thumb: null, visible: true, locked: false, blend: "source-over", alpha: 100, painted: false, outline: null, outlineGeom: null, text: null, effect: null, gradient: null }],
+  drawLayers: [{ id: 1, thumb: null, visible: true, locked: false, blend: "source-over", alpha: 100, painted: false, outline: null, outlineGeom: null, text: null, effect: null, gradient: null, image: null }],
   setDrawLayers: makeSetter<DrawLayerRow[]>(set, get, "drawLayers"),
   activeDrawLayerId: 1,
   setActiveDrawLayerId: makeSetter<number>(set, get, "activeDrawLayerId"),

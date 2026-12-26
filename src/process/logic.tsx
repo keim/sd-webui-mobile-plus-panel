@@ -42,6 +42,9 @@ import {
   affineInvert,
   affineApply,
   drawBitmapAffine,
+  drawImageLayerBitmap,
+  DEFAULT_IMAGE_SPEC,
+  type DrawImageSpec,
   affineFromQuads,
   quadAxes,
   layerFrameHandles,
@@ -542,6 +545,9 @@ function rasterizeActiveCutout() {
     data.text = null;
     data.effect = null;
     data.gradient = null;
+    // Image layer pixel edit: flip / tone are already baked
+    // into the live canvas; it becomes a normal layer.
+    data.image = null;
     data.bbox = drawBBoxRef.current;
     data.painted = drawHasPaint();
   }
@@ -607,6 +613,7 @@ function installTextBitmap(id: number, spec: DrawTextSpec, keepDelta = true) {
   data.text = spec;
   data.gradient = null;
   data.effect = null;
+  data.image = null;
   // Text border = outline effect (keim 2026-12-25).
   if (spec.variant === "text") data.outline = textOutlineEffect(spec.stroke);
   data.affine = null;
@@ -724,6 +731,7 @@ function installEffectLayer(id: number, spec: DrawEffectSpec, keepDelta = true) 
   data.effect = spec;
   data.text = null;
   data.gradient = null;
+  data.image = null;
   data.stored = null;
   data.cutout = null;
   data.outline = null;
@@ -805,6 +813,7 @@ function installGradientLayer(id: number, spec: DrawGradientSpec, keepDelta = tr
   data.gradient = spec;
   data.text = null;
   data.effect = null;
+  data.image = null;
   data.stored = null;
   data.cutout = null;
   data.outline = null;
@@ -865,8 +874,9 @@ function addGradientDrawLayer() {
   rebuildDrawComposites();
 }
 
-// Image layer (keim 2026-12-25): a candidate image (or a
-// local file) loaded as a new normal layer, cover-fitted
+// Image layer (keim 2026-12-25, own kind 2026-12-26): a
+// candidate image (or a local file) loaded as a new image
+// layer (IMG), cover-fitted
 // to the panel frame bbox like manga image placement. A
 // candidate keeps its server reference as archive
 // provenance, so manga write-back / archive keep the
@@ -924,6 +934,7 @@ async function addImageDrawLayer(
     alpha: 100,
     outline: null,
     contentVersion: 1,
+    image: JSON.parse(JSON.stringify(DEFAULT_IMAGE_SPEC)) as DrawImageSpec,
     archiveSourceRef: candidate ? candidate.ref : null,
     archiveSourceCanvas: candidate ? canvas : null,
     archiveSourceUrl: candidate ? candidate.imageUrl : null,
@@ -943,6 +954,28 @@ function updateActiveGradientLayer(patch: Partial<DrawGradientSpec>) {
   const data = drawLayerDataRef.current.get(id);
   if (!data?.gradient || data.locked) return;
   installGradientLayer(id, { ...data.gradient, ...patch });
+  markProcessModified();
+  loadDrawLayerToCanvas(id);
+  drawThumbsRef.current.set(id, makeDrawThumb());
+  syncDrawLayerUI();
+  rebuildDrawComposites();
+}
+
+// Image-layer flip / tone update (keim 2026-12-26):
+// parameters only; the bitmap and its server reference are
+// untouched. The live canvas, thumbnail and composites
+// repaint through drawInactiveLayerData.
+function updateActiveImageLayer(patch: Partial<DrawImageSpec>) {
+  const id = drawActiveLayerRef.current;
+  const data = drawLayerDataRef.current.get(id);
+  if (!data?.image || data.locked) return;
+  data.image = {
+    ...data.image,
+    ...patch,
+    tone: { ...data.image.tone, ...(patch.tone ?? {}) },
+  };
+  data.contentVersion++;
+  invalidateOutline(id);
   markProcessModified();
   loadDrawLayerToCanvas(id);
   drawThumbsRef.current.set(id, makeDrawThumb());
@@ -1178,6 +1211,7 @@ function duplicateDrawLayer() {
       text: src.text ? (JSON.parse(JSON.stringify(src.text)) as DrawTextSpec) : null,
       effect: src.effect ? (JSON.parse(JSON.stringify(src.effect)) as DrawEffectSpec) : null,
       gradient: src.gradient ? (JSON.parse(JSON.stringify(src.gradient)) as DrawGradientSpec) : null,
+      image: src.image ? (JSON.parse(JSON.stringify(src.image)) as DrawImageSpec) : null,
       affine: src.affine ? { ...src.affine } : null,
       mangaPlaced: src.mangaPlaced ?? false,
     });
@@ -1270,6 +1304,7 @@ function mergeDrawLayerDown() {
     below.text = null;
     below.effect = null;
     below.gradient = null;
+    below.image = null;
     below.bbox = bbox;
     below.painted = below.painted || activePainted;
     below.outline = null;
@@ -1722,6 +1757,9 @@ function cropDragQuad(
       drag.start,
       { x: px, y: py },
       point.scale ?? 1,
+      // Image layers keep aspect on edge drags too
+      // (keim 2026-12-26).
+      !!drawLayerDataRef.current.get(drawActiveLayerRef.current)?.image,
     );
   }
 
@@ -1832,7 +1870,11 @@ function applyCropDrag(
         drawBitmapAffine(ctx, bmp, 0, 0, affine);
       } else {
         drag.affine = live;
-        drawBitmapAffine(ctx, data.cutout.image, data.cutout.x, data.cutout.y, live);
+        if (data.image) {
+          drawImageLayerBitmap(ctx, data.cutout.image, data.cutout.x, data.cutout.y, live, data.image);
+        } else {
+          drawBitmapAffine(ctx, data.cutout.image, data.cutout.x, data.cutout.y, live);
+        }
       }
     } else {
       const region = drag.region;
@@ -3561,6 +3603,7 @@ function confirmGradient() {
       data.text = null;
       data.effect = null;
       data.gradient = null;
+      data.image = null;
       data.affine = null;
     }
     noteActiveDrawLayerPainted();
@@ -5033,6 +5076,7 @@ const renderInpaintToolPanel = () => {
     updateActiveEffectLayer,
     addGradientDrawLayer,
     addImageDrawLayer,
+    updateActiveImageLayer,
     updateActiveGradientLayer,
     closeFilterSession,
     confirmDof,

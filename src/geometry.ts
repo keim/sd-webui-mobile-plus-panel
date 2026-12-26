@@ -97,6 +97,59 @@ export type DrawGradientSpec = {
   fillType?: FillType;
 };
 
+// Image layer spec (keim 2026-12-26): a bitmap layer loaded
+// from the image candidate grid (or a manga image layer),
+// distinct from a normal raster layer. Flip toggles and a
+// non-destructive tone correction (same slider ranges as
+// the filter tone correction, without temperature) ride as
+// parameters; the bitmap itself is never touched. A pixel
+// edit rasterizes the layer into a normal layer with the
+// flip / tone baked in.
+export type DrawImageTone = {
+  brightness: number;
+  saturation: number;
+  contrast: number;
+};
+export type DrawImageSpec = {
+  flipX: boolean;
+  flipY: boolean;
+  tone: DrawImageTone;
+};
+export const DEFAULT_IMAGE_SPEC: DrawImageSpec = {
+  flipX: false,
+  flipY: false,
+  tone: { brightness: 0, saturation: 0, contrast: 0 },
+};
+export function imageSpecOf(layer: {
+  flipX?: boolean;
+  flipY?: boolean;
+  tone?: DrawImageTone | null;
+}): DrawImageSpec {
+  return {
+    flipX: layer.flipX ?? false,
+    flipY: layer.flipY ?? false,
+    tone: {
+      brightness: layer.tone?.brightness ?? 0,
+      saturation: layer.tone?.saturation ?? 0,
+      contrast: layer.tone?.contrast ?? 0,
+    },
+  };
+}
+// Canvas filter string for the tone correction. The CSS
+// filter functions use the same math as the filter tone
+// correction's per-pixel pass (brightness multiply,
+// contrast around mid-gray, W3C saturate matrix).
+export function imageToneFilter(spec: DrawImageSpec): string {
+  const t = spec.tone;
+  if (t.brightness === 0 && t.saturation === 0 && t.contrast === 0)
+    return "none";
+  return (
+    `brightness(${1 + t.brightness / 100}) ` +
+    `contrast(${1 + t.contrast / 100}) ` +
+    `saturate(${1 + t.saturation / 100})`
+  );
+}
+
 // Balloon layer vs plain text layer (keim 2026-12-25): the
 // former text layer became the balloon layer (BAL, balloon
 // background incl. a no-balloon setting); the new text layer
@@ -128,10 +181,11 @@ export type DrawTextSpec = {
 // any point inside the placed rect hits (effect lines are
 // mostly transparent, so opaque-pixel picking is hard to
 // aim); "alpha" = only opaque pixels hit.
-export type DrawLayerKind = "normal" | "balloon" | "text" | "effect" | "gradient";
+export type DrawLayerKind = "normal" | "image" | "balloon" | "text" | "effect" | "gradient";
 export type LayerHitTestMode = "alpha" | "full";
 export const LAYER_HIT_TEST: Record<DrawLayerKind, LayerHitTestMode> = {
   normal: "alpha",
+  image: "alpha",
   balloon: "alpha",
   text: "full",
   effect: "full",
@@ -165,7 +219,9 @@ export function drawLayerKindOf(data: {
   text?: DrawTextSpec | null;
   effect?: DrawEffectSpec | null;
   gradient?: DrawGradientSpec | null;
+  image?: DrawImageSpec | null;
 }): DrawLayerKind {
+  if (data.image) return "image";
   if (data.text) return data.text.variant === "text" ? "text" : "balloon";
   if (data.effect) return "effect";
   if (data.gradient) return "gradient";
@@ -214,6 +270,10 @@ export type DrawLayerData = {
   // 2026-12-25), canvas-managed like `effect`: direct fill,
   // no bitmap.
   gradient?: DrawGradientSpec | null;
+  // Non-null = image layer (keim 2026-12-26): the bitmap is
+  // held as a cutout (placement affine) and flip / tone ride
+  // as parameters. Pixel edits rasterize it to normal.
+  image?: DrawImageSpec | null;
   // Placement of a canvas-managed (effect / gradient) layer:
   // maps spec-rect-local coordinates (x - rect.minX,
   // y - rect.minY) to canvas coordinates, the same role the
@@ -458,6 +518,43 @@ export function drawBitmapAffine(
   ctx.restore();
 }
 
+// Draw an image layer's bitmap: placement affine composed
+// with the flip (around the bitmap's own rect, so the placed
+// frame does not move) and the tone correction as a canvas
+// filter. ox / oy follow drawBitmapAffine's convention.
+export function drawImageLayerBitmap(
+  ctx: CanvasRenderingContext2D,
+  image: CanvasImageSource & { width: number; height: number },
+  ox: number,
+  oy: number,
+  m: AffineMatrix,
+  spec: DrawImageSpec,
+) {
+  ctx.save();
+  const filter = imageToneFilter(spec);
+  if (filter !== "none") ctx.filter = filter;
+  ctx.transform(
+    m.a,
+    m.b,
+    m.c,
+    m.d,
+    m.e + m.a * ox + m.c * oy,
+    m.f + m.b * ox + m.d * oy,
+  );
+  if (spec.flipX || spec.flipY) {
+    ctx.transform(
+      spec.flipX ? -1 : 1,
+      0,
+      0,
+      spec.flipY ? -1 : 1,
+      spec.flipX ? image.width : 0,
+      spec.flipY ? image.height : 0,
+    );
+  }
+  ctx.drawImage(image, 0, 0);
+  ctx.restore();
+}
+
 export function affineFromQuads(src: LayerQuad, dst: LayerQuad): AffineMatrix | null {
   const s0 = src[0] as QuadPoint;
   const s1 = src[1] as QuadPoint;
@@ -585,6 +682,10 @@ export function layerHandleDragQuad(
   start: QuadPoint,
   point: QuadPoint,
   scale = 1,
+  // Image layers (keim 2026-12-26): edge drags also keep
+  // the aspect ratio, scaling uniformly around the opposite
+  // edge's midpoint.
+  keepAspect = false,
 ): LayerQuad {
   const axes = quadAxes(quad0);
   if (!axes) return quad0;
@@ -618,21 +719,36 @@ export function layerHandleDragQuad(
         : pt,
     ) as LayerQuad;
   // Edge drags: one local axis, opposite edge anchored.
+  // With keepAspect the scale is uniform around the
+  // opposite edge's midpoint, so the other axis grows /
+  // shrinks symmetrically and the ratio holds.
+  const edgeMid = (i: number, j: number): QuadPoint => ({
+    x: ((quad0[i] as QuadPoint).x + (quad0[j] as QuadPoint).x) / 2,
+    y: ((quad0[i] as QuadPoint).y + (quad0[j] as QuadPoint).y) / 2,
+  });
   if (handle === "e") {
     const f = Math.max(0.02, (w + dx) / w);
-    return shift([1, 2], w * (f - 1), 0);
+    return keepAspect
+      ? scaleQuad(quad0, edgeMid(0, 3), f, f)
+      : shift([1, 2], w * (f - 1), 0);
   }
   if (handle === "w") {
     const f = Math.max(0.02, (w - dx) / w);
-    return shift([0, 3], w * (1 - f), 0);
+    return keepAspect
+      ? scaleQuad(quad0, edgeMid(1, 2), f, f)
+      : shift([0, 3], w * (1 - f), 0);
   }
   if (handle === "s") {
     const f = Math.max(0.02, (h + dy) / h);
-    return shift([2, 3], 0, h * (f - 1));
+    return keepAspect
+      ? scaleQuad(quad0, edgeMid(0, 1), f, f)
+      : shift([2, 3], 0, h * (f - 1));
   }
   if (handle === "n") {
     const f = Math.max(0.02, (h - dy) / h);
-    return shift([0, 1], 0, h * (1 - f));
+    return keepAspect
+      ? scaleQuad(quad0, edgeMid(2, 3), f, f)
+      : shift([0, 1], 0, h * (1 - f));
   }
   // Corner drags: uniform scale around the opposite
   // corner, factor from the local delta projected onto

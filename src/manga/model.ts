@@ -31,6 +31,7 @@ import {
   type BalloonSpec,
   type DrawEffectSpec,
   type DrawGradientSpec,
+  type DrawImageTone,
   type FillType,
   type TextAlign,
   type DrawBBox,
@@ -376,9 +377,16 @@ export type ImageLayer = LayerBase & {
   // this layer instead of stacking a new one. Absent =
   // not manga-placed.
   mangaPlaced?: boolean;
+  // Image-layer flip / tone parameters (keim 2026-12-26):
+  // non-destructive, applied at composite time; absent =
+  // no flip / no correction (legacy data). A server
+  // reference is kept while only these change.
+  flipX?: boolean;
+  flipY?: boolean;
+  tone?: DrawImageTone | null;
 };
 
-export type { BalloonSpec, DrawEffectSpec, DrawGradientSpec, FillType, TextAlign, TextLayerParams, TextLayerVariant, TextStrokeSpec };
+export type { BalloonSpec, DrawEffectSpec, DrawGradientSpec, DrawImageTone, FillType, TextAlign, TextLayerParams, TextLayerVariant, TextStrokeSpec };
 export { DEFAULT_TEXT_STROKE };
 
 
