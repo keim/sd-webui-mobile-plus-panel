@@ -3725,8 +3725,11 @@ function startDof() {
     setFilterPreviewDims(null);
     setFilterFunc("inpaint");
     // The depth is estimated on — and the blur applied to —
-    // the ACTIVE layer only.
-    const flat = renderActiveLayerCanvas();
+    // the composite of the active layer and everything
+    // below it (keim 2026-12-27, same target as inpaint /
+    // eraser / outpaint; outlines included, as in that
+    // composite).
+    const flat = renderCompositeThroughActive();
     if (!flat) return;
     dofSourceRef.current = flat;
     // What is SENT is a downscaled JPEG copy, not the PNG:
