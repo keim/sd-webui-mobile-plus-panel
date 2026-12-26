@@ -630,8 +630,8 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                     source image itself is the initial layer
                     in the canvas stack. */}
                 {/* Canvas stack (bottom to top): lower
-                    composite / current layer / input surface /
-                    one canvas per upper layer. The upper
+                    composite / current layer / filter preview /
+                    input surface / one canvas per upper layer. The upper
                     canvases sit above the input surface (so
                     an in-progress stroke is correctly occluded
                     by upper layers) but have pointerEvents:
@@ -731,6 +731,66 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                       visibility: subjectVisible
                         ? undefined
                         : "hidden",
+                    }}
+                  />
+                )}
+                {/* Filter / focus-depth parameter previews
+                    (keim 2026-12-27): the preview patch sits
+                    directly above the active layer (where the
+                    confirmed result layer will be inserted),
+                    below the input surface and the upper
+                    layers, so upper layers composite over it
+                    during parameter changes. The active
+                    outline stays below the patch, matching
+                    the confirmed stack; upper outlines ride
+                    with their subjects above. */}
+                {dofOpen && dofPreviewDims && drawRect && drawNatural && (
+                  <canvas
+                    ref={dofPreviewCanvasRef}
+                    data-dof-preview="true"
+                    aria-hidden="true"
+                    width={dofPreviewDims.w}
+                    height={dofPreviewDims.h}
+                    className="absolute"
+                    style={{
+                      left: contentRect.left,
+                      top: contentRect.top,
+                      width: contentRect.w,
+                      height: contentRect.h,
+                      pointerEvents: "none",
+                      transform: processZoom.transform,
+                      transformOrigin: zoomOrigin(contentRect.left, contentRect.top),
+                      visibility: dofBypass ? "hidden" : undefined,
+                    }}
+                  />
+                )}
+                {(filterFunc === "tone" ||
+                  filterFunc === "gradient" ||
+                  filterFunc === "blur" ||
+                  filterFunc === "mosaic") &&
+                  filterPreviewDims && drawRect && drawNatural && (
+                  <canvas
+                    ref={filterPreviewCanvasRef}
+                    data-filter-preview="true"
+                    aria-hidden="true"
+                    width={filterPreviewDims.w}
+                    height={filterPreviewDims.h}
+                    className="absolute"
+                    style={{
+                      left: contentRect.left,
+                      top: contentRect.top,
+                      width: contentRect.w,
+                      height: contentRect.h,
+                      visibility: filterBypass ? "hidden" : undefined,
+                      pointerEvents: "none",
+                      transform: processZoom.transform,
+                      transformOrigin: zoomOrigin(contentRect.left, contentRect.top),
+                      // The gradient preview stands in for
+                      // the subject, so it carries the
+                      // layer's blend / alpha like it.
+                      ...(filterFunc === "gradient"
+                        ? activeBlendStyle
+                        : {}),
                     }}
                   />
                 )}
@@ -870,56 +930,6 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                         ? [outlineCanvas, subjectCanvas]
                         : [subjectCanvas, outlineCanvas];
                     })}
-                {dofOpen && dofPreviewDims && drawRect && drawNatural && (
-                  <canvas
-                    ref={dofPreviewCanvasRef}
-                    data-dof-preview="true"
-                    aria-hidden="true"
-                    width={dofPreviewDims.w}
-                    height={dofPreviewDims.h}
-                    className="absolute"
-                    style={{
-                      left: contentRect.left,
-                      top: contentRect.top,
-                      width: contentRect.w,
-                      height: contentRect.h,
-                      pointerEvents: "none",
-                      transform: processZoom.transform,
-                      transformOrigin: zoomOrigin(contentRect.left, contentRect.top),
-                      visibility: dofBypass ? "hidden" : undefined,
-                    }}
-                  />
-                )}
-                {(filterFunc === "tone" ||
-                  filterFunc === "gradient" ||
-                  filterFunc === "blur" ||
-                  filterFunc === "mosaic") &&
-                  filterPreviewDims && drawRect && drawNatural && (
-                  <canvas
-                    ref={filterPreviewCanvasRef}
-                    data-filter-preview="true"
-                    aria-hidden="true"
-                    width={filterPreviewDims.w}
-                    height={filterPreviewDims.h}
-                    className="absolute"
-                    style={{
-                      left: contentRect.left,
-                      top: contentRect.top,
-                      width: contentRect.w,
-                      height: contentRect.h,
-                      visibility: filterBypass ? "hidden" : undefined,
-                      pointerEvents: "none",
-                      transform: processZoom.transform,
-                      transformOrigin: zoomOrigin(contentRect.left, contentRect.top),
-                      // The gradient preview stands in for
-                      // the subject, so it carries the
-                      // layer's blend / alpha like it.
-                      ...(filterFunc === "gradient"
-                        ? activeBlendStyle
-                        : {}),
-                    }}
-                  />
-                )}
                 {(cropOpen || filterOpen || inpaintOpen) && (
                   <canvas
                     ref={cropOverlayRef}
