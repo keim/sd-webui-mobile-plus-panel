@@ -5347,13 +5347,30 @@ export function App() {
       const fctx = full.getContext("2d");
       if (!fctx) return;
       fctx.drawImage(img, 0, 0, full.width, full.height);
-      live.stored = {
+      // The source layer is an image layer (IMG), locked
+      // (keim 2026-12-27): both the Editor image tap and the
+      // pencil （加工） entry start with it at the bottom of
+      // the stack (the pencil entry adds its blank layer
+      // above). Cutout form + image spec, like a picked
+      // image layer; a pixel edit after unlocking
+      // rasterizes it to normal.
+      live.stored = null;
+      live.cutout = {
         image: full,
-        x: panelOriginRef.current.x,
-        y: panelOriginRef.current.y,
-        w: full.width,
-        h: full.height,
+        x: 0,
+        y: 0,
+        affine: {
+          a: 1,
+          b: 0,
+          c: 0,
+          d: 1,
+          e: panelOriginRef.current.x,
+          f: panelOriginRef.current.y,
+        },
       };
+      live.image = imageSpecOf({});
+      live.name = "画像";
+      live.outline = null;
       live.bbox = {
         minX: panelOriginRef.current.x,
         minY: panelOriginRef.current.y,
@@ -5371,9 +5388,10 @@ export function App() {
             : null;
       live.archiveSourceCanvas = live.archiveSourceRef ? full : null;
       live.archiveSourceUrl = url;
-      // Source layer starts locked (keim 2026-12-25):
-      // entering the process pane from the Editor image
-      // keeps the original untouched until unlocked.
+      // Source layer starts locked (keim 2026-12-25,
+      // IMG since 2026-12-27): entering the process pane
+      // from the Editor keeps the original untouched
+      // until unlocked.
       live.locked = true;
       // The init layer is the active one: its live bbox follows
       // (a later stash materializes from it).
