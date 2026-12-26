@@ -10,6 +10,7 @@
 // line is drawn over them, then pageLayers on top (design
 // paint order).
 import { useEffect, useRef, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import {
   DRAG_ARM_PX,
   DRAG_HIT_HALF_PX,
@@ -442,6 +443,7 @@ export function MangaPane(props: {
   initialView?: PageViewTransfer | null;
   onInitialConsumed?: () => void;
 }) {
+  const queryClient = useQueryClient();
   const [dirty, setDirty] = useState(true);
   const uploadedAssetIdsRef = useRef<string[]>([]);
   const [doc, setDoc] = useState<MangaDocument | null>(null);
@@ -1577,6 +1579,11 @@ export function MangaPane(props: {
         setDirty(false);
       }
       setSaveState("saved");
+      // Refresh the archive list (keim 2026-12-26): the
+      // process-pane archive invalidates archivePages, the
+      // manga pane did not, so a manga archive only appeared
+      // after some other archive invalidated the query.
+      void queryClient.invalidateQueries({ queryKey: ["archivePages"] });
     } catch (e) {
       setSaveState("error");
       setSaveError(e instanceof Error ? e.message : String(e));
@@ -1654,6 +1661,7 @@ export function MangaPane(props: {
           fileName: `${base}.${format}`,
         })
         .catch(() => undefined);
+      void queryClient.invalidateQueries({ queryKey: ["downloaded"] });
     } finally {
       setExporting(false);
     }
