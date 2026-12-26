@@ -24,7 +24,6 @@ import {
   fontSizeStopIndex,
   layerHandleDragQuad,
   snapRotationAngle,
-  imageToneFilter,
   imageSpecOf,
   DEFAULT_IMAGE_SPEC,
 } from "./geometry";
@@ -191,18 +190,12 @@ describe("image layer (keim 2026-12-26)", () => {
     const south = layerHandleDragQuad(q, "s", { x: 100, y: 100 }, { x: 100, y: 150 }, 1, true);
     expect(quadBBox(south)).toEqual({ minX: -50, minY: 0, maxX: 250, maxY: 150 });
   });
-  it("tone filter string follows filter tone math", () => {
-    expect(imageToneFilter(DEFAULT_IMAGE_SPEC)).toBe("none");
-    expect(
-      imageToneFilter({
-        flipX: false,
-        flipY: false,
-        tone: { brightness: 10, saturation: -20, contrast: 5 },
-      }),
-    ).toBe("brightness(1.1) contrast(1.05) saturate(0.8)");
-  });
-  it("imageSpecOf defaults legacy layers", () => {
+  it("imageSpecOf defaults absent parameters", () => {
     expect(imageSpecOf({})).toEqual(DEFAULT_IMAGE_SPEC);
-    expect(imageSpecOf({ flipX: true, tone: { brightness: 5, saturation: 0, contrast: 0 } }).flipX).toBe(true);
+    expect(imageSpecOf({ flipX: true, tile: true })).toEqual({
+      flipX: true,
+      flipY: false,
+      tile: true,
+    });
   });
 });

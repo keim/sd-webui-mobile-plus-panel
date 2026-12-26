@@ -60,6 +60,7 @@ import { ProcessPane } from "./process/ProcessPane";
 import { MangaPane, type MangaCurrentImage, type MangaImageCandidate } from "./manga/MangaPane";
 import { useImageZoom, type PageViewTransfer } from "./imageZoom";
 import {
+  frameBBox,
   isTreePanel,
   markLayerPixelEdited,
   replacePage,
@@ -1947,18 +1948,23 @@ export function App() {
         cutout: canvas
           ? { image: canvas, x: 0, y: 0, affine: { ...layer.affine } }
           : null,
-        bbox: {
-          minX: Math.min(...quad.map((q) => q.x)),
-          minY: Math.min(...quad.map((q) => q.y)),
-          maxX: Math.max(...quad.map((q) => q.x)),
-          maxY: Math.max(...quad.map((q) => q.y)),
-        },
+        // Tiling layers track the frame bbox (keim
+        // 2026-12-27), matching the process-pane toggle.
+        bbox:
+          !layer.raster && layer.tile
+            ? frameBBox(panel.frame)
+            : {
+                minX: Math.min(...quad.map((q) => q.x)),
+                minY: Math.min(...quad.map((q) => q.y)),
+                maxX: Math.max(...quad.map((q) => q.x)),
+                maxY: Math.max(...quad.map((q) => q.y)),
+              },
         painted: canvas != null,
         visible: layer.visible,
         locked: layer.locked ?? false,
         mangaPlaced: layer.mangaPlaced ?? false,
         // Manga image layers expand as image layers (IMG,
-        // keim 2026-12-26) with their flip / tone params;
+        // keim 2026-12-26) with their flip / tiling params;
         // raster=true expands as a normal layer instead.
         image: layer.raster ? null : imageSpecOf(layer),
         blend: layer.blend,
@@ -2179,14 +2185,14 @@ export function App() {
           visible: d.visible,
           locked: d.locked ?? false,
           mangaPlaced: d.mangaPlaced ?? false,
-          // Flip / tone params ride back only while the
+          // Flip / tiling params ride back only while the
           // layer is still an image layer; a pixel edit
           // rasterized it (spec cleared, effect baked).
           ...(d.image
             ? {
                 flipX: d.image.flipX,
                 flipY: d.image.flipY,
-                tone: { ...d.image.tone },
+                tile: d.image.tile,
               }
             : {}),
           blend: d.blend,
@@ -4671,6 +4677,9 @@ export function App() {
       paintEffectLines(ctx, data.effect, data.affine);
     } else if (data.cutout) {
       if (data.image) {
+        // Tiling range is the panel-frame bbox (keim
+        // 2026-12-27); without a frame the source-image
+        // rect is the bbox (size-basis unification).
         drawImageLayerBitmap(
           ctx,
           data.cutout.image,
@@ -4678,6 +4687,9 @@ export function App() {
           data.cutout.y,
           data.cutout.affine,
           data.image,
+          data.image.tile && drawNatural
+            ? panelMaskBBox(panelMask, drawNatural, panelOriginRef.current)
+            : null,
         );
       } else {
         drawBitmapAffine(
@@ -7355,7 +7367,7 @@ export function App() {
             ? {
                 flipX: d.image.flipX,
                 flipY: d.image.flipY,
-                tone: { ...d.image.tone },
+                tile: d.image.tile,
               }
             : {}),
           blend: d.blend,

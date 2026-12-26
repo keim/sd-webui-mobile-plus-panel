@@ -192,10 +192,14 @@ function drawRasterImageLayer(
   targetH: number,
   originX: number,
   originY: number,
+  // Tiling range in page coordinates: the panel-frame bbox
+  // for panel layers, the page rect for pageLayers (keim
+  // 2026-12-27).
+  tileRect: { minX: number; minY: number; maxX: number; maxY: number },
 ): void {
   const outline = layer.raster ? layer.outline : null;
   if (!outline?.enabled) {
-    drawImageLayerBitmap(ctx, img, 0, 0, layer.affine, imageSpecOf(layer));
+    drawImageLayerBitmap(ctx, img, 0, 0, layer.affine, imageSpecOf(layer), tileRect);
     return;
   }
   const subject = document.createElement("canvas");
@@ -203,11 +207,11 @@ function drawRasterImageLayer(
   subject.height = Math.max(1, targetH);
   const sctx = subject.getContext("2d");
   if (!sctx) {
-    drawImageLayerBitmap(ctx, img, 0, 0, layer.affine, imageSpecOf(layer));
+    drawImageLayerBitmap(ctx, img, 0, 0, layer.affine, imageSpecOf(layer), tileRect);
     return;
   }
   sctx.translate(-originX, -originY);
-  drawImageLayerBitmap(sctx, img, 0, 0, layer.affine, imageSpecOf(layer));
+  drawImageLayerBitmap(sctx, img, 0, 0, layer.affine, imageSpecOf(layer), tileRect);
   const { canvas: band, dx, dy } = outlineBandBitmap(subject, outline);
   const paintBand = () => {
     ctx.save();
@@ -217,7 +221,7 @@ function drawRasterImageLayer(
     ctx.restore();
   };
   if (outline.position === "outside") paintBand();
-  drawImageLayerBitmap(ctx, img, 0, 0, layer.affine, imageSpecOf(layer));
+  drawImageLayerBitmap(ctx, img, 0, 0, layer.affine, imageSpecOf(layer), tileRect);
   if (outline.position !== "outside") paintBand();
 }
 
@@ -270,7 +274,7 @@ async function renderPanelCanvas(
     if (layer.kind === "image") {
       const img = await layerBitmap(docId, panel.id, layer);
       if (img) {
-        drawRasterImageLayer(ctx, img, layer, canvas.width, canvas.height, rect.minX, rect.minY);
+        drawRasterImageLayer(ctx, img, layer, canvas.width, canvas.height, rect.minX, rect.minY, frameBBox(panel.frame));
       }
     } else if (layer.kind === "text") {
       // Formal rendering (phase 3): balloon shapes + tail +
@@ -397,7 +401,12 @@ async function renderPageExport(
     } else if (layer.kind === "image") {
       const img = await layerBitmap(doc.id, "_page", layer);
       if (img) {
-        drawRasterImageLayer(ctx, img, layer, canvas.width, canvas.height, 0, 0);
+        drawRasterImageLayer(ctx, img, layer, canvas.width, canvas.height, 0, 0, {
+          minX: 0,
+          minY: 0,
+          maxX: page.width,
+          maxY: page.height,
+        });
       }
     }
     ctx.restore();

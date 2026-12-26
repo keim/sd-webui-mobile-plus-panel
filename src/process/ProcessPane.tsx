@@ -2846,63 +2846,6 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                     </div>
                   </div>
                 )}
-                {layerCellPopup === "imageTone" && activeImage && (
-                  <div className="absolute z-30 border border-[var(--border)] bg-[var(--surface)] px-2 py-1" role="group" aria-label="画像レイヤーの色補正" style={{ bottom: "11.25rem", left: 0, width: "calc(100% * 5 / 6)" }}>
-                    {/* Same slider ranges / steps as the filter
-                        tone correction, without temperature
-                        (keim 2026-12-26). Applied directly and
-                        non-destructively to the image layer. */}
-                    <div className="flex flex-col">
-                      {(
-                        [
-                          ["brightness", "明度", -50, 50, 5],
-                          ["saturation", "彩度", -100, 100, 10],
-                          ["contrast", "明暗", -50, 50, 5],
-                        ] as const
-                      ).map(([key, label, rangeMin, rangeMax, rangeStep], rowIdx) => (
-                        <div key={key} className="grid" style={{ gridTemplateColumns: "1fr 3fr 1fr", minHeight: "2.25rem" }}>
-                          <span className="self-center whitespace-nowrap px-2 font-semibold" style={{ fontSize: "0.7rem" }}>
-                            {label} {activeImage.tone[key] > 0 ? `+${activeImage.tone[key]}%` : `${activeImage.tone[key]}%`}
-                          </span>
-                          <input
-                            type="range"
-                            min={rangeMin}
-                            max={rangeMax}
-                            step={rangeStep}
-                            value={activeImage.tone[key]}
-                            aria-label={`画像レイヤーの${label}の調整`}
-                            disabled={activeLocked}
-                            onChange={(e) =>
-                              updateActiveImageLayer({
-                                tone: { ...activeImage.tone, [key]: Number(e.target.value) },
-                              })
-                            }
-                            className="min-w-0 w-full self-center"
-                            style={{ height: "1.25rem", minHeight: "1.25rem", padding: 0, margin: 0 }}
-                          />
-                          {rowIdx === 0 ? (
-                            <button
-                              type="button"
-                              aria-label="画像レイヤーの色補正をリセット"
-                              disabled={activeLocked}
-                              onClick={() =>
-                                updateActiveImageLayer({
-                                  tone: { brightness: 0, saturation: 0, contrast: 0 },
-                                })
-                              }
-                              className="flex items-center justify-center px-1 py-0 text-xs font-semibold disabled:opacity-50"
-                              style={{ minHeight: "2.25rem" }}
-                            >
-                              リセット
-                            </button>
-                          ) : (
-                            <span aria-hidden="true" />
-                          )}
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
                 {(layerCellPopup === "fillStart" || layerCellPopup === "fillEnd") && activeGradient && (
                   <div className="absolute z-30 border border-[var(--border)] bg-[var(--surface)] px-2 py-1" role="group" aria-label={layerCellPopup === "fillStart" ? "始点色の選択" : "終点色の選択"} style={{ bottom: "11.25rem", left: 0, width: "calc(100% * 5 / 6)" }}>
                     <div aria-hidden="true" className="mb-1 h-6 w-full border border-[var(--border)]" style={{ background: `linear-gradient(to right, ${activeGradient.leftColor}, ${activeGradient.rightColor})` }} />
@@ -2990,9 +2933,16 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                         },
                         { pressed: activeImage.flipY },
                       )}
-                      {layerCell("色補正", "", "画像レイヤーの色補正", () => toggleLayerCellPopup("imageTone"), {
-                        pressed: layerCellPopup === "imageTone",
-                      })}
+                      {layerCell(
+                        "敷き詰め",
+                        activeImage.tile ? "ON" : "OFF",
+                        "画像レイヤーの敷き詰め",
+                        () => {
+                          closeLayerPopups();
+                          updateActiveImageLayer({ tile: !activeImage.tile });
+                        },
+                        { pressed: activeImage.tile },
+                      )}
                     </>
                   )}
                   {layerKind === "text" && activeText && (

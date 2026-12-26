@@ -560,8 +560,8 @@ function rasterizeActiveCutout() {
     data.text = null;
     data.effect = null;
     data.gradient = null;
-    // Image layer pixel edit: flip / tone are already baked
-    // into the live canvas; it becomes a normal layer.
+    // Image layer pixel edit: flip / tiling are already
+    // baked into the live canvas; it becomes a normal layer.
     data.image = null;
     data.bbox = drawBBoxRef.current;
     data.painted = drawHasPaint();
@@ -982,19 +982,26 @@ function updateActiveGradientLayer(patch: Partial<DrawGradientSpec>) {
   rebuildDrawComposites();
 }
 
-// Image-layer flip / tone update (keim 2026-12-26):
-// parameters only; the bitmap and its server reference are
-// untouched. The live canvas, thumbnail and composites
-// repaint through drawInactiveLayerData.
+// Image-layer flip / tiling update (keim 2026-12-26,
+// tiling 2026-12-27): parameters only; the bitmap and its
+// server reference are untouched. The live canvas,
+// thumbnail and composites repaint through
+// drawInactiveLayerData. While tiling is on, the tracked
+// bbox is the whole panel-frame bbox (the tiled surface is
+// clipped to it), so hit testing, thumbnails and pixel-edit
+// materialization cover the full tiled area.
 function updateActiveImageLayer(patch: Partial<DrawImageSpec>) {
   const id = drawActiveLayerRef.current;
   const data = drawLayerDataRef.current.get(id);
   if (!data?.image || data.locked) return;
-  data.image = {
-    ...data.image,
-    ...patch,
-    tone: { ...data.image.tone, ...(patch.tone ?? {}) },
-  };
+  data.image = { ...data.image, ...patch };
+  if (patch.tile !== undefined && drawNatural) {
+    data.bbox = patch.tile
+      ? panelMaskBBox(panelMask, drawNatural, panelOriginRef.current)
+      : data.cutout
+        ? quadBBox(cutoutFrameQuad(data.cutout))
+        : data.bbox;
+  }
   data.contentVersion++;
   invalidateOutline(id);
   markProcessModified();
@@ -1890,7 +1897,17 @@ function applyCropDrag(
       } else {
         drag.affine = live;
         if (data.image) {
-          drawImageLayerBitmap(ctx, data.cutout.image, data.cutout.x, data.cutout.y, live, data.image);
+          drawImageLayerBitmap(
+            ctx,
+            data.cutout.image,
+            data.cutout.x,
+            data.cutout.y,
+            live,
+            data.image,
+            data.image.tile && drawNatural
+              ? panelMaskBBox(panelMask, drawNatural, panelOriginRef.current)
+              : null,
+          );
         } else {
           drawBitmapAffine(ctx, data.cutout.image, data.cutout.x, data.cutout.y, live);
         }
@@ -1900,7 +1917,13 @@ function applyCropDrag(
       if (!region) return;
       drawRegionAffine(ctx, region, m);
     }
-    drawBBoxRef.current = quadBBox(quad);
+    // Tiling layers track the frame bbox, not the single
+    // image quad (keim 2026-12-27).
+    const dragData = drawLayerDataRef.current.get(drawActiveLayerRef.current);
+    drawBBoxRef.current =
+      dragData?.image?.tile && drawNatural
+        ? panelMaskBBox(panelMask, drawNatural, panelOriginRef.current)
+        : quadBBox(quad);
     renderDrawBBoxOverlay();
     paintActiveOutline(m);
   }

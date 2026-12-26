@@ -41,7 +41,6 @@ import {
   type BalloonSpec,
   type DrawEffectSpec,
   type DrawGradientSpec,
-  type DrawImageTone,
   type FillType,
   type TextAlign,
   type DrawBBox,
@@ -385,16 +384,16 @@ export type ImageLayer = LayerBase & {
   // this layer instead of stacking a new one. Absent =
   // not manga-placed.
   mangaPlaced?: boolean;
-  // Image-layer flip / tone parameters (keim 2026-12-26):
-  // non-destructive, applied at composite time; absent =
-  // no flip / no correction. A server
+  // Image-layer flip / tiling parameters (keim 2026-12-26,
+  // tiling 2026-12-27): non-destructive, applied at
+  // composite time; absent = no flip / no tiling. A server
   // reference is kept while only these change.
   flipX?: boolean;
   flipY?: boolean;
-  tone?: DrawImageTone | null;
+  tile?: boolean;
 };
 
-export type { BalloonSpec, DrawEffectSpec, DrawGradientSpec, DrawImageTone, FillType, TextAlign, TextLayerParams, TextLayerVariant };
+export type { BalloonSpec, DrawEffectSpec, DrawGradientSpec, FillType, TextAlign, TextLayerParams, TextLayerVariant };
 export { DEFAULT_BALLOON_OUTLINE_EFFECT, DEFAULT_TEXT_OUTLINE_EFFECT };
 
 
@@ -1018,9 +1017,7 @@ export function stripDerivableDocument(doc: MangaDocument): MangaDocument {
       if (!layer.mangaPlaced) delete l.mangaPlaced;
       if (!layer.flipX) delete l.flipX;
       if (!layer.flipY) delete l.flipY;
-      const t = layer.tone;
-      if (!t || (t.brightness === 0 && t.saturation === 0 && t.contrast === 0))
-        delete l.tone;
+      if (!layer.tile) delete l.tile;
       if (!layer.raster) delete l.raster;
     } else if (layer.kind === "text") {
       if (layer.variant !== "text") delete l.variant;

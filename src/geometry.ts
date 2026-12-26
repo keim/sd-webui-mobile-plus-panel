@@ -99,57 +99,40 @@ export type DrawGradientSpec = {
   fillType?: FillType;
 };
 
-// Image layer spec (keim 2026-12-26): a bitmap layer loaded
-// from the image candidate grid (or a manga image layer),
-// distinct from a normal raster layer. Flip toggles and a
-// non-destructive tone correction (same slider ranges as
-// the filter tone correction, without temperature) ride as
-// parameters; the bitmap itself is never touched. A pixel
-// edit rasterizes the layer into a normal layer with the
-// flip / tone baked in.
-export type DrawImageTone = {
-  brightness: number;
-  saturation: number;
-  contrast: number;
-};
+// Image layer spec (keim 2026-12-26; tone correction
+// deleted and tiling added 2026-12-27): a bitmap layer
+// loaded from the image candidate grid (or a manga image
+// layer), distinct from a normal raster layer. Flip toggles
+// and the tiling flag ride as parameters; the bitmap itself
+// is never touched. A pixel edit rasterizes the layer into
+// a normal layer with the flip / tiling baked in.
 export type DrawImageSpec = {
   flipX: boolean;
   flipY: boolean;
-  tone: DrawImageTone;
+  // Tiling （敷き詰め, keim 2026-12-27): the bitmap is first
+  // tiled in local space over the area that the placement
+  // affine maps onto the panel-frame bbox, then the affine
+  // transforms the whole tiled surface; the result is
+  // clipped to the frame bbox. Shrinking the layer makes
+  // the pattern finer and still fills the bbox; rotation
+  // rotates the pattern; overflow is cut at the bbox.
+  tile: boolean;
 };
 export const DEFAULT_IMAGE_SPEC: DrawImageSpec = {
   flipX: false,
   flipY: false,
-  tone: { brightness: 0, saturation: 0, contrast: 0 },
+  tile: false,
 };
 export function imageSpecOf(layer: {
   flipX?: boolean;
   flipY?: boolean;
-  tone?: DrawImageTone | null;
+  tile?: boolean;
 }): DrawImageSpec {
   return {
     flipX: layer.flipX ?? false,
     flipY: layer.flipY ?? false,
-    tone: {
-      brightness: layer.tone?.brightness ?? 0,
-      saturation: layer.tone?.saturation ?? 0,
-      contrast: layer.tone?.contrast ?? 0,
-    },
+    tile: layer.tile ?? false,
   };
-}
-// Canvas filter string for the tone correction. The CSS
-// filter functions use the same math as the filter tone
-// correction's per-pixel pass (brightness multiply,
-// contrast around mid-gray, W3C saturate matrix).
-export function imageToneFilter(spec: DrawImageSpec): string {
-  const t = spec.tone;
-  if (t.brightness === 0 && t.saturation === 0 && t.contrast === 0)
-    return "none";
-  return (
-    `brightness(${1 + t.brightness / 100}) ` +
-    `contrast(${1 + t.contrast / 100}) ` +
-    `saturate(${1 + t.saturation / 100})`
-  );
 }
 
 // Balloon layer vs plain text layer (keim 2026-12-25): the
@@ -529,8 +512,15 @@ export function drawBitmapAffine(
 
 // Draw an image layer's bitmap: placement affine composed
 // with the flip (around the bitmap's own rect, so the placed
-// frame does not move) and the tone correction as a canvas
-// filter. ox / oy follow drawBitmapAffine's convention.
+// frame does not move). ox / oy follow drawBitmapAffine's
+// convention. With tiling on and a tileRect (the panel-frame
+// bbox in destination coordinates), the bitmap is first
+// tiled in local space over the area the affine maps onto
+// tileRect, then the affine transforms the whole tiled
+// surface (keim 2026-12-27: tile first, affine after); the
+// destination is clipped to tileRect, so overflow is cut
+// and the bbox stays filled at any scale / rotation. Flip
+// mirrors each tile's content, so the grid does not move.
 export function drawImageLayerBitmap(
   ctx: CanvasRenderingContext2D,
   image: CanvasImageSource & { width: number; height: number },
@@ -538,29 +528,75 @@ export function drawImageLayerBitmap(
   oy: number,
   m: AffineMatrix,
   spec: DrawImageSpec,
+  tileRect?: DrawBBox | null,
 ) {
   ctx.save();
-  const filter = imageToneFilter(spec);
-  if (filter !== "none") ctx.filter = filter;
-  ctx.transform(
-    m.a,
-    m.b,
-    m.c,
-    m.d,
-    m.e + m.a * ox + m.c * oy,
-    m.f + m.b * ox + m.d * oy,
-  );
-  if (spec.flipX || spec.flipY) {
-    ctx.transform(
-      spec.flipX ? -1 : 1,
-      0,
-      0,
-      spec.flipY ? -1 : 1,
-      spec.flipX ? image.width : 0,
-      spec.flipY ? image.height : 0,
+  const e = m.e + m.a * ox + m.c * oy;
+  const f = m.f + m.b * ox + m.d * oy;
+  const drawOne = (x: number, y: number) => {
+    if (spec.flipX || spec.flipY) {
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.transform(
+        spec.flipX ? -1 : 1,
+        0,
+        0,
+        spec.flipY ? -1 : 1,
+        spec.flipX ? image.width : 0,
+        spec.flipY ? image.height : 0,
+      );
+      ctx.drawImage(image, 0, 0);
+      ctx.restore();
+    } else {
+      ctx.drawImage(image, x, y);
+    }
+  };
+  const det = m.a * m.d - m.b * m.c;
+  if (
+    spec.tile &&
+    tileRect &&
+    image.width > 0 &&
+    image.height > 0 &&
+    Math.abs(det) > 1e-12
+  ) {
+    ctx.beginPath();
+    ctx.rect(
+      tileRect.minX,
+      tileRect.minY,
+      tileRect.maxX - tileRect.minX,
+      tileRect.maxY - tileRect.minY,
     );
+    ctx.clip();
+    // Local area the affine maps onto tileRect: inverse-map
+    // the bbox corners, tile over their local bounds.
+    const inv = (px: number, py: number) => ({
+      x: (m.d * (px - e) - m.c * (py - f)) / det,
+      y: (-m.b * (px - e) + m.a * (py - f)) / det,
+    });
+    const corners = [
+      inv(tileRect.minX, tileRect.minY),
+      inv(tileRect.maxX, tileRect.minY),
+      inv(tileRect.maxX, tileRect.maxY),
+      inv(tileRect.minX, tileRect.maxY),
+    ];
+    const lx0 = Math.min(...corners.map((c) => c.x));
+    const lx1 = Math.max(...corners.map((c) => c.x));
+    const ly0 = Math.min(...corners.map((c) => c.y));
+    const ly1 = Math.max(...corners.map((c) => c.y));
+    const i0 = Math.floor(lx0 / image.width);
+    const i1 = Math.min(i0 + 512, Math.ceil(lx1 / image.width));
+    const j0 = Math.floor(ly0 / image.height);
+    const j1 = Math.min(j0 + 512, Math.ceil(ly1 / image.height));
+    ctx.transform(m.a, m.b, m.c, m.d, e, f);
+    for (let j = j0; j < j1; j++) {
+      for (let i = i0; i < i1; i++) {
+        drawOne(i * image.width, j * image.height);
+      }
+    }
+  } else {
+    ctx.transform(m.a, m.b, m.c, m.d, e, f);
+    drawOne(0, 0);
   }
-  ctx.drawImage(image, 0, 0);
   ctx.restore();
 }
 
