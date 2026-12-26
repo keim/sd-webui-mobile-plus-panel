@@ -8,7 +8,7 @@
 // sent to the server while editing; the archive page folder is
 // a snapshot written only on explicit archive save, and
 // `dirty` means "local is newer than that snapshot".
-import { migrateDocument, stripDerivableDocument, type MangaDocument } from "./model";
+import { expandStoredDocument, stripDerivableDocument, type MangaDocument } from "./model";
 
 const DB_NAME = "mobile-plus-manga";
 const DB_VERSION = 1;
@@ -109,7 +109,7 @@ export async function saveDocumentLocal(
   const existing = await loadDocumentLocal(doc.id).catch(() => null);
   const record: StoredDocument = {
     // Stored JSON carries no derivable values (keim
-    // 2026-12-26); load migrates defaults back in.
+    // 2026-12-26); load expands defaults back in.
     doc: stripDerivableDocument(doc),
     dirty,
     savedAt: Date.now(),
@@ -149,7 +149,7 @@ export async function loadDocumentLocal(
   const record = await tx<StoredDocument | undefined>(DOC_STORE, "readonly", (s) =>
     s.get(id),
   );
-  return record ? { ...record, doc: migrateDocument(record.doc) } : null;
+  return record ? { ...record, doc: expandStoredDocument(record.doc) } : null;
 }
 
 export async function listDocumentsLocal(): Promise<StoredDocument[]> {
@@ -157,7 +157,7 @@ export async function listDocumentsLocal(): Promise<StoredDocument[]> {
     s.getAll(),
   );
   return all
-    .map((r) => ({ ...r, doc: migrateDocument(r.doc) }))
+    .map((r) => ({ ...r, doc: expandStoredDocument(r.doc) }))
     .sort((a, b) => b.doc.updatedAt - a.doc.updatedAt);
 }
 

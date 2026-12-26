@@ -76,7 +76,7 @@ import {
   gradientSpecOf,
 } from "./manga/model";
 import { renderTextBitmap, textBitmapBBox } from "./manga/textRender";
-import { effectFoldedDensity, paintEffectLines } from "./manga/effectRender";
+import { paintEffectLines } from "./manga/effectRender";
 import { paintGradient } from "./manga/gradientRender";
 import {
   getAssetLocal,
@@ -1816,6 +1816,20 @@ export function App() {
         }));
         const { canvas, bbox } = renderTextBitmap(spec);
         origCanvasByProcessId.set(id, canvas);
+        // JSON affine maps rect-local to page; the cutout
+        // affine maps bitmap pixels to page (keim
+        // 2026-12-26): compose with the bitmap offset.
+        const cutoutAffine = affineCompose(layer.affine, {
+          a: 1, b: 0, c: 0, d: 1,
+          e: bbox.minX - layer.rect.minX,
+          f: bbox.minY - layer.rect.minY,
+        });
+        const textCorners = [
+          affineApply(cutoutAffine, 0, 0),
+          affineApply(cutoutAffine, canvas.width, 0),
+          affineApply(cutoutAffine, canvas.width, canvas.height),
+          affineApply(cutoutAffine, 0, canvas.height),
+        ];
         data.set(id, {
           mangaId: layer.id,
           name: layer.name,
@@ -1824,9 +1838,14 @@ export function App() {
             image: canvas,
             x: 0,
             y: 0,
-            affine: { a: 1, b: 0, c: 0, d: 1, e: bbox.minX, f: bbox.minY },
+            affine: cutoutAffine,
           },
-          bbox,
+          bbox: {
+            minX: Math.min(...textCorners.map((c) => c.x)),
+            minY: Math.min(...textCorners.map((c) => c.y)),
+            maxX: Math.max(...textCorners.map((c) => c.x)),
+            maxY: Math.max(...textCorners.map((c) => c.y)),
+          },
           painted: true,
           visible: layer.visible,
           locked: layer.locked ?? false,
@@ -1844,12 +1863,7 @@ export function App() {
         return;
       }
       if (layer.kind === "effect_lines") {
-        const spec = effectSpecOf(layer, {
-          minX: Math.min(...panel.frame.points.map((pt) => pt.x)),
-          minY: Math.min(...panel.frame.points.map((pt) => pt.y)),
-          maxX: Math.max(...panel.frame.points.map((pt) => pt.x)),
-          maxY: Math.max(...panel.frame.points.map((pt) => pt.y)),
-        });
+        const spec = effectSpecOf(layer);
         // Canvas-managed (keim 2026-12-24): no bitmap, the
         // placement affine alone rides on the record. A
         // stored outline is preserved as data (keim
@@ -1859,8 +1873,25 @@ export function App() {
           name: layer.name,
           stored: null,
           cutout: null,
-          affine: { a: 1, b: 0, c: 0, d: 1, e: spec.rect.minX, f: spec.rect.minY },
-          bbox: { ...spec.rect },
+          affine: { ...layer.affine },
+          bbox: (() => {
+            const corners = [
+              affineApply(layer.affine, 0, 0),
+              affineApply(layer.affine, spec.rect.maxX - spec.rect.minX, 0),
+              affineApply(
+                layer.affine,
+                spec.rect.maxX - spec.rect.minX,
+                spec.rect.maxY - spec.rect.minY,
+              ),
+              affineApply(layer.affine, 0, spec.rect.maxY - spec.rect.minY),
+            ];
+            return {
+              minX: Math.min(...corners.map((c) => c.x)),
+              minY: Math.min(...corners.map((c) => c.y)),
+              maxX: Math.max(...corners.map((c) => c.x)),
+              maxY: Math.max(...corners.map((c) => c.y)),
+            };
+          })(),
           painted: true,
           visible: layer.visible,
           locked: layer.locked ?? false,
@@ -1879,8 +1910,25 @@ export function App() {
           name: layer.name,
           stored: null,
           cutout: null,
-          affine: { a: 1, b: 0, c: 0, d: 1, e: spec.rect.minX, f: spec.rect.minY },
-          bbox: { ...spec.rect },
+          affine: { ...layer.affine },
+          bbox: (() => {
+            const corners = [
+              affineApply(layer.affine, 0, 0),
+              affineApply(layer.affine, spec.rect.maxX - spec.rect.minX, 0),
+              affineApply(
+                layer.affine,
+                spec.rect.maxX - spec.rect.minX,
+                spec.rect.maxY - spec.rect.minY,
+              ),
+              affineApply(layer.affine, 0, spec.rect.maxY - spec.rect.minY),
+            ];
+            return {
+              minX: Math.min(...corners.map((c) => c.x)),
+              minY: Math.min(...corners.map((c) => c.y)),
+              maxX: Math.max(...corners.map((c) => c.x)),
+              maxY: Math.max(...corners.map((c) => c.y)),
+            };
+          })(),
           painted: true,
           visible: layer.visible,
           locked: layer.locked ?? false,
@@ -2013,20 +2061,13 @@ export function App() {
         const orig =
           origAny?.kind === "image" ? origAny : undefined;
         if (d.gradient) {
-          // Gradient layer: parameters only. Placement
-          // folds the cutout affine into rect (same as
-          // effect lines); colors re-render from the spec.
+          // Gradient layer: spec + affine recorded as-is
+          // (keim 2026-12-26 complete reproduction); rect
+          // and affine shift by the page origin only.
           const spec = d.gradient;
-          const place = (x: number, y: number) =>
-            d.affine
-              ? affineApply(d.affine, x - spec.rect.minX, y - spec.rect.minY)
-              : { x, y };
-          const corners = [
-            place(spec.rect.minX, spec.rect.minY),
-            place(spec.rect.maxX, spec.rect.minY),
-            place(spec.rect.maxX, spec.rect.maxY),
-            place(spec.rect.minX, spec.rect.maxY),
-          ];
+          const affine = d.affine ?? {
+            a: 1, b: 0, c: 0, d: 1, e: spec.rect.minX, f: spec.rect.minY,
+          };
           edited.push({
             id: d.mangaId ?? origAny?.id ?? `layer-${Date.now().toString(36)}-${pid}`,
             name: d.name ?? origAny?.name ?? "塗り",
@@ -2038,11 +2079,12 @@ export function App() {
             contentVersion: Math.max(d.contentVersion, origAny?.contentVersion ?? 1),
             kind: "gradient",
             rect: {
-              minX: Math.min(...corners.map((c) => c.x)) - origin.x,
-              minY: Math.min(...corners.map((c) => c.y)) - origin.y,
-              maxX: Math.max(...corners.map((c) => c.x)) - origin.x,
-              maxY: Math.max(...corners.map((c) => c.y)) - origin.y,
+              minX: spec.rect.minX - origin.x,
+              minY: spec.rect.minY - origin.y,
+              maxX: spec.rect.maxX - origin.x,
+              maxY: spec.rect.maxY - origin.y,
             },
+            affine: { ...affine, e: affine.e - origin.x, f: affine.f - origin.y },
             leftColor: spec.leftColor,
             rightColor: spec.rightColor,
             fillType: spec.fillType ?? "horizontal",
@@ -2050,21 +2092,13 @@ export function App() {
           continue;
         }
         if (d.effect) {
-          // Effect-lines layer: parameters only. Placement
-          // (move/scale/rotate) folds the cutout affine into
-          // rect/center; lines re-render from the spec.
+          // Effect-lines layer: spec + affine recorded
+          // as-is (keim 2026-12-26); density is NOT folded
+          // into the rect anymore.
           const spec = d.effect;
-          const place = (x: number, y: number) =>
-            d.affine
-              ? affineApply(d.affine, x - spec.rect.minX, y - spec.rect.minY)
-              : { x, y };
-          const corners = [
-            place(spec.rect.minX, spec.rect.minY),
-            place(spec.rect.maxX, spec.rect.minY),
-            place(spec.rect.maxX, spec.rect.maxY),
-            place(spec.rect.minX, spec.rect.maxY),
-          ];
-          const center = spec.center ? place(spec.center.x, spec.center.y) : null;
+          const affine = d.affine ?? {
+            a: 1, b: 0, c: 0, d: 1, e: spec.rect.minX, f: spec.rect.minY,
+          };
           edited.push({
             id: d.mangaId ?? origAny?.id ?? `layer-${Date.now().toString(36)}-${pid}`,
             name: d.name ?? origAny?.name ?? "効果線",
@@ -2076,19 +2110,17 @@ export function App() {
             contentVersion: Math.max(d.contentVersion, origAny?.contentVersion ?? 1),
             kind: "effect_lines",
             effect: spec.effect,
-            center: center
-              ? { x: center.x - origin.x, y: center.y - origin.y }
+            center: spec.center
+              ? { x: spec.center.x - origin.x, y: spec.center.y - origin.y }
               : undefined,
             rect: {
-              minX: Math.min(...corners.map((c) => c.x)) - origin.x,
-              minY: Math.min(...corners.map((c) => c.y)) - origin.y,
-              maxX: Math.max(...corners.map((c) => c.x)) - origin.x,
-              maxY: Math.max(...corners.map((c) => c.y)) - origin.y,
+              minX: spec.rect.minX - origin.x,
+              minY: spec.rect.minY - origin.y,
+              maxX: spec.rect.maxX - origin.x,
+              maxY: spec.rect.maxY - origin.y,
             },
-            // Density folds the affine factor in (keim
-            // 2026-12-25) so the enlarged rect keeps the
-            // painted line count / spacing.
-            density: effectFoldedDensity(spec, d.affine),
+            affine: { ...affine, e: affine.e - origin.x, f: affine.f - origin.y },
+            density: spec.density,
             innerRadius: spec.innerRadius,
             lineWidth: spec.lineWidth,
             color: spec.color,
@@ -2096,26 +2128,19 @@ export function App() {
           continue;
         }
         if (d.text) {
-          // Text layer: spec is the truth (rect = balloon
-          // rect, font absolute). Placement comes from where
-          // the affine puts the rect center / tail tip.
+          // Text layer: spec + affine recorded as-is
+          // (keim 2026-12-26). The cutout affine maps
+          // bitmap pixels to page; the JSON affine maps
+          // rect-local to page, so compose back.
           const bb = textBitmapBBox(d.text);
           const spec = d.text;
-          const rectCx = (spec.rect.minX + spec.rect.maxX) / 2;
-          const rectCy = (spec.rect.minY + spec.rect.maxY) / 2;
-          const placed = d.cutout
-            ? affineApply(d.cutout.affine, rectCx - bb.minX, rectCy - bb.minY)
-            : { x: rectCx, y: rectCy };
-          const dx = placed.x - rectCx - origin.x;
-          const dy = placed.y - rectCy - origin.y;
-          const placedTail =
-            d.cutout && spec.balloon?.tail
-              ? affineApply(
-                  d.cutout.affine,
-                  spec.balloon.tail.x - bb.minX,
-                  spec.balloon.tail.y - bb.minY,
-                )
-              : null;
+          const jsonAffine = d.cutout
+            ? affineCompose(d.cutout.affine, {
+                a: 1, b: 0, c: 0, d: 1,
+                e: spec.rect.minX - bb.minX,
+                f: spec.rect.minY - bb.minY,
+              })
+            : { a: 1, b: 0, c: 0, d: 1, e: spec.rect.minX, f: spec.rect.minY };
           edited.push({
             id: d.mangaId ?? origAny?.id ?? `layer-${Date.now().toString(36)}-${pid}`,
             name: d.name ?? origAny?.name ?? (spec.variant === "text" ? "テキスト" : "吹き出し"),
@@ -2129,19 +2154,25 @@ export function App() {
             variant: spec.variant ?? "balloon",
             params: spec.params,
             rect: {
-              minX: spec.rect.minX + dx,
-              minY: spec.rect.minY + dy,
-              maxX: spec.rect.maxX + dx,
-              maxY: spec.rect.maxY + dy,
+              minX: spec.rect.minX - origin.x,
+              minY: spec.rect.minY - origin.y,
+              maxX: spec.rect.maxX - origin.x,
+              maxY: spec.rect.maxY - origin.y,
+            },
+            affine: {
+              ...jsonAffine,
+              e: jsonAffine.e - origin.x,
+              f: jsonAffine.f - origin.y,
             },
             balloon: spec.variant === "text" ? null : spec.balloon
               ? {
                   ...spec.balloon,
-                  tail: placedTail
-                    ? { x: placedTail.x - origin.x, y: placedTail.y - origin.y }
-                    : spec.balloon.tail
-                      ? { x: spec.balloon.tail.x + dx, y: spec.balloon.tail.y + dy }
-                      : null,
+                  tail: spec.balloon.tail
+                    ? {
+                        x: spec.balloon.tail.x - origin.x,
+                        y: spec.balloon.tail.y - origin.y,
+                      }
+                    : null,
                 }
               : null,
             stroke: spec.variant === "text" ? (spec.stroke ?? null) : null,
@@ -7333,26 +7364,20 @@ export function App() {
         };
         if (d.gradient) {
           const spec = d.gradient;
-          const place = (x: number, y: number) =>
-            d.affine
-              ? affineApply(d.affine, x - spec.rect.minX, y - spec.rect.minY)
-              : { x, y };
-          const corners = [
-            place(spec.rect.minX, spec.rect.minY),
-            place(spec.rect.maxX, spec.rect.minY),
-            place(spec.rect.maxX, spec.rect.maxY),
-            place(spec.rect.minX, spec.rect.maxY),
-          ];
+          const affine = d.affine ?? {
+            a: 1, b: 0, c: 0, d: 1, e: spec.rect.minX, f: spec.rect.minY,
+          };
           layers.push({
             ...base,
             name: d.name ?? "塗り",
             kind: "gradient",
             rect: {
-              minX: Math.min(...corners.map((c) => c.x)) - origin.x,
-              minY: Math.min(...corners.map((c) => c.y)) - origin.y,
-              maxX: Math.max(...corners.map((c) => c.x)) - origin.x,
-              maxY: Math.max(...corners.map((c) => c.y)) - origin.y,
+              minX: spec.rect.minX - origin.x,
+              minY: spec.rect.minY - origin.y,
+              maxX: spec.rect.maxX - origin.x,
+              maxY: spec.rect.maxY - origin.y,
             },
+            affine: { ...affine, e: affine.e - origin.x, f: affine.f - origin.y },
             leftColor: spec.leftColor,
             rightColor: spec.rightColor,
             fillType: spec.fillType ?? "horizontal",
@@ -7361,35 +7386,25 @@ export function App() {
         }
         if (d.effect) {
           const spec = d.effect;
-          const place = (x: number, y: number) =>
-            d.affine
-              ? affineApply(d.affine, x - spec.rect.minX, y - spec.rect.minY)
-              : { x, y };
-          const corners = [
-            place(spec.rect.minX, spec.rect.minY),
-            place(spec.rect.maxX, spec.rect.minY),
-            place(spec.rect.maxX, spec.rect.maxY),
-            place(spec.rect.minX, spec.rect.maxY),
-          ];
-          const center = spec.center ? place(spec.center.x, spec.center.y) : null;
+          const affine = d.affine ?? {
+            a: 1, b: 0, c: 0, d: 1, e: spec.rect.minX, f: spec.rect.minY,
+          };
           layers.push({
             ...base,
             name: d.name ?? "効果線",
             kind: "effect_lines",
             effect: spec.effect,
-            center: center
-              ? { x: center.x - origin.x, y: center.y - origin.y }
+            center: spec.center
+              ? { x: spec.center.x - origin.x, y: spec.center.y - origin.y }
               : undefined,
             rect: {
-              minX: Math.min(...corners.map((c) => c.x)) - origin.x,
-              minY: Math.min(...corners.map((c) => c.y)) - origin.y,
-              maxX: Math.max(...corners.map((c) => c.x)) - origin.x,
-              maxY: Math.max(...corners.map((c) => c.y)) - origin.y,
+              minX: spec.rect.minX - origin.x,
+              minY: spec.rect.minY - origin.y,
+              maxX: spec.rect.maxX - origin.x,
+              maxY: spec.rect.maxY - origin.y,
             },
-            // Density folds the affine factor in (keim
-            // 2026-12-25) so the enlarged rect keeps the
-            // painted line count / spacing.
-            density: effectFoldedDensity(spec, d.affine),
+            affine: { ...affine, e: affine.e - origin.x, f: affine.f - origin.y },
+            density: spec.density,
             innerRadius: spec.innerRadius,
             lineWidth: spec.lineWidth,
             color: spec.color,
@@ -7399,21 +7414,13 @@ export function App() {
         if (d.text) {
           const bb2 = textBitmapBBox(d.text);
           const spec = d.text;
-          const rectCx = (spec.rect.minX + spec.rect.maxX) / 2;
-          const rectCy = (spec.rect.minY + spec.rect.maxY) / 2;
-          const placed = d.cutout
-            ? affineApply(d.cutout.affine, rectCx - bb2.minX, rectCy - bb2.minY)
-            : { x: rectCx, y: rectCy };
-          const dx = placed.x - rectCx - origin.x;
-          const dy = placed.y - rectCy - origin.y;
-          const placedTail =
-            d.cutout && spec.balloon?.tail
-              ? affineApply(
-                  d.cutout.affine,
-                  spec.balloon.tail.x - bb2.minX,
-                  spec.balloon.tail.y - bb2.minY,
-                )
-              : null;
+          const jsonAffine = d.cutout
+            ? affineCompose(d.cutout.affine, {
+                a: 1, b: 0, c: 0, d: 1,
+                e: spec.rect.minX - bb2.minX,
+                f: spec.rect.minY - bb2.minY,
+              })
+            : { a: 1, b: 0, c: 0, d: 1, e: spec.rect.minX, f: spec.rect.minY };
           layers.push({
             ...base,
             name: d.name ?? (spec.variant === "text" ? "テキスト" : "吹き出し"),
@@ -7421,19 +7428,25 @@ export function App() {
             variant: spec.variant ?? "balloon",
             params: spec.params,
             rect: {
-              minX: spec.rect.minX + dx,
-              minY: spec.rect.minY + dy,
-              maxX: spec.rect.maxX + dx,
-              maxY: spec.rect.maxY + dy,
+              minX: spec.rect.minX - origin.x,
+              minY: spec.rect.minY - origin.y,
+              maxX: spec.rect.maxX - origin.x,
+              maxY: spec.rect.maxY - origin.y,
+            },
+            affine: {
+              ...jsonAffine,
+              e: jsonAffine.e - origin.x,
+              f: jsonAffine.f - origin.y,
             },
             balloon: spec.variant === "text" ? null : spec.balloon
               ? {
                   ...spec.balloon,
-                  tail: placedTail
-                    ? { x: placedTail.x - origin.x, y: placedTail.y - origin.y }
-                    : spec.balloon.tail
-                      ? { x: spec.balloon.tail.x + dx, y: spec.balloon.tail.y + dy }
-                      : null,
+                  tail: spec.balloon.tail
+                    ? {
+                        x: spec.balloon.tail.x - origin.x,
+                        y: spec.balloon.tail.y - origin.y,
+                      }
+                    : null,
                 }
               : null,
             stroke: spec.variant === "text" ? (spec.stroke ?? null) : null,
@@ -7532,7 +7545,7 @@ export function App() {
             ]
       ) as LayerQuad;
       const doc: MangaDocument = {
-        version: 2,
+        version: 0,
         id: docId,
         title: name,
         storage: "page",

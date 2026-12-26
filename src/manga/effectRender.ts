@@ -18,9 +18,9 @@
 // coordinates for painting through the affine. `density`
 // is the line count at the untransformed rect size; the
 // painted count scales with the transformed size (speed:
-// height ratio, concentration: perimeter ratio). Write-
-// back folds the same factor into the stored density so
-// the manga-side rect reproduces the same count.
+// height ratio, concentration: perimeter ratio). The
+// affine itself is recorded in the manga JSON (keim
+// 2026-12-26), so density is stored unfolded.
 import type { AffineMatrix, DrawEffectSpec } from "../geometry";
 
 export type EffectSegment = {
@@ -119,17 +119,6 @@ const EFFECT_COUNT_MAX = 4000;
 
 function clampEffectCount(n: number): number {
   return Math.max(EFFECT_COUNT_MIN, Math.min(EFFECT_COUNT_MAX, Math.round(n)));
-}
-
-// Density to store when the placement affine is folded
-// into the rect (manga write-back / archive), so the
-// untransformed rect paints the same line count.
-export function effectFoldedDensity(
-  spec: DrawEffectSpec,
-  affine?: AffineMatrix | null,
-): number {
-  const density = Math.max(4, Math.min(400, Math.round(spec.density)));
-  return clampEffectCount(density * effectDensityFactor(spec, affine));
 }
 
 // Segments in transformed-rect coordinates: origin at the

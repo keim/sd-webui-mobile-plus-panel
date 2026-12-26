@@ -31,7 +31,7 @@ import {
   splitPanelInPage,
   computePageSize,
   defaultPageSettings,
-  migrateDocument,
+  expandStoredDocument,
   stripDerivableDocument,
   createEffectLinesLayer,
   DEFAULT_EFFECT_SPEC,
@@ -155,8 +155,12 @@ describe("panel translation (page coordinates shared)", () => {
     }
     const movedText = moved.layers[1];
     if (movedText?.kind === "text") {
-      expect(movedText.rect.minX).toBe(180);
-      expect(movedText.balloon?.tail).toEqual({ x: 230, y: 330 });
+      // Placement rides on the affine (keim 2026-12-26);
+      // rect / tail stay in spec coordinates.
+      expect(movedText.rect.minX).toBe(150);
+      expect(movedText.affine.e).toBe(180);
+      expect(movedText.affine.f).toBe(130);
+      expect(movedText.balloon?.tail).toEqual({ x: 200, y: 350 });
     }
     expect(moved.contentVersion).toBe(filled.contentVersion + 1);
     // Zero move is identity (no version bump).
@@ -231,7 +235,7 @@ describe("text layer defaults", () => {
 });
 
 describe("derivable-value stripping (keim 2026-12-26)", () => {
-  it("stored JSON omits defaults and migration restores them", () => {
+  it("stored JSON omits defaults and expansion restores them", () => {
     const ids = seqIds();
     const doc = createDocument("t", ids, 0, { width: 800, height: 1000, template: "none" });
     const page = doc.pages[0]!;
@@ -268,7 +272,7 @@ describe("derivable-value stripping (keim 2026-12-26)", () => {
     expect((layers[2]!.params as Record<string, unknown>)).not.toHaveProperty("align");
     expect((layers[2]!.balloon as Record<string, unknown>)).not.toHaveProperty("tail");
     // Round trip restores the in-memory shape.
-    const back = migrateDocument(stored);
+    const back = expandStoredDocument(stored);
     const bl = back.pages[0]!.panels[0]!.layers;
     expect(bl[0]).toMatchObject({ visible: true, blend: "source-over", alpha: 100, outline: null, raster: true });
     expect(bl[1]).toMatchObject({ kind: "effect_lines" });
@@ -278,24 +282,39 @@ describe("derivable-value stripping (keim 2026-12-26)", () => {
     expect(bt.balloon?.tail).toBeNull();
   });
 
-  it("legacy JSON with html / painted loads with them dropped", () => {
+});
+
+describe("layer affine complete reproduction (keim 2026-12-26)", () => {
+  it("non-default affine survives strip/expand for text/effect/gradient", () => {
     const ids = seqIds();
     const doc = createDocument("t", ids, 0, { width: 800, height: 1000, template: "none" });
-    const legacy = JSON.parse(JSON.stringify(doc));
-    legacy.pages[0].panels[0].layers = [{
-      id: "layer-x", name: "画像", visible: true, blend: "source-over",
-      alpha: 100, outline: null, contentVersion: 1, kind: "image",
-      source: { type: "server", ref: { kind: "job", id: 1 }, imageUrl: null },
-      naturalWidth: 10, naturalHeight: 10,
-      affine: { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 },
-      painted: true, html: "<div>x</div>",
-    }];
-    const back = migrateDocument(legacy);
-    const layer = back.pages[0]!.panels[0]!.layers[0] as unknown as Record<string, unknown>;
-    expect(layer).not.toHaveProperty("painted");
-    expect(layer).not.toHaveProperty("html");
-    // Legacy image layer = IMG (no raster flag).
-    expect(layer).not.toHaveProperty("raster");
+    const page = doc.pages[0]!;
+    const rot = { a: 0, b: 1, c: -1, d: 0, e: 500, f: 100 };
+    const txt = { ...createTextLayer(DEFAULT_BALLOON_PARAMS, rect, null, ids), affine: rot };
+    const eff = { ...createEffectLinesLayer({ ...DEFAULT_EFFECT_SPEC, rect }, ids), affine: { ...rot, e: 600 } };
+    const grad = { ...createGradientLayer(rect, "#ff0000", "#0000ff", ids), affine: { ...rot, e: 700 } };
+    const withLayers = {
+      ...doc,
+      pages: [{ ...page, panels: page.panels.map((pn, i) =>
+        i === 0 ? { ...pn, layers: [txt, eff, grad] } : pn) }],
+    };
+    const stored = stripDerivableDocument(withLayers);
+    const layers = stored.pages[0]!.panels[0]!.layers as unknown as Record<string, unknown>[];
+    expect(layers[0]!.affine).toEqual(rot);
+    expect(layers[1]!.affine).toEqual({ ...rot, e: 600 });
+    expect(layers[2]!.affine).toEqual({ ...rot, e: 700 });
+    const back = expandStoredDocument(stored);
+    const bl = back.pages[0]!.panels[0]!.layers;
+    expect(bl[0]).toMatchObject({ kind: "text", affine: rot });
+    expect(bl[1]).toMatchObject({ kind: "effect_lines", affine: { ...rot, e: 600 } });
+    expect(bl[2]).toMatchObject({ kind: "gradient", affine: { ...rot, e: 700 } });
+    // Default placement affine is omitted in stored form.
+    const plain = stripDerivableDocument({
+      ...doc,
+      pages: [{ ...page, panels: page.panels.map((pn, i) =>
+        i === 0 ? { ...pn, layers: [createGradientLayer(rect, "#fff", "#fff", ids)] } : pn) }],
+    });
+    expect(plain.pages[0]!.panels[0]!.layers[0]).not.toHaveProperty("affine");
   });
 });
 
@@ -533,36 +552,20 @@ describe("page settings (keim 2026-12-22)", () => {
     });
   });
 
-  it("migrateDocument fills settings for legacy pages", () => {
+  it("expandStoredDocument fills omitted settings with page defaults", () => {
     const doc = createDocument("t", seqIds(), 1);
-    const legacy = {
+    const stored = {
       ...doc,
       pages: doc.pages.map(({ settings: _dropped, ...page }) => page),
     };
-    const migrated = migrateDocument(legacy as typeof doc);
-    expect(migrated.pages[0]?.settings).toEqual({
+    const expanded = expandStoredDocument(stored as typeof doc);
+    expect(expanded.pages[0]?.settings).toEqual({
       marginPx: 192, gapVerticalPx: 48, gapHorizontalPx: 19,
       frameWidthPx: 10,
     });
-    expect(pageSettingsOf(migrated.pages[0]!)).toEqual(
-      migrated.pages[0]?.settings,
+    expect(pageSettingsOf(expanded.pages[0]!)).toEqual(
+      expanded.pages[0]?.settings,
     );
-  });
-
-  it("migrateDocument drops legacy speed-line direction", () => {
-    const doc = createDocument("t", seqIds(), 1);
-    const legacy = JSON.parse(JSON.stringify(doc)) as typeof doc;
-    legacy.pages[0]!.pageLayers.push({
-      id: "layer-speed", name: "効果線", visible: true,
-      blend: "source-over", alpha: 100, outline: null,
-      contentVersion: 1, kind: "effect_lines", effect: "speed",
-      direction: "up",
-      rect: { minX: 0, minY: 0, maxX: 100, maxY: 100 },
-    } as never);
-    const migrated = migrateDocument(legacy);
-    const layer = migrated.pages[0]!.pageLayers.at(-1)!;
-    expect(layer.kind).toBe("effect_lines");
-    expect("direction" in layer).toBe(false);
   });
 
   it("split retreats each half by gapPx/2", () => {
@@ -626,18 +629,6 @@ describe("page settings (keim 2026-12-22)", () => {
     expect(sideGap).toBe(19);
   });
 
-  it("legacy single gapPx copies to both directions", () => {
-    const doc = createDocument("t", seqIds(), 1);
-    const legacy = JSON.parse(JSON.stringify(doc)) as typeof doc;
-    (legacy.pages[0] as { settings: unknown }).settings = {
-      marginPx: 100, gapPx: 30, frameWidthPx: 4,
-    };
-    const migrated = migrateDocument(legacy);
-    expect(migrated.pages[0]?.settings).toEqual({
-      marginPx: 100, gapVerticalPx: 30, gapHorizontalPx: 30,
-      frameWidthPx: 4,
-    });
-  });
 });
 
 describe("split tree (keim 2026-12-22)", () => {
@@ -949,40 +940,14 @@ describe("split tree (keim 2026-12-22)", () => {
     expect(gap).toBe(20);
   });
 
-  it("migrateDocument drops an invalid tree, keeps a valid one", () => {
+  it("expandStoredDocument keeps a valid split tree", () => {
     const { page } = treePage();
     const doc = createDocument("t", seqIds(), 0);
-    const withTree = { ...doc, pages: [page] };
-    const migrated = migrateDocument(
-      JSON.parse(JSON.stringify(withTree)) as typeof doc,
+    const expanded = expandStoredDocument(
+      JSON.parse(JSON.stringify({ ...doc, pages: [page] })) as typeof doc,
     );
-    expect(migrated.pages[0]!.splitTree?.kind).toBe("split");
-    expect(migrated.pages[0]!.panels).toHaveLength(2);
-    const broken = JSON.parse(JSON.stringify(withTree)) as typeof doc;
-    (broken.pages[0] as { splitTree: unknown }).splitTree = { kind: "x" };
-    expect(migrateDocument(broken).pages[0]!.splitTree).toBeNull();
-    expect(migrateDocument(broken).pages[0]!.panels).toHaveLength(2);
-  });
-
-  it("migrateDocument normalizes the removed cloud frame style", () => {
-    const { page } = treePage();
-    const doc = createDocument("t", seqIds(), 0);
-    const raw = JSON.parse(
-      JSON.stringify({ ...doc, pages: [page] }),
-    ) as typeof doc;
-    const rawPage = raw.pages[0]! as unknown as {
-      splitTree: { first: { style: string } };
-      panels: { frame: { style: string } }[];
-    };
-    rawPage.splitTree.first.style = "cloud";
-    rawPage.panels[0]!.frame.style = "cloud";
-    const migrated = migrateDocument(raw);
-    expect(migrated.pages[0]!.panels[0]!.frame.style).toBe("normal");
-    const tree = migrated.pages[0]!.splitTree;
-    expect(tree?.kind).toBe("split");
-    if (tree?.kind === "split" && tree.first.kind === "leaf") {
-      expect(tree.first.style).toBe("normal");
-    }
+    expect(expanded.pages[0]!.splitTree?.kind).toBe("split");
+    expect(expanded.pages[0]!.panels).toHaveLength(2);
   });
 });
 
@@ -1075,8 +1040,8 @@ describe("per-item gap / frame width (keim 2026-12-23)", () => {
     const presetPanel = preset.panels.find((p) => p.id === panel.id)!;
     expect(frameWidthOf(preset, presetPanel)).toBe(10);
     expect(presetPanel.frame.widthPx).toBeUndefined();
-    // A legacy stored override of 0 reads as the preset too.
-    const legacy = {
+    // A stored override of 0 reads as the preset (slider 0).
+    const stored = {
       ...page,
       panels: page.panels.map((p) =>
         p.id === panel.id
@@ -1084,7 +1049,7 @@ describe("per-item gap / frame width (keim 2026-12-23)", () => {
           : p),
     };
     expect(
-      frameWidthOf(legacy, legacy.panels.find((p) => p.id === panel.id)!),
+      frameWidthOf(stored, stored.panels.find((p) => p.id === panel.id)!),
     ).toBe(10);
   });
 
@@ -1175,11 +1140,11 @@ describe("panel draw layers (keim 2026-12-23)", () => {
     );
   });
 
-  it("migration: legacy leaves read main, legacy free panels foreground", () => {
+  it("shorthand: omitted drawLayer derives main / foreground", () => {
     const { page, bg1 } = layeredPage();
-    const legacy = {
-      version: 1 as const,
-      id: "doc-legacy",
+    const stored = {
+      version: 0 as const,
+      id: "doc-stored",
       title: "t",
       updatedAt: 0,
       pages: [
@@ -1195,8 +1160,8 @@ describe("panel draw layers (keim 2026-12-23)", () => {
         },
       ],
     };
-    const migrated = migrateDocument(legacy);
-    const mp = migrated.pages[0]!;
+    const expanded = expandStoredDocument(stored);
+    const mp = expanded.pages[0]!;
     expect(mp.panels[0]?.drawLayer).toBe("main");
     expect(mp.panels[1]?.drawLayer).toBe("main");
     expect(mp.panels.find((p) => p.id === bg1.id)?.drawLayer).toBe(
@@ -1205,14 +1170,13 @@ describe("panel draw layers (keim 2026-12-23)", () => {
     for (const p of mp.panels.slice(2)) {
       if (p.id !== bg1.id) expect(p.drawLayer).toBe("foreground");
     }
-    // No tree at all: every legacy panel is foreground, so
-    // the former paint order is preserved exactly.
-    const freeLegacy = migrateDocument({
-      ...legacy,
-      pages: [{ ...legacy.pages[0]!, splitTree: null }],
+    // No tree at all: every omitted value is foreground.
+    const freeStored = expandStoredDocument({
+      ...stored,
+      pages: [{ ...stored.pages[0]!, splitTree: null }],
     });
     expect(
-      freeLegacy.pages[0]!.panels.map((p) => p.drawLayer),
+      freeStored.pages[0]!.panels.map((p) => p.drawLayer),
     ).toEqual([
       "foreground", "foreground", "foreground",
       "background", "foreground", "foreground",
@@ -1242,35 +1206,17 @@ describe("panel type three states (keim 2026-12-23)", () => {
     return { ids, doc, page: doc.pages[0]! };
   };
 
-  it("new documents are version 2", () => {
-    expect(treePage().doc.version).toBe(2);
+  it("new documents are version 0 (under development)", () => {
+    expect(treePage().doc.version).toBe(0);
   });
 
-  it("v1 style none migrates to frameless and stamps version 2", () => {
-    const { doc, page } = treePage();
-    const raw = JSON.parse(JSON.stringify({ ...doc, pages: [page] }));
-    raw.version = 1;
-    raw.pages[0].splitTree.first.style = "none";
-    raw.pages[0].panels[0].frame.style = "none";
-    raw.pages[0].panels.push({
-      ...raw.pages[0].panels[1], id: "free-1",
-      frame: { ...raw.pages[0].panels[1].frame, style: "none" },
-    });
-    const migrated = migrateDocument(raw);
-    expect(migrated.version).toBe(2);
-    expect(migrated.pages[0]!.panels[0]!.frame.style).toBe("frameless");
-    expect(
-      migrated.pages[0]!.panels.find((p) => p.id === "free-1")!.frame.style,
-    ).toBe("frameless");
-  });
-
-  it("v2 style none (hidden) survives migration", () => {
+  it("style none (hidden) survives expansion", () => {
     const { doc, page } = treePage();
     const hidden = setPanelStyle(page, page.panels[0]!.id, "none");
-    const migrated = migrateDocument(
+    const expanded = expandStoredDocument(
       JSON.parse(JSON.stringify({ ...doc, pages: [hidden] })),
     );
-    expect(migrated.pages[0]!.panels[0]!.frame.style).toBe("none");
+    expect(expanded.pages[0]!.panels[0]!.frame.style).toBe("none");
   });
 
   it("setPanelStyle works for tree leaves and free panels", () => {
@@ -1313,22 +1259,22 @@ describe("fill layer (keim 2026-12-24, renamed 2026-12-25)", () => {
     expect(g.fillType).toBe("horizontal");
   });
 
-  it("migration reads stored gradient as horizontal fill, renames", () => {
+  it("shorthand: omitted fillType expands to horizontal", () => {
     const doc = createDocument("t", seqIds(), 123, {
       width: 1700,
       height: 2400,
       template: "none",
     });
-    const legacy = JSON.parse(JSON.stringify(doc));
-    legacy.pages[0].panels[0].layers = [
+    const stored = JSON.parse(JSON.stringify(doc));
+    stored.pages[0].panels[0].layers = [
       {
-        id: "l1", name: "グラデーション", visible: true,
+        id: "l1", name: "塗り", visible: true,
         blend: "source-over", alpha: 100, outline: null,
         contentVersion: 1, kind: "gradient", rect,
         leftColor: "#ff0000", rightColor: "#0000ff",
       },
     ];
-    const layer = migrateDocument(legacy).pages[0]!.panels[0]!.layers[0]!;
+    const layer = expandStoredDocument(stored).pages[0]!.panels[0]!.layers[0]!;
     expect(layer.kind).toBe("gradient");
     if (layer.kind === "gradient") {
       expect(layer.name).toBe("塗り");
@@ -1398,7 +1344,7 @@ describe("fill layer (keim 2026-12-24, renamed 2026-12-25)", () => {
     expect(withWhiteUnderlay(once, 1700, 2400, ids)).toBe(once);
   });
 
-  it("migration does not retrofit existing main panels", () => {
+  it("expansion does not retrofit existing main panels", () => {
     const doc = createDocument("t", seqIds(), 123, {
       width: 1700,
       height: 2400,
@@ -1414,8 +1360,8 @@ describe("fill layer (keim 2026-12-24, renamed 2026-12-25)", () => {
         },
       ],
     };
-    const migrated = migrateDocument(JSON.parse(JSON.stringify(stripped)));
-    expect(migrated.pages[0]!.panels[0]!.layers).toHaveLength(0);
+    const expanded = expandStoredDocument(JSON.parse(JSON.stringify(stripped)));
+    expect(expanded.pages[0]!.panels[0]!.layers).toHaveLength(0);
   });
 });
 

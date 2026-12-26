@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
   effectDensityFactor,
-  effectFoldedDensity,
   effectLinePolygon,
   effectLineSegments,
 } from "./effectRender";
@@ -161,10 +160,8 @@ describe("transformed-rect density / width (keim 2026-12-25)", () => {
     }
   });
 
-  it("density factor / folded density follow the transformed size", () => {
+  it("density factor follows the transformed size", () => {
     expect(effectDensityFactor(speedSpec, scaleY2)).toBe(2);
-    expect(effectFoldedDensity(speedSpec, scaleY2)).toBe(80);
-    expect(effectFoldedDensity(speedSpec, null)).toBe(40);
     const conc = { ...DEFAULT_EFFECT_SPEC, rect, density: 40 };
     // Perimeter ratio for scale (2, 1): (2000+800)/(1000+800).
     expect(effectDensityFactor(conc, { a: 2, b: 0, c: 0, d: 1, e: 0, f: 0 }))

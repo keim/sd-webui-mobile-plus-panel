@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { textBitmapBBox } from "./textRender";
-import { DEFAULT_BALLOON_PARAMS, DEFAULT_TEXT_PARAMS, migrateDocument, createDocument, createPanel, createTextLayer } from "./model";
+import { DEFAULT_BALLOON_PARAMS, DEFAULT_TEXT_PARAMS, expandStoredDocument, createDocument, createPanel, createTextLayer } from "./model";
 import type { DrawTextSpec } from "../geometry";
 
 const base: DrawTextSpec = {
@@ -42,38 +42,18 @@ describe("textBitmapBBox", () => {
   });
 });
 
-describe("migrateDocument", () => {
-  it("expands legacy balloon padding into the rect", () => {
-    let n = 0;
-    const ids = (p: string) => `${p}-${++n}`;
-    const doc = createDocument("t", ids, 0);
-    const panel = createPanel({ minX: 0, minY: 0, maxX: 500, maxY: 500 }, ids);
-    const text = createTextLayer(
-      { ...DEFAULT_TEXT_PARAMS, text: "hi" },
-      { minX: 150, minY: 150, maxX: 250, maxY: 300 },
-      { shape: "normal", tail: null, fill: "#fff", padding: 20 } as never,
-      ids,
-    );
-    panel.layers = [text];
-    doc.pages[0]!.panels = [panel];
-    const migrated = migrateDocument(doc);
-    const layer = migrated.pages[0]!.panels[0]!.layers[0]!;
-    if (layer.kind !== "text") throw new Error("kind");
-    expect(layer.rect).toEqual({ minX: 130, minY: 130, maxX: 270, maxY: 320 });
-    expect(layer.balloon).toEqual({ shape: "normal", tail: null, fill: "#fff" });
-    expect(layer.variant).toBe("balloon");
-  });
+describe("expandStoredDocument", () => {
   it("stored layer without variant reads as balloon; text variant drops background", () => {
     const ids = (p: string) => `${p}-x`;
     const doc = createDocument("t", ids, 0);
     const panel = createPanel({ minX: 0, minY: 0, maxX: 500, maxY: 500 }, ids);
-    const legacy = createTextLayer(DEFAULT_BALLOON_PARAMS, base.rect, base.balloon, ids);
-    delete (legacy as { variant?: unknown }).variant;
+    const stored = createTextLayer(DEFAULT_BALLOON_PARAMS, base.rect, base.balloon, ids);
+    delete (stored as { variant?: unknown }).variant;
     const txt = createTextLayer(DEFAULT_TEXT_PARAMS, base.rect, base.balloon, ids, "テキスト", "text");
-    panel.layers = [legacy, txt];
+    panel.layers = [stored, txt];
     doc.pages[0]!.panels = [panel];
-    const layers = migrateDocument(doc).pages[0]!.panels[0]!.layers;
-    const [l0, l1] = layers as [typeof legacy, typeof txt];
+    const layers = expandStoredDocument(doc).pages[0]!.panels[0]!.layers;
+    const [l0, l1] = layers as [typeof stored, typeof txt];
     expect(l0.variant).toBe("balloon");
     expect(l1.variant).toBe("text");
     expect(l1.balloon).toBeNull();

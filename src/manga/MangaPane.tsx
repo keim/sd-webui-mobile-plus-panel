@@ -16,6 +16,7 @@ import {
   DRAG_HIT_HALF_PX,
   ROT_HANDLE_DIST_PX,
   SNAP_PX,
+  affineApply,
   drawImageLayerBitmap,
   imageSpecOf,
   type LayerQuad,
@@ -240,19 +241,30 @@ async function renderPanelCanvas(
         balloon: layer.variant === "text" ? null : layer.balloon,
         stroke: layer.stroke ?? null,
       });
+      // Placement affine maps rect-local to page (keim
+      // 2026-12-26); the bitmap sits at its bbox offset
+      // inside that local space.
+      ctx.transform(
+        layer.affine.a, layer.affine.b, layer.affine.c,
+        layer.affine.d, layer.affine.e, layer.affine.f,
+      );
       if (layer.outline?.enabled) {
         const { canvas: outlined, dx, dy } = outlineBitmap(bmp, layer.outline);
-        ctx.drawImage(outlined, tb.minX + dx, tb.minY + dy);
+        ctx.drawImage(
+          outlined,
+          tb.minX - layer.rect.minX + dx,
+          tb.minY - layer.rect.minY + dy,
+        );
       } else {
-        ctx.drawImage(bmp, tb.minX, tb.minY);
+        ctx.drawImage(bmp, tb.minX - layer.rect.minX, tb.minY - layer.rect.minY);
       }
     } else if (layer.kind === "effect_lines") {
       // Canvas-managed (keim 2026-12-24): direct stroke, no
       // bitmap; the outline effect does not apply (any
       // stored outline specification is ignored).
-      paintEffectLines(ctx, effectSpecOf(layer, bbox));
+      paintEffectLines(ctx, effectSpecOf(layer), layer.affine);
     } else if (layer.kind === "gradient") {
-      paintGradient(ctx, gradientSpecOf(layer));
+      paintGradient(ctx, gradientSpecOf(layer), layer.affine);
     }
     ctx.restore();
   }
@@ -338,19 +350,27 @@ async function renderPageExport(
         balloon: layer.variant === "text" ? null : layer.balloon,
         stroke: layer.stroke ?? null,
       });
+      // Placement affine maps rect-local to page (keim
+      // 2026-12-26); the bitmap sits at its bbox offset
+      // inside that local space.
+      ctx.transform(
+        layer.affine.a, layer.affine.b, layer.affine.c,
+        layer.affine.d, layer.affine.e, layer.affine.f,
+      );
       if (layer.outline?.enabled) {
         const { canvas: outlined, dx, dy } = outlineBitmap(bmp, layer.outline);
-        ctx.drawImage(outlined, tb.minX + dx, tb.minY + dy);
+        ctx.drawImage(
+          outlined,
+          tb.minX - layer.rect.minX + dx,
+          tb.minY - layer.rect.minY + dy,
+        );
       } else {
-        ctx.drawImage(bmp, tb.minX, tb.minY);
+        ctx.drawImage(bmp, tb.minX - layer.rect.minX, tb.minY - layer.rect.minY);
       }
     } else if (layer.kind === "effect_lines") {
-      paintEffectLines(
-        ctx,
-        effectSpecOf(layer, { minX: 0, minY: 0, maxX: page.width, maxY: page.height }),
-      );
+      paintEffectLines(ctx, effectSpecOf(layer), layer.affine);
     } else if (layer.kind === "gradient") {
-      paintGradient(ctx, gradientSpecOf(layer));
+      paintGradient(ctx, gradientSpecOf(layer), layer.affine);
     } else if (layer.kind === "image") {
       const img = await layerBitmap(doc.id, "_page", layer);
       if (img) {
@@ -396,18 +416,8 @@ function loadNewPageSettings(): NewPageSettings {
   try {
     const raw = window.localStorage.getItem(NEW_PAGE_SETTINGS_KEY);
     if (!raw) return NEW_PAGE_SETTINGS_DEFAULT;
-    const parsed = JSON.parse(raw) as Partial<NewPageSettings> & {
-      // Legacy single gap (pre-2026-12-23) copies to both.
-      gapPercent?: string;
-    };
-    const { gapPercent: legacyGap, ...rest } = parsed;
-    return {
-      ...NEW_PAGE_SETTINGS_DEFAULT,
-      ...(legacyGap !== undefined
-        ? { gapVerticalPercent: legacyGap, gapHorizontalPercent: legacyGap }
-        : {}),
-      ...rest,
-    };
+    const parsed = JSON.parse(raw) as Partial<NewPageSettings>;
+    return { ...NEW_PAGE_SETTINGS_DEFAULT, ...parsed };
   } catch {
     return NEW_PAGE_SETTINGS_DEFAULT;
   }
@@ -1889,8 +1899,8 @@ export function MangaPane(props: {
               layer.kind === "text" && layer.visible ? (
                 <text
                   key={layer.id}
-                  x={(layer.rect.minX + layer.rect.maxX) / 2}
-                  y={(layer.rect.minY + layer.rect.maxY) / 2}
+                  x={affineApply(layer.affine, (layer.rect.maxX - layer.rect.minX) / 2, (layer.rect.maxY - layer.rect.minY) / 2).x}
+                  y={affineApply(layer.affine, (layer.rect.maxX - layer.rect.minX) / 2, (layer.rect.maxY - layer.rect.minY) / 2).y}
                   fontSize={layer.params.fontSize}
                   fill={layer.params.color}
                   textAnchor="middle"

@@ -15,7 +15,7 @@
 import { api } from "../api";
 import { getAssetLocal } from "./localStore";
 import {
-  migrateDocument,
+  expandStoredDocument,
   stripDerivableDocument,
   type Layer,
   type MangaDocument,
@@ -168,7 +168,7 @@ export async function loadArchivePageFromServer(id: string): Promise<{
     throw new Error(res.error ?? "アーカイブページを開けませんでした。");
   }
   return {
-    doc: migrateDocument(res.document as MangaDocument),
+    doc: expandStoredDocument(res.document as MangaDocument),
     composites: res.composites ?? [],
   };
 }

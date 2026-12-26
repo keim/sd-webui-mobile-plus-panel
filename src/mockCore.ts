@@ -196,13 +196,13 @@ function seed() {
   copyFixtureTo("sample-1.display.jpg", "pages/page-12713-3035825825/thumb.jpg");
   state.archivePages.set("page-12713-3035825825", {
     struct: {
-      version: 1, id: "page-12713-3035825825", title: "12713-3035825825",
+      version: 0, id: "page-12713-3035825825", title: "12713-3035825825",
       storage: "page",
       archive: { counter: 12713, seed: 3035825825, sourceKind: "job", sourceId: 1,
         params: paramsSnapshotOf(state.jobs.get(1), true), createdAt: iso(t - 3500e3) },
       pages: [{ id: "page-1", width: 768, height: 1024, direction: "rtl",
         panels: [{ id: "panel-1",
-          frame: { points: [{x:0,y:0},{x:768,y:0},{x:768,y:1024},{x:0,y:1024}], style: "none" },
+          frame: { points: [{x:0,y:0},{x:768,y:0},{x:768,y:1024},{x:0,y:1024}], style: "frameless" },
           layers: [{ id: "layer-1", name: "画像", visible: true, blend: "source-over",
             alpha: 100, outline: null, contentVersion: 1, kind: "image",
             source: { type: "file", file: "layer-layer-1.png", sourceRef: { kind: "job", id: 1 } },
@@ -1166,7 +1166,7 @@ const ACTIONS: Record<string, (args: Rec) => Promise<unknown>> = {
     const actual = imageSizeFromBytes(files.get(src.imageKey));
     const width = actual?.w ?? src.width ?? 768, height = actual?.h ?? src.height ?? 1024;
     const doc = {
-      version: 2, id: pageId, title: name, storage: "page",
+      version: 0, id: pageId, title: name, storage: "page",
       archive: { counter, seed, sourceKind: args.sourceKind,
         sourceId: src.id, params: paramsSnapshotOf(src, isJob),
         createdAt: nowIso() },

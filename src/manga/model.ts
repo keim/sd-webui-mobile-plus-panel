@@ -6,8 +6,8 @@
 //  1. Page coordinates are shared by every panel group; there
 //     is no per-group local origin. Moving a panel translates
 //     its frame and every layer together.
-//  2. Text layers keep an HTML string plus structured params;
-//     HTML is generated one-way from the params.
+//  2. Text layers keep structured params only (the former
+//     generated HTML string was derivable and is gone).
 //  3. The browser-local copy (IndexedDB) is the working truth;
 //     the server is written only on explicit save at pane exit
 //     (phase 4). Image layers that merely place an AI-generated
@@ -23,6 +23,16 @@
 // is what IndexedDB stores locally and what page.json will
 // hold in the archive page.json. Composite bitmaps are a regenerable
 // cache and never part of the document.
+//
+// Development premise (keim 2026-12-26): the manga JSON is
+// still under development, so there is NO backward
+// compatibility. Past manga JSON may break. The stored form
+// omits derivable / default-equal values as a shorthand of
+// the CURRENT spec (stripDerivableDocument on save,
+// expandStoredDocument on load); that shorthand is spec,
+// not compatibility, and whether it survives into the
+// future version 1 is decided then. No code here converts
+// or repairs documents written by older specs.
 import {
   DRAW_LAYER_MAX,
   pointInQuad,
@@ -87,11 +97,11 @@ export const NEW_PAGE_TEMPLATES: { key: NewPageTemplate; label: string }[] = [
 export const MANGA_LAYER_MAX = DRAW_LAYER_MAX;
 
 export type MangaDocument = {
-  // Version 2 (keim 2026-12-23): panel style gained the
-  // hidden state, so "none" changed meaning from frameless
-  // (v1) to hidden and frameless got its own value.
-  // migrateDocument converts v1 documents and stamps 2.
-  version: 1 | 2;
+  // Version 0 = under development (keim 2026-12-26). No
+  // backward compatibility is kept between development
+  // specs; the first stable spec will be version 1, cut
+  // cleanly from whatever the current spec is then.
+  version: 0;
   id: string;
   title: string;
   pages: MangaPage[];
@@ -122,15 +132,11 @@ export type MangaDocument = {
 // values. gapVerticalPx is the vertical gap between
 // upper/lower panels (上下分割), gapHorizontalPx the
 // horizontal gap between left/right panels (左右分割).
-// The legacy single gapPx is read-only migration input:
-// pages saved before 2026-12-23 copy it to both directions.
 export type MangaPageSettings = {
   marginPx: number;
   gapVerticalPx: number;
   gapHorizontalPx: number;
   frameWidthPx: number;
-  // Legacy (pre-2026-12-23) single gap; never written.
-  gapPx?: number;
 };
 export const MANGA_DEFAULT_MARGIN_PERCENT = 8;
 export const MANGA_DEFAULT_GAP_VERTICAL_PERCENT = 2;
@@ -174,24 +180,18 @@ export function gapForDirection(
     : settings.gapVerticalPx;
 }
 
-// Settings with defaults filled (pages saved before page
-// settings existed carry none).
+// Settings with shorthand defaults filled: the stored form
+// omits settings (or individual values) equal to the page
+// defaults, and absence means the default.
 export function pageSettingsOf(page: MangaPage): MangaPageSettings {
   const d = defaultPageSettings(page.width, page.height);
   const s = page.settings;
   if (!s) return d;
-  const num = (v: unknown, fallback: number) =>
-    typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : fallback;
-  // Legacy single gapPx copies to both directions.
-  const legacyGap =
-    typeof s.gapPx === "number" && Number.isFinite(s.gapPx) && s.gapPx >= 0
-      ? s.gapPx
-      : undefined;
   return {
-    marginPx: num(s.marginPx, d.marginPx),
-    gapVerticalPx: num(s.gapVerticalPx, legacyGap ?? d.gapVerticalPx),
-    gapHorizontalPx: num(s.gapHorizontalPx, legacyGap ?? d.gapHorizontalPx),
-    frameWidthPx: Math.min(64, num(s.frameWidthPx, d.frameWidthPx)),
+    marginPx: s.marginPx ?? d.marginPx,
+    gapVerticalPx: s.gapVerticalPx ?? d.gapVerticalPx,
+    gapHorizontalPx: s.gapHorizontalPx ?? d.gapHorizontalPx,
+    frameWidthPx: Math.min(64, s.frameWidthPx ?? d.frameWidthPx),
   };
 }
 
@@ -206,7 +206,7 @@ export type MangaPage = {
   // margin-inset page rect; `panels` holds the materialized
   // leaf panels (reading order) followed by free panels
   // (float / overall frame, not referenced by the tree).
-  // Absent/null = free panels only (legacy / JSON import).
+  // Absent/null = free panels only.
   splitTree?: SplitTree | null;
   // Array order is the within-draw-layer paint order
   // (later = on top): split-tree leaves in reading order,
@@ -219,21 +219,16 @@ export type MangaPage = {
 };
 
 // Panel type, three states (keim 2026-12-23): "normal"
-// (framed), "frameless" (no frame line, the former v1
-// "none"), "none" (hidden: the area and layers are kept
-// but the panel itself is not drawn, in the pane or in
-// exports; only its number badge shows). The former
-// "cloud" style was name-only and reads as "normal".
+// (framed), "frameless" (no frame line), "none" (hidden:
+// the area and layers are kept but the panel itself is
+// not drawn, in the pane or in exports; only its number
+// badge shows). Stored shorthand: absent style = "normal".
 export type PanelFrameStyle = "normal" | "frameless" | "none";
 
 export function normalizeFrameStyle(
-  style: unknown,
-  // Legacy v1 documents: "none" meant frameless there.
-  legacy = false,
+  style: PanelFrameStyle | undefined,
 ): PanelFrameStyle {
-  if (style === "frameless") return "frameless";
-  if (style === "none") return legacy ? "frameless" : "none";
-  return "normal";
+  return style ?? "normal";
 }
 
 export type PanelFrame = {
@@ -254,8 +249,7 @@ export type PanelFrame = {
 // or page default, keim 2026-12-23). An override of 0 means
 // "preset" — the page settings value — same as absent
 // (keim 2026-12-24: the frame-width slider's 0 is the
-// preset). Legacy stored 0 overrides therefore read as the
-// preset too; frameless style covers "no frame line".
+// preset); frameless style covers "no frame line".
 export function frameWidthOf(page: MangaPage, panel: PanelGroup): number {
   const w = panel.frame.widthPx;
   return typeof w === "number" && Number.isFinite(w) && w > 0
@@ -296,10 +290,9 @@ export type FreePanelDrawLayer = "background" | "foreground";
 
 export type PanelGroup = {
   id: string;
-  // Draw layer (keim 2026-12-23). Absent in legacy data:
-  // tree leaves read as main, free panels as foreground
-  // (their former paint position, after the leaves), and
-  // migrateDocument materializes the value.
+  // Draw layer (keim 2026-12-23). Stored shorthand: absent
+  // means the derived value (tree leaves main, free panels
+  // foreground); expandStoredDocument materializes it.
   drawLayer?: PanelDrawLayer;
   frame: PanelFrame;
   // Array order is paint order (later = on top).
@@ -374,10 +367,7 @@ export type ImageLayer = LayerBase & {
   // Normal raster layer vs image layer (IMG) distinction
   // (keim 2026-12-26 unification): raster=true is the
   // process pane's normal layer; absent = image layer
-  // (legacy data, manga-pane insertion, main-pane archive).
-  // A stored image layer always has pixels, so the former
-  // `painted` flag was derivable and is gone (legacy JSON
-  // may still carry it; migration drops it).
+  // (manga-pane insertion, main-pane archive).
   raster?: boolean;
   // Placed from the manga pane's image insertion (keim
   // 2026-12-25): a later manga-pane insertion replaces
@@ -386,7 +376,7 @@ export type ImageLayer = LayerBase & {
   mangaPlaced?: boolean;
   // Image-layer flip / tone parameters (keim 2026-12-26):
   // non-destructive, applied at composite time; absent =
-  // no flip / no correction (legacy data). A server
+  // no flip / no correction. A server
   // reference is kept while only these change.
   flipX?: boolean;
   flipY?: boolean;
@@ -397,6 +387,31 @@ export type { BalloonSpec, DrawEffectSpec, DrawGradientSpec, DrawImageTone, Fill
 export { DEFAULT_TEXT_STROKE };
 
 
+// Layer placement affine (keim 2026-12-26, complete
+// reproduction): every layer kind records the parameters
+// that reproduce its current state exactly. Image layers
+// map natural coordinates to page coordinates; text /
+// effect / gradient layers map rect-local coordinates
+// (x - rect.minX, y - rect.minY) to page coordinates, so
+// move / scale / rotate survive the JSON round trip
+// instead of folding into rect (which lost rotation and
+// folded effect density). The stored shorthand omits the
+// affine when it is the default placement
+// (translate(rect.minX, rect.minY)).
+export function defaultLayerAffine(rect: DrawBBox): AffineMatrix {
+  return { a: 1, b: 0, c: 0, d: 1, e: rect.minX, f: rect.minY };
+}
+export function isDefaultLayerAffine(
+  affine: AffineMatrix,
+  rect: DrawBBox,
+): boolean {
+  const d = defaultLayerAffine(rect);
+  return (
+    affine.a === d.a && affine.b === d.b && affine.c === d.c &&
+    affine.d === d.d && affine.e === d.e && affine.f === d.f
+  );
+}
+
 // Text + balloon are ONE layer (keim 2026-12-21): the balloon
 // is the text layer's background. balloon=null is lettering /
 // sfx / narration. Current layer: string editing with the
@@ -405,16 +420,16 @@ export { DEFAULT_TEXT_STROKE };
 export type TextLayer = LayerBase & {
   kind: "text";
   // Balloon layer vs plain text layer (keim 2026-12-25);
-  // absent in stored data = balloon layer (the former text
-  // layer). Text layers carry no balloon background and
+  // absent in stored data = balloon layer. Text layers
+  // carry no balloon background and
   // decorate glyphs with `stroke` instead.
   variant?: TextLayerVariant;
   params: TextLayerParams;
   // No stored html (keim 2026-12-26): it was generated
   // one-way from params and rendering never consumed it,
-  // so it is derivable dead weight. Legacy JSON may carry
-  // it; migration drops it.
+  // so it is derivable dead weight.
   rect: DrawBBox;
+  affine: AffineMatrix;
   balloon: BalloonSpec | null;
   stroke?: TextStrokeSpec | null;
 };
@@ -425,10 +440,8 @@ export type EffectLinesLayer = LayerBase & {
   kind: "effect_lines";
   effect: "concentration" | "speed";
   center?: QuadPoint;
-  // Legacy speed-line direction (pre-2026-12-24) may exist in
-  // stored JSON; it is ignored / stripped on migration —
-  // speed lines are always horizontal.
-  rect?: DrawBBox;
+  rect: DrawBBox;
+  affine: AffineMatrix;
   density?: number;
   innerRadius?: number;
   lineWidth?: number;
@@ -444,10 +457,10 @@ export const DEFAULT_EFFECT_SPEC: Omit<DrawEffectSpec, "rect"> = {
   color: "#000000",
 };
 
-export function effectSpecOf(layer: EffectLinesLayer, fallbackRect: DrawBBox): DrawEffectSpec {
+export function effectSpecOf(layer: EffectLinesLayer): DrawEffectSpec {
   return {
     effect: layer.effect,
-    rect: layer.rect ?? fallbackRect,
+    rect: layer.rect,
     center: layer.center ?? null,
     density: layer.density ?? DEFAULT_EFFECT_SPEC.density,
     innerRadius: layer.innerRadius ?? DEFAULT_EFFECT_SPEC.innerRadius,
@@ -467,6 +480,7 @@ export function createEffectLinesLayer(
     effect: spec.effect,
     center: spec.center ?? undefined,
     rect: spec.rect,
+    affine: defaultLayerAffine(spec.rect),
     density: spec.density,
     innerRadius: spec.innerRadius,
     lineWidth: spec.lineWidth,
@@ -477,9 +491,8 @@ export function createEffectLinesLayer(
 // Fill layer (keim 2026-12-24 as gradient layer, renamed
 // 塗りレイヤー with solid / horizontal / vertical / radial
 // types 2026-12-25): parameters only, two colors filling
-// rect (start color -> end color; stored field names
-// leftColor / rightColor kept, fillType absent in stored
-// data = horizontal). Painted directly at composite time,
+// rect (start color -> end color; fillType absent in
+// stored data = horizontal). Painted directly at composite time,
 // never stored as a bitmap / uploaded. Panel composites
 // keep their alpha (no white underlay); a main (split-tree)
 // panel instead carries a white solid fill layer at the
@@ -488,6 +501,7 @@ export function createEffectLinesLayer(
 export type GradientLayer = LayerBase & {
   kind: "gradient";
   rect: DrawBBox;
+  affine: AffineMatrix;
   leftColor: string;
   rightColor: string;
   fillType?: FillType;
@@ -514,6 +528,7 @@ export function createGradientLayer(
     ...layerBase(idGen("layer"), name),
     kind: "gradient",
     rect,
+    affine: defaultLayerAffine(rect),
     leftColor,
     rightColor,
     fillType,
@@ -553,8 +568,7 @@ export function isWhiteGradientLayer(layer: Layer): boolean {
 }
 
 // Ensure the bottom layer is the white gradient underlay,
-// respecting the layer cap. Existing panels are NOT
-// retrofitted by migration; this runs only where a main
+// respecting the layer cap. This runs only where a main
 // panel is generated (template / split / missing leaf).
 export function withWhiteUnderlay(
   layers: Layer[],
@@ -604,7 +618,7 @@ export function createDocument(
   spec?: NewPageSpec,
 ): MangaDocument {
   return {
-    version: 2,
+    version: 0,
     id: idGen("doc"),
     title,
     pages: [createPage(idGen, spec)],
@@ -824,6 +838,7 @@ export function createTextLayer(
     variant,
     params,
     rect,
+    affine: defaultLayerAffine(rect),
     // Plain text layers never carry a background.
     balloon: variant === "text" ? null : balloon,
     stroke: textStroke,
@@ -838,24 +853,16 @@ export function withTextParams(layer: TextLayer, params: TextLayerParams): TextL
   };
 }
 
-// Legacy migration (keim 2026-12-21): balloon padding was
-// removed — the layer rect IS the balloon rect and the font
-// size is absolute. Documents stored with balloon.padding
-// (rect = text rect, balloon inflated by padding) load with
-// the rect expanded by that padding, preserving appearance.
-export function migrateDocument(doc: MangaDocument): MangaDocument {
-  // v1 style "none" meant frameless; v2 "none" is hidden
-  // (keim 2026-12-23). Convert on the way in, stamp v2.
-  const legacyStyle = (doc.version ?? 1) < 2;
-  const fixLayer = (layer: Layer): Layer => {
-    // Stored JSON omits derivable / default-equal values
-    // (keim 2026-12-26, stripDerivableDocument); fill the
-    // defaults back in and drop legacy derivable fields
-    // (text html, image painted, effect direction).
-    const raw = { ...(layer as Layer & Record<string, unknown>) };
-    delete raw.html;
-    delete raw.painted;
-    delete raw.direction;
+// Expand the stored shorthand form into the in-memory
+// shape (keim 2026-12-26): stored JSON omits derivable /
+// default-equal values (stripDerivableDocument), and this
+// fills them back in. This is current-spec shorthand, not
+// backward compatibility: documents written by older
+// development specs are not converted or repaired and may
+// break (keim 2026-12-26 premise).
+export function expandStoredDocument(doc: MangaDocument): MangaDocument {
+  const expandLayer = (layer: Layer): Layer => {
+    const raw = layer as Layer & Record<string, unknown>;
     const base = {
       visible: raw.visible ?? true,
       blend: raw.blend ?? "source-over",
@@ -865,28 +872,32 @@ export function migrateDocument(doc: MangaDocument): MangaDocument {
     };
     const filled = { ...raw, ...base } as Layer;
     if (filled.kind === "gradient") {
-      // Fill layer rename / types (keim 2026-12-25): stored
-      // data without fillType is the former horizontal
-      // gradient; the stored name follows the rename.
       return {
         ...filled,
-        name: filled.name === "グラデーション" ? "塗り" : filled.name,
         fillType: filled.fillType ?? "horizontal",
+        affine: filled.affine ?? defaultLayerAffine(filled.rect),
+      };
+    }
+    if (filled.kind === "effect_lines") {
+      return {
+        ...filled,
+        affine: filled.affine ?? defaultLayerAffine(filled.rect),
       };
     }
     if (filled.kind !== "text") return filled;
-    // Balloon / plain-text split (keim 2026-12-25): stored
-    // layers without a variant are balloon layers; plain
-    // text layers never carry a background and gain the
-    // default glyph border when missing.
+    // Balloon / plain-text split (keim 2026-12-25): absent
+    // variant is the balloon layer; plain text layers never
+    // carry a background and gain the default glyph border
+    // when missing.
     const variant = filled.variant === "text" ? "text" : "balloon";
     const textStroke =
       variant === "text"
         ? (filled.stroke ?? { ...DEFAULT_TEXT_STROKE })
         : null;
-    const normalized: TextLayer = {
+    return {
       ...filled,
       variant,
+      affine: filled.affine ?? defaultLayerAffine(filled.rect),
       params: { ...filled.params, align: filled.params.align ?? "center" },
       balloon:
         variant === "text"
@@ -900,53 +911,23 @@ export function migrateDocument(doc: MangaDocument): MangaDocument {
       outline:
         variant === "text" ? textOutlineEffect(textStroke) : filled.outline,
     };
-    if (!normalized.balloon) return normalized;
-    const legacy = (normalized.balloon as { padding?: unknown }).padding;
-    if (typeof legacy !== "number") return normalized;
-    const { padding: _dropped, ...balloon } = normalized.balloon as BalloonSpec & {
-      padding: number;
-    };
-    return {
-      ...normalized,
-      rect: {
-        minX: normalized.rect.minX - legacy,
-        minY: normalized.rect.minY - legacy,
-        maxX: normalized.rect.maxX + legacy,
-        maxY: normalized.rect.maxY + legacy,
-      },
-      balloon,
-    };
   };
   return {
     ...doc,
-    version: 2,
     pages: doc.pages.map((page) => {
-      // Invalid / absent tree = free panels only (legacy
-      // pages and generation-JSON imports stay readable).
-      const splitTree = validSplitTree(page.splitTree)
-        ? mapTree(page.splitTree, (node) =>
-            node.kind === "leaf"
-              ? {
-                  ...node,
-                  style: normalizeFrameStyle(node.style, legacyStyle),
-                }
-              : null,
-          )
-        : null;
+      const splitTree = page.splitTree ?? null;
       const leafIds = new Set(
         splitTree ? splitLeaves(splitTree).map((l) => l.panelId) : [],
       );
-      const migrated: MangaPage = {
+      const expanded: MangaPage = {
         ...page,
         settings: pageSettingsOf(page),
         splitTree,
         panels: page.panels.map((panel) => ({
           ...panel,
-          // Draw layers (keim 2026-12-23): tree leaves are
-          // main; free panels keep background / foreground
-          // and anything else (absent legacy value, or an
-          // invalid main) reads as foreground, their former
-          // paint position after the leaves.
+          // Draw layers (keim 2026-12-23): absent means the
+          // derived value (tree leaves main, free panels
+          // foreground unless background is stored).
           drawLayer: leafIds.has(panel.id)
             ? "main"
             : panel.drawLayer === "background"
@@ -954,14 +935,14 @@ export function migrateDocument(doc: MangaDocument): MangaDocument {
               : "foreground",
           frame: {
             ...panel.frame,
-            style: normalizeFrameStyle(panel.frame.style, legacyStyle),
+            style: normalizeFrameStyle(panel.frame.style),
           },
           contentVersion: panel.contentVersion ?? 1,
-          layers: panel.layers.map(fixLayer),
+          layers: panel.layers.map(expandLayer),
         })),
-        pageLayers: page.pageLayers.map(fixLayer),
+        pageLayers: page.pageLayers.map(expandLayer),
       };
-      return syncSplitTree(migrated);
+      return syncSplitTree(expanded);
     }),
   };
 }
@@ -969,8 +950,9 @@ export function migrateDocument(doc: MangaDocument): MangaDocument {
 // Strip derivable / default-equal values before a document
 // is stored as JSON (keim 2026-12-26): the stored form
 // carries only what cannot be re-derived, and
-// migrateDocument fills the defaults back in on load.
-// Removed: legacy text html / image painted; base defaults
+// expandStoredDocument fills the defaults back in on load.
+// This omission shorthand is part of the current spec, not
+// backward compatibility. Removed: base defaults
 // (visible, source-over, alpha 100, outline null, unlocked);
 // image defaults (mangaPlaced/flip false, zero tone);
 // text defaults (balloon variant, center align, no balloon,
@@ -986,9 +968,14 @@ export function stripDerivableDocument(doc: MangaDocument): MangaDocument {
   const clone = JSON.parse(JSON.stringify(doc)) as MangaDocument;
   const stripLayer = (layer: Layer): void => {
     const l = layer as unknown as Record<string, unknown>;
-    delete l.html;
-    delete l.painted;
-    delete l.direction;
+    if (
+      (layer.kind === "text" ||
+        layer.kind === "effect_lines" ||
+        layer.kind === "gradient") &&
+      layer.affine &&
+      isDefaultLayerAffine(layer.affine, layer.rect)
+    )
+      delete l.affine;
     if (l.visible === true) delete l.visible;
     if (l.blend === "source-over") delete l.blend;
     if (l.alpha === 100) delete l.alpha;
@@ -1038,12 +1025,11 @@ export function stripDerivableDocument(doc: MangaDocument): MangaDocument {
       for (const key of Object.keys(defaults) as (keyof MangaPageSettings)[]) {
         if (st[key] === defaults[key]) delete st[key];
       }
-      delete st.gapPx;
       if (Object.keys(st).length === 0) delete page.settings;
     }
     if (page.splitTree == null) delete page.splitTree;
     const leafIds = new Set(
-      page.splitTree && validSplitTree(page.splitTree)
+      page.splitTree
         ? splitLeaves(page.splitTree).map((leaf) => leaf.panelId)
         : [],
     );
@@ -1097,48 +1083,11 @@ export function translateLayer(layer: Layer, dx: number, dy: number): Layer {
     case "image":
       return { ...layer, affine: translateAffine(layer.affine, dx, dy) };
     case "text":
-      return {
-        ...layer,
-        rect: {
-          minX: layer.rect.minX + dx,
-          minY: layer.rect.minY + dy,
-          maxX: layer.rect.maxX + dx,
-          maxY: layer.rect.maxY + dy,
-        },
-        balloon: layer.balloon
-          ? {
-              ...layer.balloon,
-              tail: layer.balloon.tail
-                ? { x: layer.balloon.tail.x + dx, y: layer.balloon.tail.y + dy }
-                : null,
-            }
-          : null,
-      };
     case "gradient":
-      return {
-        ...layer,
-        rect: {
-          minX: layer.rect.minX + dx,
-          minY: layer.rect.minY + dy,
-          maxX: layer.rect.maxX + dx,
-          maxY: layer.rect.maxY + dy,
-        },
-      };
     case "effect_lines":
-      return {
-        ...layer,
-        center: layer.center
-          ? { x: layer.center.x + dx, y: layer.center.y + dy }
-          : undefined,
-        rect: layer.rect
-          ? {
-              minX: layer.rect.minX + dx,
-              minY: layer.rect.minY + dy,
-              maxX: layer.rect.maxX + dx,
-              maxY: layer.rect.maxY + dy,
-            }
-          : undefined,
-      };
+      // Placement rides on the affine; rect / center / tail
+      // stay in spec coordinates (keim 2026-12-26).
+      return { ...layer, affine: translateAffine(layer.affine, dx, dy) };
   }
 }
 
@@ -1556,31 +1505,6 @@ export type SplitTree = SplitLeaf | SplitNode;
 
 export const MANGA_MIN_PANEL_PX = 40;
 
-export function validSplitTree(tree: unknown): tree is SplitTree {
-  if (tree == null || typeof tree !== "object") return false;
-  const t = tree as Record<string, unknown>;
-  if (typeof t.id !== "string") return false;
-  const sanePx = (v: unknown) =>
-    v === undefined ||
-    (typeof v === "number" && Number.isFinite(v) && v >= 0);
-  if (t.kind === "leaf") {
-    return typeof t.panelId === "string" && sanePx(t.frameWidthPx);
-  }
-  if (t.kind === "split") {
-    return (
-      (t.dir === "vertical" || t.dir === "horizontal") &&
-      typeof t.ratio === "number" &&
-      Number.isFinite(t.ratio) &&
-      typeof t.angle === "number" &&
-      Number.isFinite(t.angle) &&
-      sanePx(t.gapPx) &&
-      validSplitTree(t.first) &&
-      validSplitTree(t.second)
-    );
-  }
-  return false;
-}
-
 export function splitLeaves(tree: SplitTree): SplitLeaf[] {
   return tree.kind === "leaf"
     ? [tree]
@@ -1599,8 +1523,7 @@ export function isTreePanel(page: MangaPage, panelId: string): boolean {
 
 // Effective draw layer (keim 2026-12-23): tree panels are
 // always main; free panels are background / foreground,
-// with absent or invalid stored values reading as
-// foreground (the legacy paint position).
+// with an absent stored value reading as foreground.
 export function drawLayerOf(page: MangaPage, panel: PanelGroup): PanelDrawLayer {
   if (isTreePanel(page, panel.id)) return "main";
   return panel.drawLayer === "background" ? "background" : "foreground";
@@ -2035,7 +1958,7 @@ export function syncSplitTree(page: MangaPage): MangaPage {
         };
   });
   // Free panels are background / foreground only; an absent
-  // or invalid main value materializes as foreground.
+  // value materializes as foreground.
   const free = page.panels
     .filter((p) => !leafIds.has(p.id))
     .map((p) =>
@@ -2058,7 +1981,7 @@ function mapTree(
 
 // Split a tree leaf (layers duplicated independently into
 // the new panel, same rule as the free-panel split) or, for
-// a free panel, the legacy in-place split.
+// a free panel, the in-place free split.
 export function splitLeafInPage(
   page: MangaPage,
   panelId: string,
@@ -2076,8 +1999,8 @@ export function splitLeafInPage(
     drawLayer: "main",
     frame: panel.frame,
     // Split generation places the white gradient underlay
-    // at the bottom of both children (keim 2026-12-24); a
-    // legacy panel without one gains it here, cap permitting.
+    // at the bottom of both children (keim 2026-12-24), cap
+    // permitting.
     layers: withWhiteUnderlay(
       panel.layers.map(duplicate),
       page.width,
