@@ -509,9 +509,12 @@ export function MangaPane(props: {
   // page aspect exactly: the white ground is the page size,
   // not the area size (keim 2026-12-22).
   const [areaSize, setAreaSize] = useState<{ w: number; h: number } | null>(null);
+  // Entering the manga pane opens with the split tool
+  // selected (keim 2026-12-26). The pane remounts on every
+  // entry, so the initial state covers all entrances.
   const [tool, setTool] = useState<
     "split" | "image" | "json" | "save" | null
-  >(null);
+  >("split");
   // Bleed sub-popup of the split popup (keim 2026-12-24):
   // opened by the 断ち切り button, only for a selected
   // main (split-tree) panel.

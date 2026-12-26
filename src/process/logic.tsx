@@ -725,9 +725,13 @@ function installEffectLayer(id: number, spec: DrawEffectSpec, keepDelta = true) 
   if (!data) return;
   const bbox = spec.rect;
   const old = data.affine;
-  const oldBBox = data.effect ? data.effect.rect : null;
-  const dx = keepDelta && old && oldBBox ? old.e - oldBBox.minX : 0;
-  const dy = keepDelta && old && oldBBox ? old.f - oldBBox.minY : 0;
+  // Parameter updates keep the placement affine whole
+  // (scale / rotation included, keim 2026-12-26): only a
+  // fresh layer starts at the identity placement.
+  const affine =
+    keepDelta && old
+      ? old
+      : { a: 1, b: 0, c: 0, d: 1, e: bbox.minX, f: bbox.minY };
   data.effect = spec;
   data.text = null;
   data.gradient = null;
@@ -735,13 +739,13 @@ function installEffectLayer(id: number, spec: DrawEffectSpec, keepDelta = true) 
   data.stored = null;
   data.cutout = null;
   data.outline = null;
-  data.affine = { a: 1, b: 0, c: 0, d: 1, e: bbox.minX + dx, f: bbox.minY + dy };
-  data.bbox = {
-    minX: bbox.minX + dx,
-    minY: bbox.minY + dy,
-    maxX: bbox.maxX + dx,
-    maxY: bbox.maxY + dy,
-  };
+  data.affine = affine;
+  data.bbox = quadBBox([
+    affineApply(affine, 0, 0),
+    affineApply(affine, bbox.maxX - bbox.minX, 0),
+    affineApply(affine, bbox.maxX - bbox.minX, bbox.maxY - bbox.minY),
+    affineApply(affine, 0, bbox.maxY - bbox.minY),
+  ]);
   data.painted = true;
   data.contentVersion++;
   invalidateOutline(id);
@@ -807,9 +811,12 @@ function installGradientLayer(id: number, spec: DrawGradientSpec, keepDelta = tr
   if (!data) return;
   const bbox = spec.rect;
   const old = data.affine;
-  const oldBBox = data.gradient ? data.gradient.rect : null;
-  const dx = keepDelta && old && oldBBox ? old.e - oldBBox.minX : 0;
-  const dy = keepDelta && old && oldBBox ? old.f - oldBBox.minY : 0;
+  // Same placement preservation as the effect layer
+  // (keim 2026-12-26).
+  const affine =
+    keepDelta && old
+      ? old
+      : { a: 1, b: 0, c: 0, d: 1, e: bbox.minX, f: bbox.minY };
   data.gradient = spec;
   data.text = null;
   data.effect = null;
@@ -817,13 +824,13 @@ function installGradientLayer(id: number, spec: DrawGradientSpec, keepDelta = tr
   data.stored = null;
   data.cutout = null;
   data.outline = null;
-  data.affine = { a: 1, b: 0, c: 0, d: 1, e: bbox.minX + dx, f: bbox.minY + dy };
-  data.bbox = {
-    minX: bbox.minX + dx,
-    minY: bbox.minY + dy,
-    maxX: bbox.maxX + dx,
-    maxY: bbox.maxY + dy,
-  };
+  data.affine = affine;
+  data.bbox = quadBBox([
+    affineApply(affine, 0, 0),
+    affineApply(affine, bbox.maxX - bbox.minX, 0),
+    affineApply(affine, bbox.maxX - bbox.minX, bbox.maxY - bbox.minY),
+    affineApply(affine, 0, bbox.maxY - bbox.minY),
+  ]);
   data.painted = true;
   data.contentVersion++;
   invalidateOutline(id);
