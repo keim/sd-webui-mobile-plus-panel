@@ -5,7 +5,6 @@ import type { DrawTextSpec } from "../geometry";
 
 const base: DrawTextSpec = {
   params: { ...DEFAULT_BALLOON_PARAMS, text: "セリフ" },
-  html: "",
   rect: { minX: 400, minY: 200, maxX: 600, maxY: 500 },
   balloon: { shape: "normal", tail: null, fill: "#ffffff" },
 };

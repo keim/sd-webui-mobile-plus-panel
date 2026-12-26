@@ -88,7 +88,7 @@ import { paintEffectLines } from "../manga/effectRender";
 import { paintGradient } from "../manga/gradientRender";
 import { coverAffine, DEFAULT_EFFECT_SPEC } from "../manga/model";
 import type { ImageCandidate } from "../ImageCandidateGrid";
-import { buildTextHtml, DEFAULT_BALLOON_PARAMS, DEFAULT_TEXT_PARAMS, DEFAULT_TEXT_STROKE } from "../manga/model";
+import { DEFAULT_BALLOON_PARAMS, DEFAULT_TEXT_PARAMS, DEFAULT_TEXT_STROKE } from "../manga/model";
 import type { DrawEffectSpec, DrawGradientSpec, DrawTextSpec, TextLayerVariant } from "../geometry";
 import {
   cropClosedRef,
@@ -572,6 +572,7 @@ function addDrawLayer() {
     const ai = order.indexOf(drawActiveLayerRef.current);
     order.splice(ai + 1, 0, id);
     drawLayerDataRef.current.set(id, {
+      name: "ノーマル",
       stored: null,
       cutout: null,
       bbox: null,
@@ -662,7 +663,6 @@ function addTextDrawLayer(variant: TextLayerVariant = "balloon") {
           // Plain text layer (keim 2026-12-25): horizontal
           // 60px default, no background, glyph border.
           params: { ...DEFAULT_TEXT_PARAMS, text: "テキスト" },
-          html: "",
           rect: { minX: cx - 180, minY: cy - 60, maxX: cx + 180, maxY: cy + 60 },
           balloon: null,
           stroke: { ...DEFAULT_TEXT_STROKE },
@@ -671,13 +671,12 @@ function addTextDrawLayer(variant: TextLayerVariant = "balloon") {
           variant,
           // Balloon layer (keim 2026-12-25): vertical 32px.
           params: { ...DEFAULT_BALLOON_PARAMS, text: "セリフ" },
-          html: "",
           rect: { minX: cx - 118, minY: cy - 178, maxX: cx + 118, maxY: cy + 178 },
           balloon: { shape: "normal", tail: null, fill: "#ffffff" },
           stroke: null,
         };
-  spec.html = buildTextHtml(spec.params);
   drawLayerDataRef.current.set(id, {
+    name: variant === "text" ? "テキスト" : "吹き出し",
     stored: null,
     cutout: null,
     bbox: null,
@@ -706,7 +705,6 @@ function updateActiveTextLayer(patch: Partial<DrawTextSpec>) {
   if (!data?.text || data.locked) return;
   const spec: DrawTextSpec = { ...data.text, ...patch };
   if (spec.variant === "text") spec.balloon = null;
-  spec.html = buildTextHtml(spec.params);
   installTextBitmap(id, spec);
   markProcessModified();
   loadDrawLayerToCanvas(id);
@@ -765,6 +763,7 @@ function addEffectDrawLayer() {
   const rect = bb ?? { minX: 0, minY: 0, maxX: 800, maxY: 800 };
   const spec: DrawEffectSpec = { ...DEFAULT_EFFECT_SPEC, rect };
   drawLayerDataRef.current.set(id, {
+    name: "効果線",
     stored: null,
     cutout: null,
     bbox: null,
@@ -857,6 +856,7 @@ function addGradientDrawLayer() {
     fillType: "horizontal",
   };
   drawLayerDataRef.current.set(id, {
+    name: "塗り",
     stored: null,
     cutout: null,
     bbox: null,
@@ -927,6 +927,7 @@ async function addImageDrawLayer(
   const rect = bb ?? { minX: 0, minY: 0, maxX: w, maxY: h };
   const affine = coverAffine(w, h, rect);
   drawLayerDataRef.current.set(id, {
+    name: "画像",
     stored: null,
     cutout: { image: canvas, x: 0, y: 0, affine },
     bbox: {
@@ -1200,6 +1201,9 @@ function duplicateDrawLayer() {
       : null;
     const id = drawLayerSeqRef.current++;
     drawLayerDataRef.current.set(id, {
+      // The copy is a new manga layer: no inherited id.
+      mangaId: null,
+      name: src.name,
       stored: storedCopy,
       cutout: cutoutCopy,
       bbox: src.bbox ? { ...src.bbox } : null,
@@ -1208,12 +1212,7 @@ function duplicateDrawLayer() {
       locked: false,
       blend: src.blend,
       alpha: src.alpha,
-      outline:
-        src.gradient || src.effect
-          ? null
-          : src.outline
-            ? { ...src.outline }
-            : null,
+      outline: src.outline ? { ...src.outline } : null,
       contentVersion: src.contentVersion,
       text: src.text ? (JSON.parse(JSON.stringify(src.text)) as DrawTextSpec) : null,
       effect: src.effect ? (JSON.parse(JSON.stringify(src.effect)) as DrawEffectSpec) : null,

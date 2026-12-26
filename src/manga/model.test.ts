@@ -4,7 +4,6 @@ import { describe, expect, it } from "vitest";
 import {
   MANGA_LAYER_MAX,
   addPanel,
-  buildTextHtml,
   canAddLayer,
   placeMangaImageInPanel,
   duplicateLayer,
@@ -33,6 +32,9 @@ import {
   computePageSize,
   defaultPageSettings,
   migrateDocument,
+  stripDerivableDocument,
+  createEffectLinesLayer,
+  DEFAULT_EFFECT_SPEC,
   pageSettingsOf,
   percentOfLongSide,
   templatePanels,
@@ -183,18 +185,7 @@ describe("server reference -> local asset transition", () => {
   });
 });
 
-describe("text layer params -> HTML", () => {
-  it("escapes text and embeds structured params", () => {
-    const html = buildTextHtml({
-      ...DEFAULT_TEXT_PARAMS,
-      text: "<b>&\nnext",
-      fontSize: 40,
-    });
-    expect(html).toContain("&lt;b&gt;&amp;<br>next");
-    expect(html).toContain("font-size:40px");
-    expect(html).toContain("writing-mode:horizontal-tb");
-  });
-
+describe("text layer defaults", () => {
   it("balloon/text defaults and variant creation (keim 2026-12-25)", () => {
     expect(DEFAULT_BALLOON_PARAMS).toMatchObject({
       fontSize: 32,
@@ -218,7 +209,6 @@ describe("text layer params -> HTML", () => {
     expect(txt.variant).toBe("text");
     expect(txt.balloon).toBeNull(); // background forced off
     expect(txt.stroke).toEqual({ color: "#ffffff", width: 6 });
-    // Border integrated into outline (outside/128/100 fixed).
     expect(txt.outline).toEqual({
       enabled: true,
       position: "outside",
@@ -228,13 +218,84 @@ describe("text layer params -> HTML", () => {
       threshold: 128,
     });
     expect(DEFAULT_BALLOON_PARAMS.align).toBe("center");
+    // No stored html anymore (keim 2026-12-26).
+    expect("html" in bal).toBe(false);
   });
 
-  it("withTextParams regenerates html and bumps version", () => {
+  it("withTextParams replaces params and bumps version", () => {
     const layer = createTextLayer(DEFAULT_TEXT_PARAMS, rect, null, seqIds());
     const next = withTextParams(layer, { ...DEFAULT_TEXT_PARAMS, text: "x" });
-    expect(next.html).toContain(">x<");
+    expect(next.params.text).toBe("x");
     expect(next.contentVersion).toBe(layer.contentVersion + 1);
+  });
+});
+
+describe("derivable-value stripping (keim 2026-12-26)", () => {
+  it("stored JSON omits defaults and migration restores them", () => {
+    const ids = seqIds();
+    const doc = createDocument("t", ids, 0, { width: 800, height: 1000, template: "none" });
+    const page = doc.pages[0]!;
+    const img = {
+      ...createServerImageLayer({ kind: "job", id: 1 }, "files/jobs/1.png", 100, 80,
+        { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 }, ids),
+      raster: true,
+    };
+    const eff = createEffectLinesLayer(
+      { ...DEFAULT_EFFECT_SPEC, rect, center: { x: 300, y: 250 } }, ids);
+    const txt = createTextLayer(DEFAULT_BALLOON_PARAMS, rect,
+      { shape: "normal", tail: null, fill: "#fff" }, ids);
+    const withLayers = {
+      ...doc,
+      pages: [{ ...page, panels: page.panels.map((pn, i) =>
+        i === 0 ? { ...pn, layers: [img, eff, txt] } : pn) }],
+    };
+    const stored = stripDerivableDocument(withLayers);
+    const layers = stored.pages[0]!.panels[0]!.layers as unknown as Record<string, unknown>[];
+    // Base defaults gone; raster (non-derivable) kept.
+    expect(layers[0]).not.toHaveProperty("visible");
+    expect(layers[0]).not.toHaveProperty("blend");
+    expect(layers[0]).not.toHaveProperty("alpha");
+    expect(layers[0]).not.toHaveProperty("outline");
+    expect(layers[0]).not.toHaveProperty("painted");
+    expect(layers[0]!.raster).toBe(true);
+    // Effect default-equal values and rect-center center gone.
+    expect(layers[1]).not.toHaveProperty("density");
+    expect(layers[1]).not.toHaveProperty("center");
+    expect(layers[1]).not.toHaveProperty("color");
+    // Text balloon variant / center align / tail null gone.
+    expect(layers[2]).not.toHaveProperty("variant");
+    expect(layers[2]).not.toHaveProperty("html");
+    expect((layers[2]!.params as Record<string, unknown>)).not.toHaveProperty("align");
+    expect((layers[2]!.balloon as Record<string, unknown>)).not.toHaveProperty("tail");
+    // Round trip restores the in-memory shape.
+    const back = migrateDocument(stored);
+    const bl = back.pages[0]!.panels[0]!.layers;
+    expect(bl[0]).toMatchObject({ visible: true, blend: "source-over", alpha: 100, outline: null, raster: true });
+    expect(bl[1]).toMatchObject({ kind: "effect_lines" });
+    expect(bl[2]).toMatchObject({ kind: "text", variant: "balloon" });
+    const bt = bl[2] as Extract<typeof bl[number], { kind: "text" }>;
+    expect(bt.params.align).toBe("center");
+    expect(bt.balloon?.tail).toBeNull();
+  });
+
+  it("legacy JSON with html / painted loads with them dropped", () => {
+    const ids = seqIds();
+    const doc = createDocument("t", ids, 0, { width: 800, height: 1000, template: "none" });
+    const legacy = JSON.parse(JSON.stringify(doc));
+    legacy.pages[0].panels[0].layers = [{
+      id: "layer-x", name: "画像", visible: true, blend: "source-over",
+      alpha: 100, outline: null, contentVersion: 1, kind: "image",
+      source: { type: "server", ref: { kind: "job", id: 1 }, imageUrl: null },
+      naturalWidth: 10, naturalHeight: 10,
+      affine: { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 },
+      painted: true, html: "<div>x</div>",
+    }];
+    const back = migrateDocument(legacy);
+    const layer = back.pages[0]!.panels[0]!.layers[0] as unknown as Record<string, unknown>;
+    expect(layer).not.toHaveProperty("painted");
+    expect(layer).not.toHaveProperty("html");
+    // Legacy image layer = IMG (no raster flag).
+    expect(layer).not.toHaveProperty("raster");
   });
 });
 

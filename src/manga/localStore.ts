@@ -8,7 +8,7 @@
 // sent to the server while editing; the archive page folder is
 // a snapshot written only on explicit archive save, and
 // `dirty` means "local is newer than that snapshot".
-import { migrateDocument, type MangaDocument } from "./model";
+import { migrateDocument, stripDerivableDocument, type MangaDocument } from "./model";
 
 const DB_NAME = "mobile-plus-manga";
 const DB_VERSION = 1;
@@ -108,7 +108,9 @@ export async function saveDocumentLocal(
 ): Promise<void> {
   const existing = await loadDocumentLocal(doc.id).catch(() => null);
   const record: StoredDocument = {
-    doc,
+    // Stored JSON carries no derivable values (keim
+    // 2026-12-26); load migrates defaults back in.
+    doc: stripDerivableDocument(doc),
     dirty,
     savedAt: Date.now(),
     uploadedAssetIds: existing?.uploadedAssetIds,

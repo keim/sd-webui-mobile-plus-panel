@@ -40,8 +40,9 @@ export type DrawCutout = {
 // balloon are ONE layer, the balloon is the text background.
 // Defined here so DrawLayerData can carry it without a
 // circular import; manga/model.ts re-exports these types.
-// Structured params are the editing truth; html is generated
-// one-way from them (buildTextHtml in manga/model.ts).
+// Structured params are the editing truth (the former
+// one-way html generation was removed 2026-12-26: rendering
+// never consumed it).
 export type TextAlign = "left" | "center" | "right" | "justify";
 export type TextLayerParams = {
   text: string;
@@ -166,7 +167,6 @@ export const DEFAULT_TEXT_STROKE: TextStrokeSpec = {
 export type DrawTextSpec = {
   variant?: TextLayerVariant;
   params: TextLayerParams;
-  html: string;
   // Layer (= balloon) rect in page coordinates.
   rect: DrawBBox;
   balloon: BalloonSpec | null;
@@ -229,6 +229,12 @@ export function drawLayerKindOf(data: {
 }
 
 export type DrawLayerData = {
+  // Manga-JSON identity (keim 2026-12-26 unification): the
+  // persistent string id and name ride on the record itself
+  // instead of a session side map. Null/absent = created in
+  // the process pane, id assigned at write-back / archive.
+  mangaId?: string | null;
+  name?: string;
   stored: DrawStoredImage | null;
   cutout: DrawCutout | null;
   bbox: DrawBBox | null;

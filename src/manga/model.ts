@@ -371,7 +371,14 @@ export type ImageLayer = LayerBase & {
   // parameters and keep a server reference; only pixel edits
   // transition the layer to a local asset.
   affine: AffineMatrix;
-  painted: boolean;
+  // Normal raster layer vs image layer (IMG) distinction
+  // (keim 2026-12-26 unification): raster=true is the
+  // process pane's normal layer; absent = image layer
+  // (legacy data, manga-pane insertion, main-pane archive).
+  // A stored image layer always has pixels, so the former
+  // `painted` flag was derivable and is gone (legacy JSON
+  // may still carry it; migration drops it).
+  raster?: boolean;
   // Placed from the manga pane's image insertion (keim
   // 2026-12-25): a later manga-pane insertion replaces
   // this layer instead of stacking a new one. Absent =
@@ -403,8 +410,10 @@ export type TextLayer = LayerBase & {
   // decorate glyphs with `stroke` instead.
   variant?: TextLayerVariant;
   params: TextLayerParams;
-  // Generated one-way from params (buildTextHtml).
-  html: string;
+  // No stored html (keim 2026-12-26): it was generated
+  // one-way from params and rendering never consumed it,
+  // so it is derivable dead weight. Legacy JSON may carry
+  // it; migration drops it.
   rect: DrawBBox;
   balloon: BalloonSpec | null;
   stroke?: TextStrokeSpec | null;
@@ -756,7 +765,6 @@ export function createServerImageLayer(
     naturalWidth,
     naturalHeight,
     affine,
-    painted: true,
   };
 }
 
@@ -775,7 +783,6 @@ export function createLocalImageLayer(
     naturalWidth,
     naturalHeight,
     affine,
-    painted: true,
   };
 }
 
@@ -797,30 +804,6 @@ export const DEFAULT_TEXT_PARAMS: TextLayerParams = {
   writingMode: "horizontal-tb",
 };
 
-function escapeHtml(s: string): string {
-  return s
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
-}
-
-// One-way params -> HTML (settled point 2): the editing UI
-// manipulates params, rendering consumes the HTML string.
-export function buildTextHtml(params: TextLayerParams): string {
-  const body = escapeHtml(params.text).replace(/\n/g, "<br>");
-  const style = [
-    `writing-mode:${params.writingMode}`,
-    `text-align:${params.align ?? "center"}`,
-    `font-size:${params.fontSize}px`,
-    `color:${params.color}`,
-    `font-family:${params.fontFamily}`,
-    `line-height:${params.lineHeight}`,
-    `font-weight:${params.fontWeight}`,
-  ].join(";");
-  return `<div style="${style}">${body}</div>`;
-}
-
 export function createTextLayer(
   params: TextLayerParams,
   rect: DrawBBox,
@@ -840,7 +823,6 @@ export function createTextLayer(
     kind: "text",
     variant,
     params,
-    html: buildTextHtml(params),
     rect,
     // Plain text layers never carry a background.
     balloon: variant === "text" ? null : balloon,
@@ -852,7 +834,6 @@ export function withTextParams(layer: TextLayer, params: TextLayerParams): TextL
   return {
     ...layer,
     params,
-    html: buildTextHtml(params),
     contentVersion: layer.contentVersion + 1,
   };
 }
@@ -867,45 +848,57 @@ export function migrateDocument(doc: MangaDocument): MangaDocument {
   // (keim 2026-12-23). Convert on the way in, stamp v2.
   const legacyStyle = (doc.version ?? 1) < 2;
   const fixLayer = (layer: Layer): Layer => {
-    if (layer.kind === "effect_lines") {
-      // Speed lines are horizontal-only (keim 2026-12-24):
-      // drop any legacy direction from stored data.
-      if (!("direction" in layer)) return layer;
-      const { direction: _dropped, ...rest } = layer as Layer & {
-        direction?: unknown;
-      };
-      return rest as Layer;
-    }
-    if (layer.kind === "gradient") {
+    // Stored JSON omits derivable / default-equal values
+    // (keim 2026-12-26, stripDerivableDocument); fill the
+    // defaults back in and drop legacy derivable fields
+    // (text html, image painted, effect direction).
+    const raw = { ...(layer as Layer & Record<string, unknown>) };
+    delete raw.html;
+    delete raw.painted;
+    delete raw.direction;
+    const base = {
+      visible: raw.visible ?? true,
+      blend: raw.blend ?? "source-over",
+      alpha: raw.alpha ?? 100,
+      outline: raw.outline ?? null,
+      contentVersion: raw.contentVersion ?? 1,
+    };
+    const filled = { ...raw, ...base } as Layer;
+    if (filled.kind === "gradient") {
       // Fill layer rename / types (keim 2026-12-25): stored
       // data without fillType is the former horizontal
       // gradient; the stored name follows the rename.
       return {
-        ...layer,
-        name: layer.name === "グラデーション" ? "塗り" : layer.name,
-        fillType: layer.fillType ?? "horizontal",
+        ...filled,
+        name: filled.name === "グラデーション" ? "塗り" : filled.name,
+        fillType: filled.fillType ?? "horizontal",
       };
     }
-    if (layer.kind !== "text") return layer;
+    if (filled.kind !== "text") return filled;
     // Balloon / plain-text split (keim 2026-12-25): stored
     // layers without a variant are balloon layers; plain
     // text layers never carry a background and gain the
     // default glyph border when missing.
-    const variant = layer.variant === "text" ? "text" : "balloon";
+    const variant = filled.variant === "text" ? "text" : "balloon";
     const textStroke =
       variant === "text"
-        ? (layer.stroke ?? { ...DEFAULT_TEXT_STROKE })
+        ? (filled.stroke ?? { ...DEFAULT_TEXT_STROKE })
         : null;
     const normalized: TextLayer = {
-      ...layer,
+      ...filled,
       variant,
-      params: { ...layer.params, align: layer.params.align ?? "center" },
-      balloon: variant === "text" ? null : layer.balloon,
+      params: { ...filled.params, align: filled.params.align ?? "center" },
+      balloon:
+        variant === "text"
+          ? null
+          : filled.balloon
+            ? { ...filled.balloon, tail: filled.balloon.tail ?? null }
+            : null,
       stroke: textStroke,
       // Text border integrated into the outline effect
       // (keim 2026-12-25), fixed outside / 128 / 100.
       outline:
-        variant === "text" ? textOutlineEffect(textStroke) : layer.outline,
+        variant === "text" ? textOutlineEffect(textStroke) : filled.outline,
     };
     if (!normalized.balloon) return normalized;
     const legacy = (normalized.balloon as { padding?: unknown }).padding;
@@ -963,6 +956,7 @@ export function migrateDocument(doc: MangaDocument): MangaDocument {
             ...panel.frame,
             style: normalizeFrameStyle(panel.frame.style, legacyStyle),
           },
+          contentVersion: panel.contentVersion ?? 1,
           layers: panel.layers.map(fixLayer),
         })),
         pageLayers: page.pageLayers.map(fixLayer),
@@ -970,6 +964,99 @@ export function migrateDocument(doc: MangaDocument): MangaDocument {
       return syncSplitTree(migrated);
     }),
   };
+}
+
+// Strip derivable / default-equal values before a document
+// is stored as JSON (keim 2026-12-26): the stored form
+// carries only what cannot be re-derived, and
+// migrateDocument fills the defaults back in on load.
+// Removed: legacy text html / image painted; base defaults
+// (visible, source-over, alpha 100, outline null, unlocked);
+// image defaults (mangaPlaced/flip false, zero tone);
+// text defaults (balloon variant, center align, no balloon,
+// no stroke); effect values equal to DEFAULT_EFFECT_SPEC and
+// a center at the rect center; gradient horizontal fillType;
+// page settings equal to the page defaults; panel drawLayer
+// when it matches the tree/free derivation; frame style
+// normal; splitTree null. Kept despite being re-derivable
+// in principle: naturalWidth/Height (geometry before the
+// bitmap loads), contentVersion (cache invalidation), and
+// source.imageUrl (file names are not derivable from refs).
+export function stripDerivableDocument(doc: MangaDocument): MangaDocument {
+  const clone = JSON.parse(JSON.stringify(doc)) as MangaDocument;
+  const stripLayer = (layer: Layer): void => {
+    const l = layer as unknown as Record<string, unknown>;
+    delete l.html;
+    delete l.painted;
+    delete l.direction;
+    if (l.visible === true) delete l.visible;
+    if (l.blend === "source-over") delete l.blend;
+    if (l.alpha === 100) delete l.alpha;
+    if (l.outline == null) delete l.outline;
+    if (!l.locked) delete l.locked;
+    if (layer.kind === "image") {
+      if (!layer.mangaPlaced) delete l.mangaPlaced;
+      if (!layer.flipX) delete l.flipX;
+      if (!layer.flipY) delete l.flipY;
+      const t = layer.tone;
+      if (!t || (t.brightness === 0 && t.saturation === 0 && t.contrast === 0))
+        delete l.tone;
+      if (!layer.raster) delete l.raster;
+    } else if (layer.kind === "text") {
+      if (layer.variant !== "text") delete l.variant;
+      if ((layer.params.align ?? "center") === "center")
+        delete (layer.params as Record<string, unknown>).align;
+      if (layer.balloon == null) delete l.balloon;
+      else if (layer.balloon.tail == null)
+        delete (layer.balloon as Record<string, unknown>).tail;
+      if (layer.stroke == null) delete l.stroke;
+      // Text-variant outline is derived from stroke.
+      if (layer.variant === "text") delete l.outline;
+    } else if (layer.kind === "effect_lines") {
+      if (layer.density === DEFAULT_EFFECT_SPEC.density) delete l.density;
+      if (layer.innerRadius === DEFAULT_EFFECT_SPEC.innerRadius)
+        delete l.innerRadius;
+      if (layer.lineWidth === DEFAULT_EFFECT_SPEC.lineWidth)
+        delete l.lineWidth;
+      if (layer.color === DEFAULT_EFFECT_SPEC.color) delete l.color;
+      if (layer.center && layer.rect) {
+        const cx = (layer.rect.minX + layer.rect.maxX) / 2;
+        const cy = (layer.rect.minY + layer.rect.maxY) / 2;
+        if (Math.abs(layer.center.x - cx) < 0.001 && Math.abs(layer.center.y - cy) < 0.001)
+          delete l.center;
+      }
+      if (layer.center == null) delete l.center;
+    } else if (layer.kind === "gradient") {
+      if ((layer.fillType ?? "horizontal") === "horizontal")
+        delete l.fillType;
+    }
+  };
+  for (const page of clone.pages) {
+    const defaults = defaultPageSettings(page.width, page.height);
+    if (page.settings) {
+      const st = page.settings as unknown as Record<string, unknown>;
+      for (const key of Object.keys(defaults) as (keyof MangaPageSettings)[]) {
+        if (st[key] === defaults[key]) delete st[key];
+      }
+      delete st.gapPx;
+      if (Object.keys(st).length === 0) delete page.settings;
+    }
+    if (page.splitTree == null) delete page.splitTree;
+    const leafIds = new Set(
+      page.splitTree && validSplitTree(page.splitTree)
+        ? splitLeaves(page.splitTree).map((leaf) => leaf.panelId)
+        : [],
+    );
+    for (const panel of page.panels) {
+      const derived = leafIds.has(panel.id) ? "main" : "foreground";
+      if (panel.drawLayer === derived) delete panel.drawLayer;
+      if (panel.frame.style === "normal")
+        delete (panel.frame as Record<string, unknown>).style;
+      panel.layers.forEach(stripLayer);
+    }
+    page.pageLayers.forEach(stripLayer);
+  }
+  return clone;
 }
 
 // --- pixel-edit transition -----------------------------------------
@@ -986,7 +1073,6 @@ export function markLayerPixelEdited(
   return {
     ...layer,
     source: { type: "local", assetId, sourceRef },
-    painted: true,
     contentVersion: layer.contentVersion + 1,
   };
 }

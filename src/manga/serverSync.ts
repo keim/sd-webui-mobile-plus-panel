@@ -14,7 +14,12 @@
 // the document folder).
 import { api } from "../api";
 import { getAssetLocal } from "./localStore";
-import { migrateDocument, type Layer, type MangaDocument } from "./model";
+import {
+  migrateDocument,
+  stripDerivableDocument,
+  type Layer,
+  type MangaDocument,
+} from "./model";
 
 type AssetPayload = { panelId: string; layerId: string; dataBase64: string };
 
@@ -99,7 +104,7 @@ export async function savePageToArchive(
     }
   }
   let res = await api.saveArchivePage({
-    document: doc,
+    document: stripDerivableDocument(doc),
     assets,
     composites,
     thumbBase64,
@@ -133,7 +138,7 @@ export async function savePageToArchive(
       });
     }
     res = await api.saveArchivePage({
-      document: doc,
+      document: stripDerivableDocument(doc),
       assets,
       composites,
       thumbBase64,

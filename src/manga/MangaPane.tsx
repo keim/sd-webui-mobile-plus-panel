@@ -236,7 +236,6 @@ async function renderPanelCanvas(
       const { canvas: bmp, bbox: tb } = renderTextBitmap({
         variant: layer.variant ?? "balloon",
         params: layer.params,
-        html: layer.html,
         rect: layer.rect,
         balloon: layer.variant === "text" ? null : layer.balloon,
         stroke: layer.stroke ?? null,
@@ -335,7 +334,6 @@ async function renderPageExport(
       const { canvas: bmp, bbox: tb } = renderTextBitmap({
         variant: layer.variant ?? "balloon",
         params: layer.params,
-        html: layer.html,
         rect: layer.rect,
         balloon: layer.variant === "text" ? null : layer.balloon,
         stroke: layer.stroke ?? null,

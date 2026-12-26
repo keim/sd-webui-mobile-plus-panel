@@ -1590,8 +1590,6 @@ export function App() {
     // derived from the tree, so frame editing is disabled
     // here (layer editing only).
     frameLocked: boolean;
-    // process layer id -> original manga layer id (null = new)
-    layerIdByProcessId: Map<number, string | null>;
     // Original bitmap canvas per process layer: identity
     // tells an untouched cutout from a pixel-edited one.
     origCanvasByProcessId: Map<number, HTMLCanvasElement>;
@@ -1804,17 +1802,14 @@ export function App() {
     );
     const order: number[] = [];
     const data = new Map<number, DrawLayerData>();
-    const layerIdByProcessId = new Map<number, string | null>();
     const origCanvasByProcessId = new Map<number, HTMLCanvasElement>();
     expandLayers.forEach((layer, i) => {
       const id = drawLayerSeqRef.current++;
       order.push(id);
-      layerIdByProcessId.set(id, layer.id);
       if (layer.kind === "text") {
         const spec = JSON.parse(JSON.stringify({
           variant: layer.variant ?? "balloon",
           params: layer.params,
-          html: layer.html,
           rect: layer.rect,
           balloon: layer.variant === "text" ? null : layer.balloon,
           stroke: layer.stroke ?? null,
@@ -1822,6 +1817,8 @@ export function App() {
         const { canvas, bbox } = renderTextBitmap(spec);
         origCanvasByProcessId.set(id, canvas);
         data.set(id, {
+          mangaId: layer.id,
+          name: layer.name,
           stored: null,
           cutout: {
             image: canvas,
@@ -1854,9 +1851,12 @@ export function App() {
           maxY: Math.max(...panel.frame.points.map((pt) => pt.y)),
         });
         // Canvas-managed (keim 2026-12-24): no bitmap, the
-        // placement affine alone rides on the record; any
-        // stored outline specification is ignored.
+        // placement affine alone rides on the record. A
+        // stored outline is preserved as data (keim
+        // 2026-12-26) though it is not painted for this kind.
         data.set(id, {
+          mangaId: layer.id,
+          name: layer.name,
           stored: null,
           cutout: null,
           affine: { a: 1, b: 0, c: 0, d: 1, e: spec.rect.minX, f: spec.rect.minY },
@@ -1866,7 +1866,7 @@ export function App() {
           locked: layer.locked ?? false,
           blend: layer.blend,
           alpha: layer.alpha,
-          outline: null,
+          outline: layer.outline ? { ...layer.outline } : null,
           contentVersion: layer.contentVersion,
           effect: spec,
         });
@@ -1875,6 +1875,8 @@ export function App() {
       if (layer.kind === "gradient") {
         const spec = gradientSpecOf(layer);
         data.set(id, {
+          mangaId: layer.id,
+          name: layer.name,
           stored: null,
           cutout: null,
           affine: { a: 1, b: 0, c: 0, d: 1, e: spec.rect.minX, f: spec.rect.minY },
@@ -1884,7 +1886,7 @@ export function App() {
           locked: layer.locked ?? false,
           blend: layer.blend,
           alpha: layer.alpha,
-          outline: null,
+          outline: layer.outline ? { ...layer.outline } : null,
           contentVersion: layer.contentVersion,
           gradient: spec,
         });
@@ -1899,6 +1901,8 @@ export function App() {
         affineApply(layer.affine, 0, layer.naturalHeight),
       ];
       data.set(id, {
+        mangaId: layer.id,
+        name: layer.name,
         stored: null,
         cutout: canvas
           ? { image: canvas, x: 0, y: 0, affine: { ...layer.affine } }
@@ -1909,13 +1913,14 @@ export function App() {
           maxX: Math.max(...quad.map((q) => q.x)),
           maxY: Math.max(...quad.map((q) => q.y)),
         },
-        painted: layer.painted && canvas != null,
+        painted: canvas != null,
         visible: layer.visible,
         locked: layer.locked ?? false,
         mangaPlaced: layer.mangaPlaced ?? false,
         // Manga image layers expand as image layers (IMG,
-        // keim 2026-12-26) with their flip / tone params.
-        image: imageSpecOf(layer),
+        // keim 2026-12-26) with their flip / tone params;
+        // raster=true expands as a normal layer instead.
+        image: layer.raster ? null : imageSpecOf(layer),
         blend: layer.blend,
         alpha: layer.alpha,
         outline: layer.outline ? { ...layer.outline } : null,
@@ -1927,7 +1932,6 @@ export function App() {
       // only enters the document if it gets painted.
       const id = drawLayerSeqRef.current++;
       order.push(id);
-      layerIdByProcessId.set(id, null);
       data.set(id, {
         stored: null,
         cutout: null,
@@ -1945,7 +1949,6 @@ export function App() {
       pageId: page.id,
       panel,
       frameLocked: isTreePanel(page, panel.id),
-      layerIdByProcessId,
       origCanvasByProcessId,
     };
     setMangaEditActive(true);
@@ -2005,7 +2008,7 @@ export function App() {
       for (const pid of drawLayerOrderRef.current) {
         const d = drawLayerDataRef.current.get(pid);
         if (!d) continue;
-        const origId = session.layerIdByProcessId.get(pid) ?? null;
+        const origId = d.mangaId ?? null;
         const origAny = origId != null ? origById.get(origId) : undefined;
         const orig =
           origAny?.kind === "image" ? origAny : undefined;
@@ -2025,13 +2028,13 @@ export function App() {
             place(spec.rect.minX, spec.rect.maxY),
           ];
           edited.push({
-            id: origAny?.id ?? `layer-${Date.now().toString(36)}-${pid}`,
-            name: origAny?.name ?? "塗り",
+            id: d.mangaId ?? origAny?.id ?? `layer-${Date.now().toString(36)}-${pid}`,
+            name: d.name ?? origAny?.name ?? "塗り",
             visible: d.visible,
             locked: d.locked ?? false,
             blend: d.blend,
             alpha: d.alpha,
-            outline: null,
+            outline: d.outline ? { ...d.outline } : null,
             contentVersion: Math.max(d.contentVersion, origAny?.contentVersion ?? 1),
             kind: "gradient",
             rect: {
@@ -2063,13 +2066,13 @@ export function App() {
           ];
           const center = spec.center ? place(spec.center.x, spec.center.y) : null;
           edited.push({
-            id: origAny?.id ?? `layer-${Date.now().toString(36)}-${pid}`,
-            name: origAny?.name ?? "効果線",
+            id: d.mangaId ?? origAny?.id ?? `layer-${Date.now().toString(36)}-${pid}`,
+            name: d.name ?? origAny?.name ?? "効果線",
             visible: d.visible,
             locked: d.locked ?? false,
             blend: d.blend,
             alpha: d.alpha,
-            outline: null,
+            outline: d.outline ? { ...d.outline } : null,
             contentVersion: Math.max(d.contentVersion, origAny?.contentVersion ?? 1),
             kind: "effect_lines",
             effect: spec.effect,
@@ -2114,8 +2117,8 @@ export function App() {
                 )
               : null;
           edited.push({
-            id: origAny?.id ?? `layer-${Date.now().toString(36)}-${pid}`,
-            name: origAny?.name ?? (spec.variant === "text" ? "テキスト" : "吹き出し"),
+            id: d.mangaId ?? origAny?.id ?? `layer-${Date.now().toString(36)}-${pid}`,
+            name: d.name ?? origAny?.name ?? (spec.variant === "text" ? "テキスト" : "吹き出し"),
             visible: d.visible,
             locked: d.locked ?? false,
             blend: d.blend,
@@ -2125,7 +2128,6 @@ export function App() {
             kind: "text",
             variant: spec.variant ?? "balloon",
             params: spec.params,
-            html: spec.html,
             rect: {
               minX: spec.rect.minX + dx,
               minY: spec.rect.minY + dy,
@@ -2147,8 +2149,11 @@ export function App() {
           continue;
         }
         const base = {
-          id: orig?.id ?? `layer-${Date.now().toString(36)}-${pid}`,
-          name: orig?.name ?? "画像",
+          id: d.mangaId ?? orig?.id ?? `layer-${Date.now().toString(36)}-${pid}`,
+          name: d.name ?? orig?.name ?? "画像",
+          // Normal vs image layer survives the round trip
+          // (keim 2026-12-26): no image spec = raster.
+          ...(d.image ? {} : { raster: true }),
           visible: d.visible,
           locked: d.locked ?? false,
           mangaPlaced: d.mangaPlaced ?? false,
@@ -2195,7 +2200,6 @@ export function App() {
               e: m.e + m.a * d.cutout.x + m.c * d.cutout.y - origin.x,
               f: m.f + m.b * d.cutout.x + m.d * d.cutout.y - origin.y,
             },
-            painted: d.painted,
           } satisfies ImageLayer);
           continue;
         }
@@ -2219,7 +2223,6 @@ export function App() {
               e: m.e + m.a * d.cutout.x + m.c * d.cutout.y - origin.x,
               f: m.f + m.b * d.cutout.x + m.d * d.cutout.y - origin.y,
             },
-            painted: d.painted,
           });
           continue;
         }
@@ -2235,12 +2238,7 @@ export function App() {
           stored = cropLayerImage(c, d.bbox);
         }
         if (!stored || !d.painted) {
-          if (orig && !d.painted) {
-            // Painted away to nothing: keep the layer shell
-            // as an empty local asset only if it had pixels
-            // before; a never-painted layer is dropped.
-            if (!orig.painted) continue;
-          } else if (!orig) {
+          if (!orig) {
             continue;
           }
           if (!stored) continue;
@@ -2264,7 +2262,6 @@ export function App() {
             e: stored.x - origin.x,
             f: stored.y - origin.y,
           },
-          painted: true,
         };
         edited.push(
           orig ? { ...markLayerPixelEdited(orig, assetId), ...layer, source: { type: "local", assetId, sourceRef: orig.source.type === "server" ? orig.source.ref : orig.source.sourceRef } } : layer,
@@ -6716,6 +6713,7 @@ export function App() {
     const activeIdx = order.indexOf(drawActiveLayerRef.current);
     const id = drawLayerSeqRef.current++;
     drawLayerDataRef.current.set(id, {
+      name: "ノーマル",
       stored,
       cutout: null,
       bbox: {
@@ -7318,7 +7316,7 @@ export function App() {
         const d = drawLayerDataRef.current.get(pid);
         if (!d) continue;
         const base = {
-          id: `layer-${pid}`,
+          id: d.mangaId ?? `layer-${pid}`,
           visible: d.visible,
           locked: d.locked ?? false,
           ...(d.image
@@ -7347,8 +7345,7 @@ export function App() {
           ];
           layers.push({
             ...base,
-            outline: null,
-            name: "塗り",
+            name: d.name ?? "塗り",
             kind: "gradient",
             rect: {
               minX: Math.min(...corners.map((c) => c.x)) - origin.x,
@@ -7377,8 +7374,7 @@ export function App() {
           const center = spec.center ? place(spec.center.x, spec.center.y) : null;
           layers.push({
             ...base,
-            outline: null,
-            name: "効果線",
+            name: d.name ?? "効果線",
             kind: "effect_lines",
             effect: spec.effect,
             center: center
@@ -7420,11 +7416,10 @@ export function App() {
               : null;
           layers.push({
             ...base,
-            name: spec.variant === "text" ? "テキスト" : "吹き出し",
+            name: d.name ?? (spec.variant === "text" ? "テキスト" : "吹き出し"),
             kind: "text",
             variant: spec.variant ?? "balloon",
             params: spec.params,
-            html: spec.html,
             rect: {
               minX: spec.rect.minX + dx,
               minY: spec.rect.minY + dy,
@@ -7455,7 +7450,11 @@ export function App() {
           const m = d.cutout?.affine;
           layers.push({
             ...base,
-            name: "画像",
+            name: d.name ?? "画像",
+            ...(d.image ? {} : { raster: true }),
+            // mangaPlaced survives process archive too
+            // (keim 2026-12-26; it used to drop here).
+            ...(d.mangaPlaced ? { mangaPlaced: true } : {}),
             kind: "image",
             source: {
               type: "server",
@@ -7481,7 +7480,6 @@ export function App() {
                   e: (d.stored?.x ?? origin.x) - origin.x,
                   f: (d.stored?.y ?? origin.y) - origin.y,
                 },
-            painted: true,
           } satisfies ImageLayer);
           continue;
         }
@@ -7502,7 +7500,9 @@ export function App() {
         if (blob) await putAssetLocal(assetId, blob).catch(() => {});
         layers.push({
           ...base,
-          name: "画像",
+          name: d.name ?? "画像",
+          ...(d.image ? {} : { raster: true }),
+          ...(d.mangaPlaced ? { mangaPlaced: true } : {}),
           kind: "image",
           source: {
             type: "local",
@@ -7519,7 +7519,6 @@ export function App() {
             e: stored.x - origin.x,
             f: stored.y - origin.y,
           },
-          painted: true,
         } satisfies ImageLayer);
       }
       const framePoints = (
