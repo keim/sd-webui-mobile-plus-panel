@@ -98,7 +98,20 @@ export type MangaCurrentImage = {
 // with the process pane image layer (keim 2026-12-25).
 export type MangaImageCandidate = ImageCandidate;
 
-type Composite = { url: string; version: number };
+// Display composite (keim 2026-12-26): rendered unclipped
+// with a pad around the frame bbox and shown clipped by the
+// CURRENT frame polygon at its generation rect, so during a
+// frame / split-line drag the picture stays fixed in page
+// coordinates and only the cut follows the frame (no
+// stretching to the new bbox). rect/points record the
+// generation geometry; a pure translation of the frame
+// (panel move) shifts the image by the same delta.
+type Composite = {
+  url: string;
+  version: number;
+  rect: { minX: number; minY: number; w: number; h: number };
+  points: { x: number; y: number }[];
+};
 
 type DragState = {
   pointerId: number;
@@ -164,28 +177,40 @@ async function layerBitmap(
 // Local composite generation: layers painted in order, cut
 // out by the frame polygon last (overall mask, keim
 // 2026-12-18). Text layers render formally (phase 3).
-async function renderPanelComposite(
+// The display variant (keim 2026-12-26) renders unclipped
+// with a pad around the frame bbox; the SVG clip by the
+// current frame polygon does the cutting, so a drag shows
+// the fixed picture being re-cut instead of stretched.
+async function renderPanelCanvas(
   doc: MangaDocument,
   panel: PanelGroup,
-): Promise<Blob | null> {
+  pad: number,
+  clipFrame: boolean,
+): Promise<{
+  canvas: HTMLCanvasElement;
+  rect: { minX: number; minY: number; w: number; h: number };
+} | null> {
   const docId = doc.id;
   const bbox = frameBBox(panel.frame);
-  const w = Math.max(1, Math.round(bbox.maxX - bbox.minX));
-  const h = Math.max(1, Math.round(bbox.maxY - bbox.minY));
+  const w = Math.max(1, Math.round(bbox.maxX - bbox.minX)) + pad * 2;
+  const h = Math.max(1, Math.round(bbox.maxY - bbox.minY)) + pad * 2;
+  const rect = { minX: bbox.minX - pad, minY: bbox.minY - pad, w, h };
   const canvas = document.createElement("canvas");
   canvas.width = w;
   canvas.height = h;
   const ctx = canvas.getContext("2d");
   if (!ctx) return null;
-  ctx.translate(-bbox.minX, -bbox.minY);
-  ctx.beginPath();
-  panel.frame.points.forEach((p, i) => {
-    if (i === 0) ctx.moveTo(p.x, p.y);
-    else ctx.lineTo(p.x, p.y);
-  });
-  ctx.closePath();
+  ctx.translate(-rect.minX, -rect.minY);
   ctx.save();
-  ctx.clip();
+  if (clipFrame) {
+    ctx.beginPath();
+    panel.frame.points.forEach((p, i) => {
+      if (i === 0) ctx.moveTo(p.x, p.y);
+      else ctx.lineTo(p.x, p.y);
+    });
+    ctx.closePath();
+    ctx.clip();
+  }
   // No white underlay (keim 2026-12-24): the composite
   // keeps its alpha. Standalone panels composite
   // transparently over what is below; main panels carry a
@@ -231,7 +256,30 @@ async function renderPanelComposite(
     ctx.restore();
   }
   ctx.restore();
+  return { canvas, rect };
+}
+
+function canvasToPng(canvas: HTMLCanvasElement): Promise<Blob | null> {
   return new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
+}
+
+// Export / cache composite: frame-clipped, bbox-sized
+// (unchanged semantics).
+async function renderPanelComposite(
+  doc: MangaDocument,
+  panel: PanelGroup,
+): Promise<Blob | null> {
+  const rendered = await renderPanelCanvas(doc, panel, 0, true);
+  return rendered ? canvasToPng(rendered.canvas) : null;
+}
+
+// Display composite pad: enough that a micro-adjustment
+// drag expanding the frame still has picture to reveal
+// before the next regeneration lands.
+function compositePad(panel: PanelGroup): number {
+  const bbox = frameBBox(panel.frame);
+  const longest = Math.max(bbox.maxX - bbox.minX, bbox.maxY - bbox.minY);
+  return Math.min(192, Math.max(48, Math.round(longest * 0.12)));
 }
 
 // Whole-page export composite (phase 5): white page, panels
@@ -486,6 +534,11 @@ export function MangaPane(props: {
   const lastSnapshotAtRef = useRef(0);
   const [, setHistoryTick] = useState(0);
   const [composites, setComposites] = useState<Record<string, Composite>>({});
+  const compositesRef = useRef<Record<string, Composite>>({});
+  const compositeDirtyRef = useRef(new Set<string>());
+  const compositeRunningRef = useRef(false);
+  const pageRef = useRef<MangaPage | null>(null);
+  const compositeCacheTimersRef = useRef(new Map<string, number>());
   const [loaded, setLoaded] = useState(false);
   // Archive save: explicit action only, no automatic traffic
   // while editing.
@@ -562,6 +615,7 @@ export function MangaPane(props: {
 
   const page: MangaPage | null =
     doc?.pages[Math.min(pageIndex, Math.max(0, doc.pages.length - 1))] ?? null;
+  pageRef.current = page;
   const selectedPanel =
     page?.panels.find((p) => p.id === selectedPanelId) ?? null;
   const selectedTreePanel =
@@ -651,37 +705,140 @@ export function MangaPane(props: {
   }, []);
 
   // Composite (re)generation for panels whose content moved.
-  useEffect(() => {
-    if (!doc || !page) return;
-    let cancelled = false;
-    void (async () => {
-      for (const panel of page.panels) {
-        const existing = composites[panel.id];
-        if (existing && existing.version === panel.contentVersion) continue;
-        const blob = await renderPanelComposite(doc, panel);
-        if (cancelled || !blob) continue;
-        // Regenerable cache, kept locally (design: composite
-        // cache is never part of the document).
-        void putAssetLocal(`composite:${doc.id}:${panel.id}`, blob).catch(
-          () => {},
-        );
-        const url = URL.createObjectURL(blob);
-        setComposites((prev) => {
-          const old = prev[panel.id];
-          if (old) URL.revokeObjectURL(old.url);
-          return {
-            ...prev,
-            [panel.id]: { url, version: panel.contentVersion },
-          };
+  // Latest-wins scheduler (keim 2026-12-26): a render in
+  // flight is never cancelled by the next drag move (the old
+  // effect cleanup discarded it, so the preview froze for
+  // the whole drag); when it lands, a panel whose version
+  // moved on is rendered again from the latest data. The
+  // clip display follows the frame instantly in between.
+  const scheduleCompositeCacheWrite = (
+    docId: string,
+    panel: PanelGroup,
+    rendered: {
+      canvas: HTMLCanvasElement;
+      rect: { minX: number; minY: number; w: number; h: number };
+    },
+  ) => {
+    const timers = compositeCacheTimersRef.current;
+    const prev = timers.get(panel.id);
+    if (prev) window.clearTimeout(prev);
+    // The IndexedDB cache keeps the frame-clipped,
+    // bbox-sized semantics; deriving it is debounced so a
+    // drag does not pay a second PNG encode per move.
+    timers.set(
+      panel.id,
+      window.setTimeout(() => {
+        timers.delete(panel.id);
+        const bbox = frameBBox(panel.frame);
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.max(1, Math.round(bbox.maxX - bbox.minX));
+        canvas.height = Math.max(1, Math.round(bbox.maxY - bbox.minY));
+        const ctx = canvas.getContext("2d");
+        if (!ctx) return;
+        ctx.translate(-bbox.minX, -bbox.minY);
+        ctx.beginPath();
+        panel.frame.points.forEach((pt, i) => {
+          if (i === 0) ctx.moveTo(pt.x, pt.y);
+          else ctx.lineTo(pt.x, pt.y);
         });
+        ctx.closePath();
+        ctx.clip();
+        ctx.drawImage(
+          rendered.canvas,
+          rendered.rect.minX,
+          rendered.rect.minY,
+          rendered.rect.w,
+          rendered.rect.h,
+        );
+        void canvasToPng(canvas).then((blob) => {
+          if (blob) {
+            void putAssetLocal(
+              `composite:${docId}:${panel.id}`,
+              blob,
+            ).catch(() => {});
+          }
+        });
+      }, 500),
+    );
+  };
+  const kickCompositeScheduler = () => {
+    if (compositeRunningRef.current) return;
+    compositeRunningRef.current = true;
+    void (async () => {
+      try {
+        while (compositeDirtyRef.current.size > 0) {
+          const panelId = compositeDirtyRef.current.values().next()
+            .value as string;
+          compositeDirtyRef.current.delete(panelId);
+          const currentDoc = docRef.current;
+          const currentPage = pageRef.current;
+          const panel = currentPage?.panels.find(
+            (pn) => pn.id === panelId,
+          );
+          if (!currentDoc || !panel) continue;
+          if (
+            compositesRef.current[panelId]?.version ===
+            panel.contentVersion
+          ) {
+            continue;
+          }
+          const rendered = await renderPanelCanvas(
+            currentDoc,
+            panel,
+            compositePad(panel),
+            false,
+          );
+          if (!rendered) continue;
+          const blob = await canvasToPng(rendered.canvas);
+          if (!blob) continue;
+          const url = URL.createObjectURL(blob);
+          const next: Composite = {
+            url,
+            version: panel.contentVersion,
+            rect: rendered.rect,
+            points: panel.frame.points.map((pt) => ({ ...pt })),
+          };
+          const old = compositesRef.current[panelId];
+          if (old) URL.revokeObjectURL(old.url);
+          compositesRef.current = {
+            ...compositesRef.current,
+            [panelId]: next,
+          };
+          setComposites(compositesRef.current);
+          scheduleCompositeCacheWrite(currentDoc.id, panel, rendered);
+          // The frame may have moved while rendering: chase
+          // the latest version instead of dropping it.
+          const latest = pageRef.current?.panels.find(
+            (pn) => pn.id === panelId,
+          );
+          if (latest && latest.contentVersion !== panel.contentVersion) {
+            compositeDirtyRef.current.add(panelId);
+          }
+        }
+      } finally {
+        compositeRunningRef.current = false;
       }
     })();
-    return () => {
-      cancelled = true;
-    };
-    // composites intentionally excluded: version check inside.
+  };
+  useEffect(() => {
+    if (!doc || !page) return;
+    for (const panel of page.panels) {
+      if (compositesRef.current[panel.id]?.version !== panel.contentVersion) {
+        compositeDirtyRef.current.add(panel.id);
+      }
+    }
+    kickCompositeScheduler();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [doc, page]);
+  useEffect(
+    () => () => {
+      for (const timer of compositeCacheTimersRef.current.values()) {
+        window.clearTimeout(timer);
+      }
+      compositeCacheTimersRef.current.clear();
+    },
+    [],
+  );
 
   const updatePage = (next: MangaPage) => {
     setDoc((prev) => (prev ? replacePage(prev, next) : prev));
@@ -1616,8 +1773,7 @@ export function MangaPane(props: {
               height={page.height}
               fill="#ffffff"
             />
-            {paintOrderPanels(page).map((panel) => {
-              const bbox = frameBBox(panel.frame);
+            {paintOrderPanels(page).map((panel, panelIndex) => {
               const composite = composites[panel.id];
               const pts = panel.frame.points
                 .map((p) => `${p.x},${p.y}`)
@@ -1631,18 +1787,60 @@ export function MangaPane(props: {
               // shows a red dashed outline only (judgment),
               // still without tap判定.
               if (hidden && !selected) return null;
+              // Drag preview (keim 2026-12-26): the composite
+              // stays at its generation rect (picture fixed in
+              // page coordinates) and the current frame polygon
+              // clips it, so frame / split-line micro-adjustment
+              // shows the re-cut live instead of stretching the
+              // old picture to the new bbox. A pure frame
+              // translation (panel move) shifts the image by
+              // the same delta, matching the layer translation.
+              const clipId = `manga-panel-clip-${panelIndex}`;
+              let shiftX = 0;
+              let shiftY = 0;
+              if (composite && composite.points.length === 4) {
+                const dx =
+                  (panel.frame.points[0]?.x ?? 0) -
+                  (composite.points[0]?.x ?? 0);
+                const dy =
+                  (panel.frame.points[0]?.y ?? 0) -
+                  (composite.points[0]?.y ?? 0);
+                const pureTranslation = panel.frame.points.every(
+                  (pt, i) =>
+                    Math.abs(pt.x - (composite.points[i]?.x ?? 0) - dx) <
+                      0.001 &&
+                    Math.abs(pt.y - (composite.points[i]?.y ?? 0) - dy) <
+                      0.001,
+                );
+                if (pureTranslation) {
+                  shiftX = dx;
+                  shiftY = dy;
+                }
+              }
               return (
                 <g key={panel.id}>
                   {!hidden && composite && (
-                    <image
-                      href={composite.url}
-                      x={bbox.minX}
-                      y={bbox.minY}
-                      width={bbox.maxX - bbox.minX}
-                      height={bbox.maxY - bbox.minY}
-                      preserveAspectRatio="none"
-                      pointerEvents="none"
-                    />
+                    <>
+                      <clipPath id={clipId}>
+                        <polygon
+                          data-manga-composite-clip={panel.id}
+                          points={pts}
+                        />
+                      </clipPath>
+                      <image
+                        data-manga-composite={panel.id}
+                        data-manga-composite-version={composite.version}
+                        data-manga-composite-rect={`${composite.rect.minX + shiftX},${composite.rect.minY + shiftY},${composite.rect.w},${composite.rect.h}`}
+                        href={composite.url}
+                        x={composite.rect.minX + shiftX}
+                        y={composite.rect.minY + shiftY}
+                        width={composite.rect.w}
+                        height={composite.rect.h}
+                        preserveAspectRatio="none"
+                        clipPath={`url(#${clipId})`}
+                        pointerEvents="none"
+                      />
+                    </>
                   )}
                   <polygon
                     data-manga-panel={hidden ? undefined : panel.id}
