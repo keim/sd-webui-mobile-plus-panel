@@ -3383,26 +3383,6 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                 </button>
                 <button
                   type="button"
-                  aria-label="レイヤー"
-                  aria-pressed={layerOpen}
-                  onClick={() => selectProcessTool("layer")}
-                  className="flex items-center justify-center rounded-full"
-                  style={{
-                    width: "3rem",
-                    height: "3rem",
-                    ...(layerOpen
-                      ? { backgroundColor: "var(--accent)", color: "var(--accent-text)" }
-                      : {}),
-                  }}
-                >
-                  <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                    <polygon points="12 2 2 7 12 12 22 7 12 2" />
-                    <polyline points="2 17 12 22 22 17" />
-                    <polyline points="2 12 12 17 22 12" />
-                  </svg>
-                </button>
-                <button
-                  type="button"
                   aria-label="ダウンロード"
                   aria-pressed={downloadOpen}
                   onClick={() => selectProcessTool("download")}
@@ -3436,6 +3416,26 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                     <rect x="3" y="3" width="18" height="18" rx="1" />
                     <path d="M3 12h18" />
                     <path d="M12 12v9" />
+                  </svg>
+                </button>
+                <button
+                  type="button"
+                  aria-label="レイヤー"
+                  aria-pressed={layerOpen}
+                  onClick={() => selectProcessTool("layer")}
+                  className="flex items-center justify-center rounded-full"
+                  style={{
+                    width: "3rem",
+                    height: "3rem",
+                    ...(layerOpen
+                      ? { backgroundColor: "var(--accent)", color: "var(--accent-text)" }
+                      : {}),
+                  }}
+                >
+                  <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <polygon points="12 2 2 7 12 12 22 7 12 2" />
+                    <polyline points="2 17 12 22 22 17" />
+                    <polyline points="2 12 12 17 22 12" />
                   </svg>
                 </button>
               </div>
