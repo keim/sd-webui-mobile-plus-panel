@@ -590,6 +590,13 @@ export function MangaPane(props: {
     "idle" | "saving" | "saved" | "error"
   >("idle");
   const [saveError, setSaveError] = useState<string | null>(null);
+  // Server-save success notice (keim 2026-12-27): the pane
+  // stays put after saving (checkpoint), so confirm with a
+  // short-lived status notice, same form as the process
+  // pane's crop notice (role=status, auto-clear 5s).
+  // Failure already has its own alert + retry row below.
+  const [saveNotice, setSaveNotice] = useState(false);
+  const saveNoticeTimerRef = useRef<number | undefined>(undefined);
   // Serialized document as last persisted locally / loaded;
   // an unchanged document must not flip back to dirty (unsent)
   // just by being opened.
@@ -1589,6 +1596,8 @@ export function MangaPane(props: {
     flushPendingSave();
     setSaveState("saving");
     setSaveError(null);
+    setSaveNotice(false);
+    window.clearTimeout(saveNoticeTimerRef.current);
     try {
       const single = doc.pages.length === 1;
       const bound = single && doc.storage === "page";
@@ -1619,6 +1628,12 @@ export function MangaPane(props: {
         setDirty(false);
       }
       setSaveState("saved");
+      setSaveNotice(true);
+      window.clearTimeout(saveNoticeTimerRef.current);
+      saveNoticeTimerRef.current = window.setTimeout(
+        () => setSaveNotice(false),
+        5000,
+      );
       // Refresh the archive list (keim 2026-12-26): the
       // process-pane archive invalidates archivePages, the
       // manga pane did not, so a manga archive only appeared
@@ -1780,6 +1795,16 @@ export function MangaPane(props: {
           <path d="M12 11v6M9 14h6" />
         </svg>
       </button>
+      {saveNotice && (
+        <p
+          role="status"
+          data-manga-save-notice="true"
+          className="pointer-events-none absolute left-2 z-20 max-w-[calc(100%-1rem)] border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-sm"
+          style={{ top: "calc(3.375rem + 1rem)" }}
+        >
+          サーバに保存しました
+        </p>
+      )}
       <div
         ref={zoom.areaRef}
         data-manga-zoom-area="true"
