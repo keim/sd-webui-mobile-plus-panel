@@ -596,6 +596,11 @@ export function MangaPane(props: {
   // sliders, opened by the コマ設定 button.
   const [panelSettingsOpen, setPanelSettingsOpen] = useState(false);
   const [downloadName, setDownloadName] = useState("");
+  // True once the user edits the download name; until then
+  // the default s-{title} follows title changes (keim
+  // 2026-12-27), e.g. a new archive renames the title to
+  // the save index.
+  const [downloadNameEdited, setDownloadNameEdited] = useState(false);
   const [importText, setImportText] = useState("");
   const [importMessage, setImportMessage] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
@@ -1094,10 +1099,11 @@ export function MangaPane(props: {
       setTool(null);
       return;
     }
-    if (next === "save" && doc && !downloadName) {
-      setDownloadName(
-        `${(doc.title || "manga").trim()}-p${pageIndex + 1}`,
-      );
+    if (next === "save" && doc && !downloadNameEdited) {
+      // Download name default (keim 2026-12-27): s-{title};
+      // a manga archive title is the save index, so this
+      // reads s-12936. User edits win.
+      setDownloadName(`s-${(doc.title || "manga").trim()}`);
     }
     setTool(next);
   };
@@ -1781,6 +1787,9 @@ export function MangaPane(props: {
         if (mode === "new") {
           persistedJsonRef.current = JSON.stringify(archiveDoc);
           setDoc(archiveDoc);
+          if (!downloadNameEdited) {
+            setDownloadName(`s-${archiveDoc.title.trim()}`);
+          }
         }
         await saveDocumentLocal(archiveDoc, false).catch(() => {});
         await markDocumentServerSaved(
@@ -1863,8 +1872,7 @@ export function MangaPane(props: {
       );
       if (!blob) return;
       const base =
-        (downloadName.trim() ||
-          `${(doc.title || "manga").trim()}-p${pageIndex + 1}`)
+        (downloadName.trim() || `s-${(doc.title || "manga").trim()}`)
           .replace(/[/\\]/g, "_")
           .replace(/\.(png|jpe?g)$/i, "");
       const url = URL.createObjectURL(blob);
@@ -2919,7 +2927,10 @@ export function MangaPane(props: {
                 type="text"
                 aria-label="ダウンロード名"
                 value={downloadName}
-                onChange={(e) => setDownloadName(e.target.value)}
+                onChange={(e) => {
+                  setDownloadName(e.target.value);
+                  setDownloadNameEdited(true);
+                }}
                 className="min-w-0 border border-[var(--border)] bg-[var(--surface)] px-2 text-sm rounded-[var(--radius)]"
                 style={{ minHeight: "2.25rem", margin: "0.5rem 0.25rem 0.5rem 0.5rem" }}
               />

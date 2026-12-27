@@ -14429,7 +14429,7 @@ export function App() {
                       {s.displayUrl && (
                         <DownloadButton
                           url={s.displayUrl}
-                          fileName={`${s.name}.jpg`}
+                          fileName={`${s.sourceKind === "page" ? "s-" : ""}${s.name}.jpg`}
                           ariaLabel={`アーカイブページ ${s.name} をダウンロード`}
                           onSettled={reconcileAfterDownload}
                           className="flex shrink-0 items-center justify-center border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] rounded-[var(--radius)] disabled:opacity-50"
