@@ -484,6 +484,10 @@ export function MangaPane(props: {
   // after the document loads, then consumed.
   initialView?: PageViewTransfer | null;
   onInitialConsumed?: () => void;
+  // Capsule サーバ保存 (keim 2026-12-27): after the save
+  // lands, go to the archive list (same route as the
+  // process pane's server save).
+  onSavedToArchiveList?: () => void;
 }) {
   const queryClient = useQueryClient();
   const [dirty, setDirty] = useState(true);
@@ -1000,7 +1004,8 @@ export function MangaPane(props: {
     setTool(null);
     // New page resets the overwrite binding (keim
     // 2026-12-27): the fresh document has no archive
-    // folder, so the capsule サーバ保存 disables.
+    // folder, so the capsule サーバ保存 loses its red
+    // dot and writes a new page instead.
     setObjectText(null);
     setObjectMessage(null);
     setOverwriteConfirm(false);
@@ -1694,19 +1699,25 @@ export function MangaPane(props: {
   };
 
   // Archive save, two routes (keim 2026-12-27): the save
-  // panel's サーバ保存 always writes a NEW archive page;
-  // the capsule's サーバ保存 overwrites the archive page
-  // this document is bound to (opened from the archive
-  // list pencil, or the page a new save just created),
-  // after a confirmation popup. A new page / JSON import
-  // has no binding, so the capsule button is disabled
-  // there. Multi-page documents (JSON import) archive the
-  // current page as a new page only and stay unbound.
+  // panel's サーバ保存 always writes a NEW archive page
+  // and stays in the pane with a notice. The capsule's
+  // サーバ保存 is always enabled: bound to an archive page
+  // (opened from the archive list pencil, or the page a
+  // new save just created) it shows a red dot on the icon,
+  // asks for confirmation, overwrites, then goes to the
+  // archive list; unbound (new page / JSON import) it
+  // writes a new numbered archive page without
+  // confirmation and likewise goes to the archive list.
+  // Multi-page documents (JSON import) archive the current
+  // page as a new page only and stay unbound.
   const boundArchiveId =
     doc && doc.pages.length === 1 && doc.storage === "page"
       ? doc.id
       : null;
-  const saveToArchive = async (mode: "new" | "overwrite") => {
+  const saveToArchive = async (
+    mode: "new" | "overwrite",
+    goToArchiveList = false,
+  ) => {
     if (!doc || !page || saveState === "saving") return;
     if (mode === "overwrite" && !boundArchiveId) return;
     saveModeRef.current = mode;
@@ -1770,6 +1781,7 @@ export function MangaPane(props: {
       // manga pane did not, so a manga archive only appeared
       // after some other archive invalidated the query.
       void queryClient.invalidateQueries({ queryKey: ["archivePages"] });
+      if (goToArchiveList) props.onSavedToArchiveList?.();
     } catch (e) {
       setSaveState("error");
       setSaveError(e instanceof Error ? e.message : String(e));
@@ -2405,8 +2417,10 @@ export function MangaPane(props: {
       {/* Bottom capsule (keim 2026-12-22, reordered
           2026-12-27): 1 row x 7 columns, no blanks — 分割 /
           画像挿入 / オブジェクト挿入 / json読込 / 保存 /
-          コマ編集 / サーバ保存 (overwrite; disabled until
-          the document is bound to an archive page). Same
+          コマ編集 / サーバ保存 (always enabled; red dot
+          when bound = overwrite after confirmation, plain
+          = new numbered page; either way it lands on the
+          archive list). Same
           floating-pill format as the process pane; popups
           above it in the process popup format. */}
       <div className="relative" style={{ height: "4.25rem" }}>
@@ -2941,7 +2955,7 @@ export function MangaPane(props: {
                 type="button"
                 aria-label="上書き保存実行"
                 disabled={saveState === "saving"}
-                onClick={() => void saveToArchive("overwrite")}
+                onClick={() => void saveToArchive("overwrite", true)}
                 className="rounded-full border border-[var(--border)] px-3 py-3 text-sm font-semibold disabled:opacity-50"
                 style={{
                   backgroundColor: "var(--accent)",
@@ -3014,9 +3028,13 @@ export function MangaPane(props: {
             type="button"
             aria-label="サーバ保存"
             aria-pressed={overwriteConfirm}
-            disabled={!boundArchiveId || saveState === "saving"}
-            onClick={() => setOverwriteConfirm((o) => !o)}
-            className="flex items-center justify-center rounded-full disabled:opacity-50"
+            disabled={!doc || saveState === "saving"}
+            onClick={() =>
+              boundArchiveId
+                ? setOverwriteConfirm((o) => !o)
+                : void saveToArchive("new", true)
+            }
+            className="relative flex items-center justify-center rounded-full disabled:opacity-50"
             style={{
               width: "3rem",
               height: "3rem",
@@ -3031,6 +3049,20 @@ export function MangaPane(props: {
               <path d="M6 6h.01" />
               <path d="M6 18h.01" />
             </svg>
+            {boundArchiveId && (
+              <span
+                data-server-save-overwrite-dot="true"
+                aria-hidden="true"
+                className="absolute rounded-full"
+                style={{
+                  top: "0.3rem",
+                  right: "0.3rem",
+                  width: "0.625rem",
+                  height: "0.625rem",
+                  backgroundColor: "#dc2626",
+                }}
+              />
+            )}
           </button>
         </div>
       </div>

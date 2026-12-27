@@ -13123,6 +13123,11 @@ export function App() {
             initialPanelId={mangaReturn?.panelId ?? null}
             initialView={mangaReturn?.view ?? null}
             onInitialConsumed={() => setMangaReturn(null)}
+            onSavedToArchiveList={() => {
+              setListGroup(null);
+              setHistoryTab("archive");
+              switchTab("history");
+            }}
           />
         )}
         {tab === "inpaint" && (
