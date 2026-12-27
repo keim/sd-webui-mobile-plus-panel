@@ -145,6 +145,63 @@ export function imageSpecOf(layer: {
 // layers.
 export type TextLayerVariant = "balloon" | "text";
 
+// Stamp layer spec (keim 2026-12-28): one small single-color
+// alpha pattern pasted many times. Each paste is an affine
+// matrix (pattern pixels -> spec coordinates) in
+// `placements`, so every paste carries its own scale /
+// rotation. The pattern itself is a white single-color PNG
+// kept on the server (files/stamps/<patternId>.png); the
+// stamp color is multiplied over it at paint time. The
+// outline is the layer outline fixed to the outside
+// position: only its width (0 = none) and color are
+// parameters. `rect` is the placements' bounding box in
+// spec coordinates; the layer placement affine (record
+// `affine`) maps rect-local coordinates to canvas
+// coordinates, like effect / fill layers. `size` is the
+// paste width in canvas px for the next paste.
+export type DrawStampSpec = {
+  patternId: string;
+  // Display URL of the pattern (registry-resolved at paint
+  // time; not stored in manga JSON).
+  patternUrl: string | null;
+  patternWidth: number;
+  patternHeight: number;
+  color: string;
+  outlineColor: string;
+  size: number;
+  outlineWidth: number;
+  rect: DrawBBox;
+  placements: AffineMatrix[];
+};
+export const STAMP_SIZE_STOPS = [
+  10, 15, 20, 25, 30, 35, 40, 45, 50,
+  60, 70, 80, 90, 100, 110, 120, 130, 140, 150, 160,
+];
+export const DEFAULT_STAMP_SIZE = 60;
+export const DEFAULT_STAMP_OUTLINE_WIDTH = 4;
+// Bounding box of every placement (pattern rect corners
+// through each matrix), in spec coordinates. Null when
+// nothing is pasted yet.
+export function stampPlacementsBBox(
+  spec: Pick<DrawStampSpec, "patternWidth" | "patternHeight" | "placements">,
+): DrawBBox | null {
+  if (spec.placements.length === 0) return null;
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (const m of spec.placements) {
+    for (const [x, y] of [
+      [0, 0],
+      [spec.patternWidth, 0],
+      [spec.patternWidth, spec.patternHeight],
+      [0, spec.patternHeight],
+    ] as const) {
+      const pt = affineApply(m, x, y);
+      minX = Math.min(minX, pt.x); minY = Math.min(minY, pt.y);
+      maxX = Math.max(maxX, pt.x); maxY = Math.max(maxY, pt.y);
+    }
+  }
+  return { minX, minY, maxX, maxY };
+}
+
 export type DrawTextSpec = {
   variant?: TextLayerVariant;
   params: TextLayerParams;
@@ -164,7 +221,7 @@ export type DrawTextSpec = {
 // any point inside the placed rect hits (effect lines are
 // mostly transparent, so opaque-pixel picking is hard to
 // aim); "alpha" = only opaque pixels hit.
-export type DrawLayerKind = "normal" | "image" | "balloon" | "text" | "effect" | "gradient";
+export type DrawLayerKind = "normal" | "image" | "balloon" | "text" | "effect" | "gradient" | "stamp";
 export type LayerHitTestMode = "alpha" | "full";
 export const LAYER_HIT_TEST: Record<DrawLayerKind, LayerHitTestMode> = {
   normal: "alpha",
@@ -173,6 +230,9 @@ export const LAYER_HIT_TEST: Record<DrawLayerKind, LayerHitTestMode> = {
   text: "full",
   effect: "full",
   gradient: "full",
+  // Stamp pastes are sparse; opaque-pixel picking would
+  // miss between pastes (keim 2026-12-28 judgment).
+  stamp: "full",
 };
 // Font-size slider stops (keim 2026-12-25): plain text
 // uses a coarse ladder up to 256; balloon text uses
@@ -203,7 +263,9 @@ export function drawLayerKindOf(data: {
   effect?: DrawEffectSpec | null;
   gradient?: DrawGradientSpec | null;
   image?: DrawImageSpec | null;
+  stamp?: DrawStampSpec | null;
 }): DrawLayerKind {
+  if (data.stamp) return "stamp";
   if (data.image) return "image";
   if (data.text) return data.text.variant === "text" ? "text" : "balloon";
   if (data.effect) return "effect";
@@ -266,7 +328,11 @@ export type DrawLayerData = {
   // held as a cutout (placement affine) and flip / tone ride
   // as parameters. Pixel edits rasterize it to normal.
   image?: DrawImageSpec | null;
-  // Placement of a canvas-managed (effect / gradient) layer:
+  // Non-null = stamp layer (keim 2026-12-28): canvas-managed
+  // like effect / fill; the pattern bitmap is loaded from
+  // the server pattern store and painted per placement.
+  stamp?: DrawStampSpec | null;
+  // Placement of a canvas-managed (effect / gradient / stamp) layer:
   // maps spec-rect-local coordinates (x - rect.minX,
   // y - rect.minY) to canvas coordinates, the same role the
   // cutout affine plays for bitmap layers. Null elsewhere.
@@ -341,6 +407,11 @@ export type CropDragState = {
   // cancel restores from these.
   textSpec0?: DrawTextSpec | null;
   textImage0?: HTMLCanvasElement | null;
+  // Stamp individual-paste drags only (keim 2026-12-28):
+  // the placement index being transformed; affine0 /
+  // affine hold that placement's matrix (canvas space)
+  // instead of the layer placement.
+  stampPlacementIndex?: number;
 };
 
 // --- Layer quad transforms (move-mode internal math) ---------

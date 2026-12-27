@@ -15,6 +15,15 @@ import sample2JpgUrl from "../mock/fixtures/sample-2.display.jpg";
 import sample3PngUrl from "../mock/fixtures/sample-3.png";
 import sample3JpgUrl from "../mock/fixtures/sample-3.display.jpg";
 import seedDictionaryJson from "../mock/fixtures/dictionary.json";
+import stampStarPngUrl from "../mock/fixtures/stamps/star.png";
+import stampHeartPngUrl from "../mock/fixtures/stamps/heart.png";
+import stampCirclePngUrl from "../mock/fixtures/stamps/circle.png";
+import stampSquarePngUrl from "../mock/fixtures/stamps/square.png";
+import stampTrianglePngUrl from "../mock/fixtures/stamps/triangle.png";
+import stampFlowerPngUrl from "../mock/fixtures/stamps/flower.png";
+import stampNotePngUrl from "../mock/fixtures/stamps/note.png";
+import stampSparklePngUrl from "../mock/fixtures/stamps/sparkle.png";
+import stampArrowPngUrl from "../mock/fixtures/stamps/arrow.png";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 type Rec = { [key: string]: any };
@@ -106,6 +115,15 @@ const FIXTURE_URLS: Record<string, string> = {
   "sample-2.display.jpg": sample2JpgUrl,
   "sample-3.png": sample3PngUrl,
   "sample-3.display.jpg": sample3JpgUrl,
+  "stamps/star.png": stampStarPngUrl,
+  "stamps/heart.png": stampHeartPngUrl,
+  "stamps/circle.png": stampCirclePngUrl,
+  "stamps/square.png": stampSquarePngUrl,
+  "stamps/triangle.png": stampTrianglePngUrl,
+  "stamps/flower.png": stampFlowerPngUrl,
+  "stamps/note.png": stampNotePngUrl,
+  "stamps/sparkle.png": stampSparklePngUrl,
+  "stamps/arrow.png": stampArrowPngUrl,
 };
 const fixtureBytes = new Map<string, Uint8Array>();
 
@@ -123,6 +141,10 @@ function copyFixtureTo(sampleFile: string, key: string) {
 
 // --- state ------------------------------------------------------------------
 const SAMPLES = ["sample-1", "sample-2", "sample-3"];
+const STAMP_DEFAULTS = [
+  "star", "heart", "circle", "square", "triangle",
+  "flower", "note", "sparkle", "arrow",
+];
 const MODEL_STEPS: Record<string, number> = {
   "Template A": 20,
   "Template B": 20,
@@ -1224,6 +1246,46 @@ const ACTIONS: Record<string, (args: Rec) => Promise<unknown>> = {
       deleted++;
     }
     return { ok: true, deleted };
+  },
+  // Stamp patterns (keim 2026-12-28): the nine bundled
+  // defaults seeded from fixtures, uploads added in memory.
+  listStampPatterns: async () => {
+    for (const name of STAMP_DEFAULTS) {
+      const key = `stamps/${name}.png`;
+      if (!files.has(key)) copyFixtureTo(key, key);
+    }
+    const ids = [...files.keys()]
+      .filter((k) => k.startsWith("stamps/") && k.endsWith(".png"))
+      .map((k) => k.slice("stamps/".length, -4));
+    const ordered = [
+      ...STAMP_DEFAULTS.filter((n) => ids.includes(n)),
+      ...ids.filter((n) => !STAMP_DEFAULTS.includes(n)).sort(),
+    ];
+    return {
+      patterns: ordered.map((id) => {
+        const size = imageSizeFromBytes(files.get(`stamps/${id}.png`));
+        return {
+          id, name: id, imageUrl: fileUrl(`stamps/${id}.png`),
+          width: size?.w ?? 256, height: size?.h ?? 256,
+        };
+      }),
+    };
+  },
+  uploadStampPattern: async (args) => {
+    const bytes = b64Decode(String(args.dataBase64 ?? ""));
+    if (!(bytes[0] === 0x89 && bytes[1] === 0x50)) {
+      return { ok: false, error: "スタンプパターンはPNGで指定してください。", pattern: null };
+    }
+    const id = `upload-${Date.now().toString(16)}-${Math.random().toString(36).slice(2, 8)}`;
+    putFile(`stamps/${id}.png`, bytes);
+    const size = imageSizeFromBytes(bytes);
+    return {
+      ok: true, error: null,
+      pattern: {
+        id, name: id, imageUrl: fileUrl(`stamps/${id}.png`),
+        width: size?.w ?? 256, height: size?.h ?? 256,
+      },
+    };
   },
 };
 

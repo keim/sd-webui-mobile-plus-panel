@@ -44,6 +44,7 @@ import {
   type AffineMatrix,
   ROT_HANDLE_DIST_PX,
   affineCompose,
+  affineInvert,
   affineApply,
   drawBitmapAffine,
   drawImageLayerBitmap,
@@ -72,12 +73,19 @@ import {
   type TextLayer,
   type EffectLinesLayer,
   type GradientLayer,
+  type StampLayer,
   effectSpecOf,
   gradientSpecOf,
+  stampSpecOf,
 } from "./manga/model";
 import { renderTextBitmap, textBitmapBBox } from "./manga/textRender";
 import { paintEffectLines } from "./manga/effectRender";
 import { paintGradient } from "./manga/gradientRender";
+import {
+  ensureStampPatternImage,
+  paintStampLayer,
+  stampLayerBBox,
+} from "./manga/stampRender";
 import {
   getAssetLocal,
   markDocumentServerSaved,
@@ -108,6 +116,7 @@ import {
   drawLayerDataRef,
   drawThumbsRef,
   drawLayerSeqRef,
+  stampSelectedPlacementRef,
   drawPreviewRef,
   cropOverlayRef,
   drawBBoxOverlayRef,
@@ -1834,6 +1843,13 @@ export function App() {
         l.kind === "image" ? loadMangaLayerCanvas(doc.id, panel.id, l) : Promise.resolve(null),
       ),
     );
+    // Stamp patterns paint synchronously; load them before
+    // the pane opens (keim 2026-12-28).
+    await Promise.all(
+      expandLayers
+        .filter((l) => l.kind === "stamp")
+        .map((l) => ensureStampPatternImage((l as StampLayer).patternId)),
+    );
     const order: number[] = [];
     const data = new Map<number, DrawLayerData>();
     const origCanvasByProcessId = new Map<number, HTMLCanvasElement>();
@@ -1928,6 +1944,25 @@ export function App() {
           alpha: layer.alpha,
           contentVersion: layer.contentVersion,
           effect: spec,
+        });
+        return;
+      }
+      if (layer.kind === "stamp") {
+        const spec = stampSpecOf(layer);
+        data.set(id, {
+          mangaId: layer.id,
+          name: layer.name,
+          stored: null,
+          cutout: null,
+          affine: { ...layer.affine },
+          bbox: stampLayerBBox(spec, layer.affine) ?? { ...spec.rect },
+          painted: spec.placements.length > 0,
+          visible: layer.visible,
+          locked: layer.locked ?? false,
+          blend: layer.blend,
+          alpha: layer.alpha,
+          contentVersion: layer.contentVersion,
+          stamp: JSON.parse(JSON.stringify(spec)),
         });
         return;
       }
@@ -2094,6 +2129,40 @@ export function App() {
         const origAny = origId != null ? origById.get(origId) : undefined;
         const orig =
           origAny?.kind === "image" ? origAny : undefined;
+        if (d.stamp) {
+          const spec = d.stamp;
+          const affine = d.affine ?? {
+            a: 1, b: 0, c: 0, d: 1, e: spec.rect.minX, f: spec.rect.minY,
+          };
+          edited.push({
+            id: d.mangaId ?? origAny?.id ?? `layer-${Date.now().toString(36)}-${pid}`,
+            name: d.name ?? origAny?.name ?? "スタンプ",
+            visible: d.visible,
+            locked: d.locked ?? false,
+            blend: d.blend,
+            alpha: d.alpha,
+            contentVersion: Math.max(d.contentVersion, origAny?.contentVersion ?? 1),
+            kind: "stamp",
+            patternId: spec.patternId,
+            patternWidth: spec.patternWidth,
+            patternHeight: spec.patternHeight,
+            color: spec.color,
+            outlineColor: spec.outlineColor,
+            size: spec.size,
+            outlineWidth: spec.outlineWidth,
+            rect: {
+              minX: spec.rect.minX - origin.x,
+              minY: spec.rect.minY - origin.y,
+              maxX: spec.rect.maxX - origin.x,
+              maxY: spec.rect.maxY - origin.y,
+            },
+            affine: { ...affine, e: affine.e - origin.x, f: affine.f - origin.y },
+            placements: spec.placements.map((m) => ({
+              ...m, e: m.e - origin.x, f: m.f - origin.y,
+            })),
+          } satisfies StampLayer);
+          continue;
+        }
         if (d.gradient) {
           // Gradient layer: spec + affine recorded as-is
           // (keim 2026-12-26 complete reproduction); rect
@@ -4709,6 +4778,8 @@ export function App() {
       paintGradient(ctx, data.gradient, data.affine);
     } else if (data.effect) {
       paintEffectLines(ctx, data.effect, data.affine);
+    } else if (data.stamp) {
+      paintStampLayer(ctx, data.stamp, data.affine);
     } else if (data.cutout) {
       if (data.image) {
         // Tiling range is the panel-frame bbox (keim
@@ -4834,7 +4905,7 @@ export function App() {
     // Outline is normal-layer only (keim 2026-12-27):
     // balloon / text bake it into their bitmap, image /
     // effect / fill have no outline parameter.
-    if (data.gradient || data.effect || data.text || data.image) return null;
+    if (data.gradient || data.effect || data.stamp || data.text || data.image) return null;
     const effect = data.outline;
     if (!effect?.enabled || !data.painted) return null;
     const cached = drawOutlineCacheRef.current.get(id);
@@ -4928,6 +4999,7 @@ export function App() {
       data.outline?.enabled &&
       !data.gradient &&
       !data.effect &&
+      !data.stamp &&
       !data.text &&
       !data.image
         ? data.outline.position
@@ -4964,6 +5036,7 @@ export function App() {
       !data.visible ||
       data.gradient ||
       data.effect ||
+      data.stamp ||
       data.text ||
       data.image
     )
@@ -5016,13 +5089,14 @@ export function App() {
         painted: drawLayerDataRef.current.get(id)?.painted ?? false,
         outline: (() => {
           const d = drawLayerDataRef.current.get(id);
-          if (d?.gradient || d?.effect || d?.text || d?.image) return null;
+          if (d?.gradient || d?.effect || d?.stamp || d?.text || d?.image) return null;
           const o = d?.outline;
           return o ? { ...o } : null;
         })(),
         text: drawLayerDataRef.current.get(id)?.text ?? null,
         effect: drawLayerDataRef.current.get(id)?.effect ?? null,
         gradient: drawLayerDataRef.current.get(id)?.gradient ?? null,
+        stamp: drawLayerDataRef.current.get(id)?.stamp ?? null,
         image: drawLayerDataRef.current.get(id)?.image ?? null,
         outlineGeom: (() => {
           const e = drawOutlineCacheRef.current.get(id);
@@ -5077,6 +5151,7 @@ export function App() {
         !data.cutout &&
         !data.gradient &&
         !data.effect &&
+        !data.stamp &&
         !drawReloadPendingRef.current &&
         src &&
         src.width > 0
@@ -5141,13 +5216,15 @@ export function App() {
     const id = drawActiveLayerRef.current;
     const data = drawLayerDataRef.current.get(id);
     if (!data) return;
-    if (data.cutout || data.gradient || data.effect) {
+    if (data.cutout || data.gradient || data.effect || data.stamp) {
       // A parametric layer stays parametric while inactive;
       // its spec + affine are the record, no pixel crop is
       // made (canvas-managed kinds hold no bitmap at all).
       data.stored = null;
       data.bbox = drawBBoxRef.current;
-      data.painted = true;
+      data.painted = data.stamp
+        ? data.stamp.placements.length > 0
+        : true;
     } else {
       data.stored = materializeDrawLayerImage();
       data.bbox = drawBBoxRef.current;
@@ -5191,7 +5268,7 @@ export function App() {
       ctx.clearRect(0, 0, canvas.width, canvas.height);
       for (const id of ids) {
         const d = drawLayerDataRef.current.get(id);
-        if (d && (d.stored || d.cutout || d.gradient || d.effect) && d.visible) {
+        if (d && (d.stored || d.cutout || d.gradient || d.effect || d.stamp) && d.visible) {
           // Each layer blends / fades against what is already in
           // the composite below it. (The composite is later drawn
           // over the rest of the stack as-is, so the bottom layer
@@ -5235,7 +5312,7 @@ export function App() {
       ctx.globalAlpha = 1;
       ctx.clearRect(0, 0, canvas.width, canvas.height);
       const d = drawLayerDataRef.current.get(id);
-      if (d && (d.stored || d.cutout || d.gradient || d.effect) && d.visible) {
+      if (d && (d.stored || d.cutout || d.gradient || d.effect || d.stamp) && d.visible) {
         drawInactiveLayerData(ctx, d);
       }
     }
@@ -5676,8 +5753,34 @@ export function App() {
       drawActiveLayerRef.current,
     );
     if (data?.cutout) return cutoutFrameQuad(data.cutout);
-    if ((data?.gradient || data?.effect) && data.affine) {
-      const rect = (data.gradient ?? data.effect)?.rect;
+    // Stamp individual selection (keim 2026-12-28): the
+    // frame is the selected paste's quad.
+    const stampSel = stampSelectedPlacementRef.current;
+    if (
+      data?.stamp &&
+      stampSel?.layerId === drawActiveLayerRef.current &&
+      data.stamp.placements[stampSel.index]
+    ) {
+      const spec = data.stamp;
+      const m = spec.placements[stampSel.index] as AffineMatrix;
+      const layerAffine = data.affine ?? {
+        a: 1, b: 0, c: 0, d: 1, e: spec.rect.minX, f: spec.rect.minY,
+      };
+      const toCanvas = (x: number, y: number) => {
+        const pt = affineApply(m, x, y);
+        return affineApply(
+          layerAffine, pt.x - spec.rect.minX, pt.y - spec.rect.minY,
+        );
+      };
+      return [
+        toCanvas(0, 0),
+        toCanvas(spec.patternWidth, 0),
+        toCanvas(spec.patternWidth, spec.patternHeight),
+        toCanvas(0, spec.patternHeight),
+      ];
+    }
+    if ((data?.gradient || data?.effect || data?.stamp) && data.affine) {
+      const rect = (data.gradient ?? data.effect ?? data.stamp)?.rect;
       if (rect) {
         const m = data.affine;
         return [
@@ -6004,6 +6107,28 @@ export function App() {
             data.cutout.y,
             drag.affine0,
           );
+        } else if (data && (data.gradient || data.effect || data.stamp)) {
+          // Canvas-managed layers repaint from the record;
+          // an individual stamp paste restores its
+          // drag-start matrix first (keim 2026-12-28).
+          if (data.stamp && drag.stampPlacementIndex !== undefined) {
+            const spec = data.stamp;
+            const layerAffine = data.affine ?? {
+              a: 1, b: 0, c: 0, d: 1, e: spec.rect.minX, f: spec.rect.minY,
+            };
+            const inv = affineInvert(layerAffine);
+            if (inv) {
+              spec.placements = spec.placements.map((pl, i) =>
+                i === drag.stampPlacementIndex
+                  ? affineCompose(
+                      { a: 1, b: 0, c: 0, d: 1, e: spec.rect.minX, f: spec.rect.minY },
+                      affineCompose(inv, drag.affine0 as AffineMatrix),
+                    )
+                  : pl,
+              );
+            }
+          }
+          drawInactiveLayerData(ctx, data);
         }
       } else if (drag.snapshot) {
         ctx.drawImage(drag.snapshot, 0, 0);
@@ -7418,6 +7543,35 @@ export function App() {
         alpha: d.alpha,
         contentVersion: Math.max(d.contentVersion, 1),
       };
+      if (d.stamp) {
+        const spec = d.stamp;
+        const affine = d.affine ?? {
+          a: 1, b: 0, c: 0, d: 1, e: spec.rect.minX, f: spec.rect.minY,
+        };
+        layers.push({
+          ...base,
+          name: d.name ?? "スタンプ",
+          kind: "stamp",
+          patternId: spec.patternId,
+          patternWidth: spec.patternWidth,
+          patternHeight: spec.patternHeight,
+          color: spec.color,
+          outlineColor: spec.outlineColor,
+          size: spec.size,
+          outlineWidth: spec.outlineWidth,
+          rect: {
+            minX: spec.rect.minX - origin.x,
+            minY: spec.rect.minY - origin.y,
+            maxX: spec.rect.maxX - origin.x,
+            maxY: spec.rect.maxY - origin.y,
+          },
+          affine: { ...affine, e: affine.e - origin.x, f: affine.f - origin.y },
+          placements: spec.placements.map((m) => ({
+            ...m, e: m.e - origin.x, f: m.f - origin.y,
+          })),
+        } satisfies StampLayer);
+        continue;
+      }
       if (d.gradient) {
         const spec = d.gradient;
         const affine = d.affine ?? {

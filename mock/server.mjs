@@ -76,6 +76,10 @@ const seedDictionary = JSON.parse(
   await readFile(join(FIXTURES, "dictionary.json"), "utf8"),
 );
 const SAMPLES = ["sample-1", "sample-2", "sample-3"];
+const STAMP_DEFAULTS = [
+  "star", "heart", "circle", "square", "triangle",
+  "flower", "note", "sparkle", "arrow",
+];
 
 // --- state ---------------------------------------------------------------
 const state = {
@@ -1313,6 +1317,49 @@ const ACTIONS = {
       deleted++;
     }
     return { ok: true, deleted };
+  },
+  // Stamp patterns (keim 2026-12-28): nine bundled
+  // defaults seeded from fixtures, uploads stored.
+  listStampPatterns: async () => {
+    for (const name of STAMP_DEFAULTS) {
+      const key = `stamps/${name}.png`;
+      if (!existsSync(join(FILES, key))) {
+        await copyFixtureTo(key, key);
+      }
+    }
+    const { readdir } = await import("node:fs/promises");
+    const names = await readdir(join(FILES, "stamps")).catch(() => []);
+    const ids = names.filter((n) => n.endsWith(".png")).map((n) => n.slice(0, -4));
+    const ordered = [
+      ...STAMP_DEFAULTS.filter((n) => ids.includes(n)),
+      ...ids.filter((n) => !STAMP_DEFAULTS.includes(n)).sort(),
+    ];
+    const patterns = [];
+    for (const id of ordered) {
+      const bytes = await readFile(join(FILES, `stamps/${id}.png`)).catch(() => null);
+      const size = bytes ? imageSizeFromBytes(bytes) : null;
+      patterns.push({
+        id, name: id, imageUrl: `files/stamps/${id}.png`,
+        width: size?.w ?? 256, height: size?.h ?? 256,
+      });
+    }
+    return { patterns };
+  },
+  uploadStampPattern: async (args) => {
+    const bytes = Buffer.from(String(args.dataBase64 ?? ""), "base64");
+    if (!(bytes[0] === 0x89 && bytes[1] === 0x50)) {
+      return { ok: false, error: "スタンプパターンはPNGで指定してください。", pattern: null };
+    }
+    const id = `upload-${Date.now().toString(16)}-${Math.random().toString(36).slice(2, 8)}`;
+    await putFile(`stamps/${id}.png`, bytes);
+    const size = imageSizeFromBytes(bytes);
+    return {
+      ok: true, error: null,
+      pattern: {
+        id, name: id, imageUrl: `files/stamps/${id}.png`,
+        width: size?.w ?? 256, height: size?.h ?? 256,
+      },
+    };
   },
 };
 

@@ -295,3 +295,19 @@ export const gradientDragRef: { current: {
   } | null } = {
   current: null,
 };
+
+// Stamp layer (keim 2026-12-28): the individually selected
+// paste (layer tool tap on a stamp) whose frame handles
+// scale / rotate / move that one placement matrix, and the
+// in-progress paste drag (draw tool) spacing state.
+export const stampSelectedPlacementRef: {
+  current: { layerId: number; index: number } | null;
+} = { current: null };
+export const stampPasteRef: {
+  current: {
+    pointerId: number;
+    lastX: number;
+    lastY: number;
+    erase: boolean;
+  } | null;
+} = { current: null };

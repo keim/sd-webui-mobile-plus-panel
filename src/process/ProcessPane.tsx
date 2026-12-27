@@ -5,7 +5,7 @@
 // handlers/derived values) arrives through the ctx prop,
 // typed loosely for now and narrowed as logic moves in
 // phase 5.
-import { useState, type CSSProperties } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { HexColorPicker } from "react-colorful";
 import { DEFAULT_OUTLINE_EFFECT, DEFAULT_TEXT_OUTLINE_EFFECT, type LayerOutlineEffect } from "../outline";
 import { temperatureGains } from "../constants";
@@ -16,7 +16,15 @@ import {
   fontSizeStopsOf,
   panelLogicalSize,
   panelMaskBBox,
+  STAMP_SIZE_STOPS,
+  fontSizeStopIndex as stampSizeStopIndex,
 } from "../geometry";
+import {
+  listStampPatterns,
+  uploadStampPattern,
+} from "../manga/stampRender";
+import { fileToBase64 } from "../api";
+import type { StampPatternView } from "../types";
 import {
   BLUR_PX_LIST,
   DRAW_BRUSH_SIZES,
@@ -108,6 +116,13 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
   const [textColorTarget, setTextColorTarget] = useState<
     "text" | "stroke" | "balloon" | null
   >(null);
+  // Stamp layer (keim 2026-12-28): color popup target and
+  // the pattern list for the 2x5 pattern popup.
+  const [stampColorTarget, setStampColorTarget] = useState<
+    "stamp" | "outline"
+  >("stamp");
+  const [stampPatterns, setStampPatterns] = useState<StampPatternView[]>([]);
+  const stampUploadRef = useRef<HTMLInputElement | null>(null);
   const {
     createEditedJob,
     editorCanSaveEdited,
@@ -137,6 +152,9 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
     addEffectDrawLayer,
     updateActiveEffectLayer,
     addGradientDrawLayer,
+    addStampDrawLayer,
+    updateActiveStampLayer,
+    selectStampPattern,
     addImageDrawLayer,
     updateActiveImageLayer,
     updateActiveGradientLayer,
@@ -436,6 +454,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
   const activeEffect = activeLayerEntry?.effect ?? null;
   const activeGradient = activeLayerEntry?.gradient ?? null;
   const activeImage = activeLayerEntry?.image ?? null;
+  const activeStamp = activeLayerEntry?.stamp ?? null;
   const activePainted = activeLayerEntry?.painted ?? false;
   const activeOutline: LayerOutlineEffect = activeLayerEntry?.outline ?? {
     ...DEFAULT_OUTLINE_EFFECT,
@@ -444,7 +463,9 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
   // Layer panel rework (keim 2026-12-25): row 2 from bottom
   // is 表示/ロック/複製/統合/マスク統合/削除; row 3 switches
   // five cells by layer type. Popups stack above row 3.
-  const layerKind = activeImage
+  const layerKind = activeStamp
+    ? "stamp"
+    : activeImage
     ? "image"
     : activeText
       ? activeText.variant === "text"
@@ -455,6 +476,11 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
         : activeGradient
           ? "fill"
           : "normal";
+  useEffect(() => {
+    if (layerCellPopup === "stampPattern") {
+      void listStampPatterns().then(setStampPatterns);
+    }
+  }, [layerCellPopup]);
   const closeLayerPopups = () => {
     setBlendPopupOpen(false);
     setAlphaPopupOpen(false);
@@ -1205,7 +1231,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                             ["ノーマル", "ノーマルレイヤーを追加", () => addDrawLayer(), "M4 7h16M4 12h16M4 17h16"],
                             ["画像", "画像レイヤーを追加", () => setImageGridOpen(true), "M4 5h16v14H4zM4 16l5-5 3 3 3-3 5 5M9 9h.01"],
                             ["塗り", "塗りレイヤーを追加", () => addGradientDrawLayer(), "M4 20h16M6 16l8-11 4 5-3 6H6Z"],
-                            null,
+                            ["スタンプ", "スタンプレイヤーを追加", () => void addStampDrawLayer(), "M12 3l2.5 5.5L20 9l-4 4 1 6-5-3-5 3 1-6-4-4 5.5-.5Z"],
                             ["テキスト", "テキストレイヤーを追加", () => addTextDrawLayer("text"), "M5 5h14M12 5v14"],
                             ["吹き出し", "吹き出しレイヤーを追加", () => addTextDrawLayer("balloon"), "M21 12a8 8 0 1 1-3-6.2L21 5l-1 3.2c.6 1.1 1 2.4 1 3.8Z"],
                             ["効果線", "効果線レイヤーを追加", () => addEffectDrawLayer(), "M12 3v4M12 17v4M3 12h4M17 12h4M5.6 5.6l2.8 2.8M15.6 15.6l2.8 2.8M18.4 5.6l-2.8 2.8M8.4 15.6l-2.8 2.8"],
@@ -1388,9 +1414,9 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                               )}
                             </span>
                           )}
-                          {(layer.image || layer.text || layer.effect || layer.gradient) && (
+                          {(layer.image || layer.text || layer.effect || layer.gradient || layer.stamp) && (
                             <span
-                              data-layer-kind-badge={layer.image ? "IMG" : layer.text ? (layer.text.variant === "text" ? "TXT" : "BAL") : layer.effect ? "EFF" : "FIL"}
+                              data-layer-kind-badge={layer.stamp ? "STP" : layer.image ? "IMG" : layer.text ? (layer.text.variant === "text" ? "TXT" : "BAL") : layer.effect ? "EFF" : "FIL"}
                               aria-hidden="true"
                               style={{
                                 position: "absolute",
@@ -1404,7 +1430,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                                 color: "var(--accent-text)",
                               }}
                             >
-                              {layer.image ? "IMG" : layer.text ? (layer.text.variant === "text" ? "TXT" : "BAL") : layer.effect ? "EFF" : "FIL"}
+                              {layer.stamp ? "STP" : layer.image ? "IMG" : layer.text ? (layer.text.variant === "text" ? "TXT" : "BAL") : layer.effect ? "EFF" : "FIL"}
                             </span>
                           )}
                         </button>
@@ -2871,6 +2897,112 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                     />
                   </div>
                 )}
+
+                {layerCellPopup === "stampColor" && activeStamp && (
+                  <div className="absolute z-30 border border-[var(--border)] bg-[var(--surface)] px-2 py-1" role="group" aria-label="スタンプ色の選択" style={{ bottom: "11.25rem", left: 0, width: "calc(100% * 5 / 6)" }}>
+                    <div className="mb-1 grid grid-cols-2 gap-1">
+                      <button type="button" aria-label="スタンプ色" aria-pressed={stampColorTarget === "stamp"} onClick={() => setStampColorTarget("stamp")} className="flex items-center justify-center gap-1 border border-[var(--border)] px-1 text-xs font-semibold" style={{ minHeight: "2.25rem", backgroundColor: stampColorTarget === "stamp" ? "var(--surface-alt)" : undefined }}>
+                        スタンプ色
+                        <span aria-hidden="true" className="block h-5 w-8 border border-[var(--border)]" style={{ backgroundColor: activeStamp.color }} />
+                      </button>
+                      <button type="button" aria-label="輪郭線色" aria-pressed={stampColorTarget === "outline"} onClick={() => setStampColorTarget("outline")} className="flex items-center justify-center gap-1 border border-[var(--border)] px-1 text-xs font-semibold" style={{ minHeight: "2.25rem", backgroundColor: stampColorTarget === "outline" ? "var(--surface-alt)" : undefined }}>
+                        輪郭線色
+                        <span aria-hidden="true" className="block h-5 w-8 border border-[var(--border)]" style={{ backgroundColor: activeStamp.outlineColor }} />
+                      </button>
+                    </div>
+                    <HexColorPicker
+                      color={stampColorTarget === "stamp" ? activeStamp.color : activeStamp.outlineColor}
+                      onChange={(color) =>
+                        updateActiveStampLayer(
+                          stampColorTarget === "stamp" ? { color } : { outlineColor: color },
+                        )
+                      }
+                      style={{ width: "100%", height: 140 }}
+                    />
+                  </div>
+                )}
+                {layerCellPopup === "stampSize" && activeStamp && (
+                  <div className="absolute z-30 border border-[var(--border)] bg-[var(--surface)] px-2 py-1" role="group" aria-label="スタンプサイズの調整" style={{ bottom: "11.25rem", left: 0, width: "calc(100% * 5 / 6)" }}>
+                    <div className="grid gap-1">
+                      <div className="grid items-center gap-1" style={{ gridTemplateColumns: "5.5rem 1fr" }}>
+                        <span className="text-xs font-semibold">サイズ {activeStamp.size}px</span>
+                        <input
+                          type="range" min={0} max={STAMP_SIZE_STOPS.length - 1} step={1}
+                          aria-label="スタンプサイズ"
+                          value={stampSizeStopIndex(STAMP_SIZE_STOPS, activeStamp.size)}
+                          onChange={(e) => updateActiveStampLayer({ size: STAMP_SIZE_STOPS[Number(e.target.value)] as number })}
+                          className="w-full"
+                          style={{ height: "1.25rem", minHeight: "1.25rem", padding: 0, margin: 0 }}
+                        />
+                      </div>
+                      <div className="grid items-center gap-1" style={{ gridTemplateColumns: "5.5rem 1fr" }}>
+                        <span className="text-xs font-semibold">輪郭太さ {activeStamp.outlineWidth}px</span>
+                        <input
+                          type="range" min={0} max={40} step={2}
+                          aria-label="スタンプ輪郭太さ"
+                          value={activeStamp.outlineWidth}
+                          onChange={(e) => updateActiveStampLayer({ outlineWidth: Number(e.target.value) })}
+                          className="w-full"
+                          style={{ height: "1.25rem", minHeight: "1.25rem", padding: 0, margin: 0 }}
+                        />
+                      </div>
+                    </div>
+                  </div>
+                )}
+                {layerCellPopup === "stampPattern" && activeStamp && (
+                  <div className="absolute z-30 border border-[var(--border)] bg-[var(--surface)] px-2 py-1" role="group" aria-label="スタンプパターンの選択" style={{ bottom: "11.25rem", left: 0, width: "calc(100% * 5 / 6)" }}>
+                    <div className="grid grid-cols-5 gap-1" style={{ maxHeight: "40vh", overflowY: "auto" }}>
+                      {stampPatterns.map((pattern) => (
+                        <button
+                          key={pattern.id}
+                          type="button"
+                          aria-label={`スタンプパターン ${pattern.name}`}
+                          aria-pressed={activeStamp.patternId === pattern.id}
+                          onClick={() => void selectStampPattern(pattern)}
+                          className="flex items-center justify-center p-1"
+                          style={{
+                            minHeight: "3.25rem",
+                            backgroundColor: "#000000",
+                            outline: activeStamp.patternId === pattern.id ? "3px solid var(--accent)" : undefined,
+                            outlineOffset: "-3px",
+                          }}
+                        >
+                          <img src={pattern.imageUrl} alt="" draggable={false} style={{ width: "2.5rem", height: "2.5rem", objectFit: "contain" }} />
+                        </button>
+                      ))}
+                      <button
+                        type="button"
+                        aria-label="スタンプパターンをアップロード"
+                        onClick={() => stampUploadRef.current?.click()}
+                        className="flex flex-col items-center justify-center gap-0.5 p-1 text-[10px] font-semibold text-white"
+                        style={{ minHeight: "3.25rem", backgroundColor: "#000000" }}
+                      >
+                        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 16V4M6 10l6-6 6 6M4 20h16" /></svg>
+                        upload
+                      </button>
+                    </div>
+                    <input
+                      ref={stampUploadRef}
+                      type="file"
+                      accept="image/png"
+                      aria-label="スタンプパターンのPNG"
+                      className="hidden"
+                      onChange={(e) => {
+                        const file = e.target.files?.[0];
+                        e.target.value = "";
+                        if (!file) return;
+                        void (async () => {
+                          const { dataBase64 } = await fileToBase64(file);
+                          const pattern = await uploadStampPattern(dataBase64, file.name);
+                          if (pattern) {
+                            setStampPatterns(await listStampPatterns(true));
+                            await selectStampPattern(pattern);
+                          }
+                        })();
+                      }}
+                    />
+                  </div>
+                )}
                 {/* Row 3: five cells by layer type. */}
                 <div
                   className="absolute z-20 grid border-y border-r border-[var(--border)] bg-[var(--surface)]"
@@ -3044,6 +3176,23 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                           });
                         },
                       )}
+                    </>
+                  )}
+
+                  {layerKind === "stamp" && activeStamp && (
+                    <>
+                      {blendCell()}
+                      {alphaCell()}
+                      {layerCell("色", "", "スタンプの色", () => toggleLayerCellPopup("stampColor"), {
+                        pressed: layerCellPopup === "stampColor",
+                        swatch: activeStamp.color,
+                      })}
+                      {layerCell("サイズ", `${activeStamp.size}px`, "スタンプのサイズ", () => toggleLayerCellPopup("stampSize"), {
+                        pressed: layerCellPopup === "stampSize",
+                      })}
+                      {layerCell("パターン", activeStamp.patternId, "スタンプのパターン", () => toggleLayerCellPopup("stampPattern"), {
+                        pressed: layerCellPopup === "stampPattern",
+                      })}
                     </>
                   )}
                 </div>

@@ -388,6 +388,45 @@ describe("layer affine complete reproduction (keim 2026-12-26)", () => {
   });
 });
 
+describe("stamp layer (keim 2026-12-28)", () => {
+  it("placements/color/size round-trip; patternUrl and outline never stored", () => {
+    const ids = seqIds();
+    const doc = createDocument("t", ids, 0, { width: 800, height: 1000, template: "none" });
+    const page = doc.pages[0]!;
+    const placement = { a: 0.25, b: 0, c: 0, d: 0.25, e: 100, f: 120 };
+    const stamp = {
+      id: "layer-stamp", name: "スタンプ", visible: true, locked: false,
+      blend: "source-over" as const, alpha: 100, contentVersion: 1,
+      kind: "stamp" as const,
+      patternId: "star", patternWidth: 256, patternHeight: 256,
+      color: "#ff0000", outlineColor: "#ffffff",
+      size: 60, outlineWidth: 4,
+      rect: { x: 100, y: 120, width: 64, height: 64 },
+      affine: { a: 1, b: 0, c: 0, d: 1, e: 100, f: 120 },
+      placements: [placement],
+    };
+    const withLayers = {
+      ...doc,
+      pages: [{ ...page, panels: page.panels.map((pn, i) =>
+        i === 0 ? { ...pn, layers: [stamp] } : pn) }],
+    };
+    const stored = stripDerivableDocument(withLayers);
+    const layer = stored.pages[0]!.panels[0]!.layers[0] as unknown as Record<string, unknown>;
+    expect(layer.kind).toBe("stamp");
+    expect(layer.patternId).toBe("star");
+    expect(layer.placements).toEqual([placement]);
+    expect(layer).not.toHaveProperty("patternUrl");
+    expect(layer).not.toHaveProperty("outline");
+    const back = expandStoredDocument(stored).pages[0]!.panels[0]!.layers[0]!;
+    expect(back).toMatchObject({
+      kind: "stamp", patternId: "star", color: "#ff0000",
+      outlineColor: "#ffffff", size: 60, outlineWidth: 4,
+      placements: [placement],
+    });
+    expect("outline" in back).toBe(false);
+  });
+});
+
 describe("panel collection edits", () => {
   it("add / remove / hit-test topmost", () => {
     const ids = seqIds();

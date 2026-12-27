@@ -268,6 +268,14 @@ export interface SaveImageResponse {
   pageId?: string;
 }
 
+export type StampPatternView = {
+  id: string;
+  name: string;
+  imageUrl: string;
+  width: number;
+  height: number;
+};
+
 export interface Actions {
   getWordDictionary: {
     request: Record<string, never>;
@@ -602,6 +610,22 @@ export interface Actions {
         fileName: string;
         sizeKB: number;
       }[];
+    };
+  };
+  // Stamp patterns (keim 2026-12-28): white single-color
+  // alpha PNGs kept on the server under files/stamps/.
+  // The nine bundled defaults are seeded there on first
+  // list; uploads add more.
+  listStampPatterns: {
+    request: Record<string, never>;
+    response: { patterns: StampPatternView[] };
+  };
+  uploadStampPattern: {
+    request: { dataBase64: string; fileName?: string };
+    response: {
+      ok: boolean;
+      error: string | null;
+      pattern: StampPatternView | null;
     };
   };
   startCivitaiImport: {

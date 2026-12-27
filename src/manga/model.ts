@@ -41,6 +41,7 @@ import {
   type BalloonSpec,
   type DrawEffectSpec,
   type DrawGradientSpec,
+  type DrawStampSpec,
   type FillType,
   type TextAlign,
   type DrawBBox,
@@ -393,7 +394,7 @@ export type ImageLayer = LayerBase & {
   tile?: boolean;
 };
 
-export type { BalloonSpec, DrawEffectSpec, DrawGradientSpec, FillType, TextAlign, TextLayerParams, TextLayerVariant };
+export type { BalloonSpec, DrawEffectSpec, DrawGradientSpec, DrawStampSpec, FillType, TextAlign, TextLayerParams, TextLayerVariant };
 export { DEFAULT_BALLOON_OUTLINE_EFFECT, DEFAULT_TEXT_OUTLINE_EFFECT };
 
 
@@ -599,7 +600,45 @@ export function withWhiteUnderlay(
   return [createWhiteGradientLayer(pageWidth, pageHeight, idGen), ...layers];
 }
 
-export type Layer = ImageLayer | TextLayer | EffectLinesLayer | GradientLayer;
+// Stamp layer (keim 2026-12-28): parameters only, like
+// effect / fill. The pattern is a white single-color alpha
+// PNG kept on the server (files/stamps/<patternId>.png);
+// each paste is an affine matrix in `placements` (pattern
+// pixels -> spec coordinates) carrying its own scale /
+// rotation. The stamp color multiplies over the pattern;
+// the outline is the layer outline fixed outside (width 0
+// = none). `rect` is the placements bbox; `affine` maps
+// rect-local to page coordinates.
+export type StampLayer = LayerBase & {
+  kind: "stamp";
+  patternId: string;
+  patternWidth: number;
+  patternHeight: number;
+  color: string;
+  outlineColor: string;
+  size: number;
+  outlineWidth: number;
+  rect: DrawBBox;
+  affine: AffineMatrix;
+  placements: AffineMatrix[];
+};
+
+export function stampSpecOf(layer: StampLayer): DrawStampSpec {
+  return {
+    patternId: layer.patternId,
+    patternUrl: null,
+    patternWidth: layer.patternWidth,
+    patternHeight: layer.patternHeight,
+    color: layer.color,
+    outlineColor: layer.outlineColor,
+    size: layer.size,
+    outlineWidth: layer.outlineWidth,
+    rect: layer.rect,
+    placements: layer.placements,
+  };
+}
+
+export type Layer = ImageLayer | TextLayer | EffectLinesLayer | GradientLayer | StampLayer;
 
 // --- id generation -------------------------------------------------
 // Injectable so unit tests (and later the generation-JSON
@@ -928,6 +967,15 @@ export function expandStoredDocument(doc: MangaDocument): MangaDocument {
       contentVersion: raw.contentVersion ?? 1,
     };
     const filled = { ...raw, ...base } as Layer;
+    if (filled.kind === "stamp") {
+      const { outline: _dropped, ...rest } = filled as Layer &
+        Record<string, unknown>;
+      return {
+        ...rest,
+        placements: filled.placements ?? [],
+        affine: filled.affine ?? defaultLayerAffine(filled.rect),
+      } as Layer;
+    }
     if (filled.kind === "gradient" || filled.kind === "effect_lines") {
       // No outline parameter on these kinds (keim
       // 2026-12-27 per-kind outline).
@@ -1043,6 +1091,7 @@ export function stripDerivableDocument(doc: MangaDocument): MangaDocument {
     if (
       (layer.kind === "text" ||
         layer.kind === "effect_lines" ||
+        layer.kind === "stamp" ||
         layer.kind === "gradient") &&
       layer.affine &&
       isDefaultLayerAffine(layer.affine, layer.rect)
@@ -1105,6 +1154,11 @@ export function stripDerivableDocument(doc: MangaDocument): MangaDocument {
       delete l.outline;
       if ((layer.fillType ?? "horizontal") === "horizontal")
         delete l.fillType;
+    } else if (layer.kind === "stamp") {
+      delete l.outline;
+      // The pattern URL is derivable from patternId
+      // (files/stamps/<id>.png); never stored.
+      delete l.patternUrl;
     }
   };
   for (const page of clone.pages) {
@@ -1173,6 +1227,7 @@ export function translateLayer(layer: Layer, dx: number, dy: number): Layer {
       return { ...layer, affine: translateAffine(layer.affine, dx, dy) };
     case "text":
     case "gradient":
+    case "stamp":
     case "effect_lines":
       // Placement rides on the affine; rect / center / tail
       // stay in spec coordinates (keim 2026-12-26).

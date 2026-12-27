@@ -55,6 +55,10 @@ import {
   panelBBoxRect,
   LAYER_HIT_TEST,
   drawLayerKindOf,
+  stampPlacementsBBox,
+  DEFAULT_STAMP_SIZE,
+  DEFAULT_STAMP_OUTLINE_WIDTH,
+  type DrawStampSpec,
 } from "../geometry";
 import {
   DENOISE_STEPS,
@@ -87,10 +91,17 @@ import {
 import { renderTextBitmap, textBitmapBBox } from "../manga/textRender";
 import { paintEffectLines } from "../manga/effectRender";
 import { paintGradient } from "../manga/gradientRender";
+import {
+  ensureStampPatternImage,
+  listStampPatterns,
+  paintStampLayer,
+  stampLayerBBox,
+} from "../manga/stampRender";
 import { coverAffine, DEFAULT_EFFECT_SPEC } from "../manga/model";
 import type { ImageCandidate } from "../ImageCandidateGrid";
 import { DEFAULT_BALLOON_PARAMS, DEFAULT_TEXT_PARAMS } from "../manga/model";
 import type { DrawEffectSpec, DrawGradientSpec, DrawTextSpec, TextLayerVariant } from "../geometry";
+import type { StampPatternView } from "../types";
 import {
   cropClosedRef,
   cropDragRef,
@@ -146,6 +157,8 @@ import {
   processTapDoneRef,
   processTapRef,
   processTapTimerRef,
+  stampSelectedPlacementRef,
+  stampPasteRef,
 } from "./refs";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -509,6 +522,7 @@ function updateOutlineEffect(patch: Partial<LayerOutlineEffect>) {
       data.locked ||
       data.gradient ||
       data.effect ||
+      data.stamp ||
       data.text ||
       data.image
     )
@@ -545,12 +559,12 @@ function updateOutlineEffect(patch: Partial<LayerOutlineEffect>) {
 
 function rasterizeActiveCutout() {
     const data = drawLayerDataRef.current.get(drawActiveLayerRef.current);
-    if (!data?.cutout && !data?.gradient && !data?.effect) return;
+    if (!data?.cutout && !data?.gradient && !data?.effect && !data?.stamp) return;
     // Balloon / text outline is baked into the bitmap and
     // image / effect / fill have none: the rasterized normal
     // layer starts with no outline parameter. A normal
     // cutout keeps its outline (still parametric).
-    if (data.text || data.image || data.gradient || data.effect)
+    if (data.text || data.image || data.gradient || data.effect || data.stamp)
       data.outline = null;
     data.cutout = null;
     data.affine = null;
@@ -560,6 +574,7 @@ function rasterizeActiveCutout() {
     data.text = null;
     data.effect = null;
     data.gradient = null;
+    data.stamp = null;
     // Image layer pixel edit: flip / tiling are already
     // baked into the live canvas; it becomes a normal layer.
     data.image = null;
@@ -629,6 +644,7 @@ function installTextBitmap(id: number, spec: DrawTextSpec, keepDelta = true) {
   data.text = spec;
   data.gradient = null;
   data.effect = null;
+  data.stamp = null;
   data.image = null;
   // Outline lives in the spec, baked into the bitmap
   // (keim 2026-12-27); the record outline is normal-only.
@@ -751,6 +767,7 @@ function installEffectLayer(id: number, spec: DrawEffectSpec, keepDelta = true) 
   data.effect = spec;
   data.text = null;
   data.gradient = null;
+  data.stamp = null;
   data.image = null;
   data.stored = null;
   data.cutout = null;
@@ -835,6 +852,7 @@ function installGradientLayer(id: number, spec: DrawGradientSpec, keepDelta = tr
   data.gradient = spec;
   data.text = null;
   data.effect = null;
+  data.stamp = null;
   data.image = null;
   data.stored = null;
   data.cutout = null;
@@ -980,6 +998,305 @@ function updateActiveGradientLayer(patch: Partial<DrawGradientSpec>) {
   drawThumbsRef.current.set(id, makeDrawThumb());
   syncDrawLayerUI();
   rebuildDrawComposites();
+}
+
+
+// Stamp layer (keim 2026-12-28): canvas-managed like
+// effect / fill. The spec holds the pattern reference,
+// colors, paste size, outline width and one affine matrix
+// per paste (pattern pixels -> spec coordinates); the
+// record affine maps rect-local to canvas coordinates.
+// Pasting happens with the draw tool while the stamp layer
+// is active (tap = one, drag = spaced repeats; the eraser
+// deletes pastes it touches). In the layer tool a tap on a
+// paste selects it and the frame handles transform that
+// one matrix; elsewhere the whole layer transforms.
+function installStampLayer(id: number, spec: DrawStampSpec, keepDelta = true) {
+  const data = drawLayerDataRef.current.get(id);
+  if (!data) return;
+  const old = data.affine;
+  const affine =
+    keepDelta && old
+      ? old
+      : { a: 1, b: 0, c: 0, d: 1, e: spec.rect.minX, f: spec.rect.minY };
+  data.stamp = spec;
+  data.text = null;
+  data.effect = null;
+  data.gradient = null;
+  data.image = null;
+  data.stored = null;
+  data.cutout = null;
+  data.affine = affine;
+  data.bbox = stampLayerBBox(spec, affine) ?? {
+    minX: spec.rect.minX, minY: spec.rect.minY,
+    maxX: spec.rect.maxX, maxY: spec.rect.maxY,
+  };
+  data.painted = spec.placements.length > 0;
+  data.contentVersion++;
+  invalidateOutline(id);
+}
+
+// Recompute spec.rect from the placements, adjusting the
+// layer affine so existing pastes do not move on canvas
+// (paint invariant: affine * (p - rect.min) is fixed).
+function syncStampRect(id: number) {
+  const data = drawLayerDataRef.current.get(id);
+  if (!data?.stamp) return;
+  const spec = data.stamp;
+  const bb = stampPlacementsBBox(spec);
+  if (!bb) return;
+  const oldRect = spec.rect;
+  if (
+    bb.minX === oldRect.minX && bb.minY === oldRect.minY &&
+    bb.maxX === oldRect.maxX && bb.maxY === oldRect.maxY
+  ) return;
+  const a = data.affine;
+  if (a) {
+    const dx = bb.minX - oldRect.minX;
+    const dy = bb.minY - oldRect.minY;
+    data.affine = {
+      ...a,
+      e: a.e + a.a * dx + a.c * dy,
+      f: a.f + a.b * dx + a.d * dy,
+    };
+  }
+  spec.rect = bb;
+  data.bbox = stampLayerBBox(spec, data.affine) ?? bb;
+}
+
+async function addStampDrawLayer() {
+  const order = drawLayerOrderRef.current;
+  if (order.length >= DRAW_LAYER_MAX) return;
+  const patterns = await listStampPatterns();
+  const pattern = patterns[0];
+  if (!pattern) return;
+  await ensureStampPatternImage(pattern.id);
+  if (order.length >= DRAW_LAYER_MAX) return;
+  if (drawDrawingRef.current) cancelDrawStrokeForPinch();
+  stashActiveDrawLayer();
+  const id = drawLayerSeqRef.current++;
+  const ai = order.indexOf(drawActiveLayerRef.current);
+  order.splice(ai + 1, 0, id);
+  const bb = drawNatural
+    ? panelMaskBBox(panelMask, drawNatural, panelOriginRef.current)
+    : null;
+  const rect = bb ?? { minX: 0, minY: 0, maxX: 800, maxY: 800 };
+  const spec: DrawStampSpec = {
+    patternId: pattern.id,
+    patternUrl: pattern.imageUrl,
+    patternWidth: pattern.width,
+    patternHeight: pattern.height,
+    color: drawColor,
+    outlineColor: "#ffffff",
+    size: DEFAULT_STAMP_SIZE,
+    outlineWidth: DEFAULT_STAMP_OUTLINE_WIDTH,
+    rect,
+    placements: [],
+  };
+  drawLayerDataRef.current.set(id, {
+    name: "スタンプ",
+    stored: null,
+    cutout: null,
+    bbox: null,
+    painted: false,
+    visible: true,
+    blend: "source-over",
+    alpha: 100,
+    contentVersion: 0,
+    text: null,
+    effect: null,
+    gradient: null,
+    stamp: null,
+  });
+  installStampLayer(id, spec, false);
+  drawThumbsRef.current.set(id, null);
+  drawActiveLayerRef.current = id;
+  stampSelectedPlacementRef.current = null;
+  markProcessModified();
+  loadDrawLayerToCanvas(id);
+  setDrawPainted(anyDrawLayerPainted());
+  syncDrawLayerUI();
+  rebuildDrawComposites();
+}
+
+function updateActiveStampLayer(patch: Partial<DrawStampSpec>) {
+  const id = drawActiveLayerRef.current;
+  const data = drawLayerDataRef.current.get(id);
+  if (!data?.stamp || data.locked) return;
+  const spec: DrawStampSpec = { ...data.stamp, ...patch };
+  // A size change also rescales the individually selected
+  // paste about its center (keim 2026-12-28 judgment);
+  // other pastes keep their matrices.
+  const sel = stampSelectedPlacementRef.current;
+  if (
+    patch.size !== undefined &&
+    sel?.layerId === id &&
+    spec.placements[sel.index]
+  ) {
+    const m = spec.placements[sel.index] as AffineMatrix;
+    const curW = Math.hypot(m.a, m.b) * spec.patternWidth;
+    if (curW > 0) {
+      const f = patch.size / curW;
+      const center = affineApply(
+        m, spec.patternWidth / 2, spec.patternHeight / 2,
+      );
+      const scaled: AffineMatrix = {
+        a: m.a * f, b: m.b * f, c: m.c * f, d: m.d * f,
+        e: center.x - (m.a * f * spec.patternWidth / 2 + m.c * f * spec.patternHeight / 2),
+        f: center.y - (m.b * f * spec.patternWidth / 2 + m.d * f * spec.patternHeight / 2),
+      };
+      spec.placements = spec.placements.map((p, i) =>
+        i === sel.index ? scaled : p,
+      );
+    }
+  }
+  installStampLayer(id, spec);
+  syncStampRect(id);
+  markProcessModified();
+  loadDrawLayerToCanvas(id);
+  drawThumbsRef.current.set(id, makeDrawThumb());
+  syncDrawLayerUI();
+  rebuildDrawComposites();
+}
+
+async function selectStampPattern(pattern: StampPatternView) {
+  await ensureStampPatternImage(pattern.id);
+  updateActiveStampLayer({
+    patternId: pattern.id,
+    patternUrl: pattern.imageUrl,
+    patternWidth: pattern.width,
+    patternHeight: pattern.height,
+  });
+}
+
+// Paste one stamp centered at a canvas point. The matrix
+// is built in canvas space (paste width = spec.size, no
+// rotation) and converted into spec coordinates through
+// the inverse layer placement, so pasting onto a moved /
+// scaled / rotated stamp layer still lands upright at the
+// tapped size.
+function pasteStampAt(point: { x: number; y: number }) {
+  const id = drawActiveLayerRef.current;
+  const data = drawLayerDataRef.current.get(id);
+  if (!data?.stamp || data.locked) return;
+  const spec = data.stamp;
+  const s = spec.size / Math.max(1, spec.patternWidth);
+  const canvasM: AffineMatrix = {
+    a: s, b: 0, c: 0, d: s,
+    e: point.x - (spec.size / 2),
+    f: point.y - (spec.patternHeight * s) / 2,
+  };
+  const affine = data.affine ?? {
+    a: 1, b: 0, c: 0, d: 1, e: spec.rect.minX, f: spec.rect.minY,
+  };
+  const inv = affineInvert(affine);
+  if (!inv) return;
+  const specM = affineCompose(
+    { a: 1, b: 0, c: 0, d: 1, e: spec.rect.minX, f: spec.rect.minY },
+    affineCompose(inv, canvasM),
+  );
+  spec.placements = [...spec.placements, specM];
+  stampSelectedPlacementRef.current = {
+    layerId: id, index: spec.placements.length - 1,
+  };
+  data.painted = true;
+  data.contentVersion++;
+  syncStampRect(id);
+  markProcessModified();
+  loadDrawLayerToCanvas(id);
+  drawBBoxRef.current = data.bbox;
+  renderDrawBBoxOverlay();
+}
+
+// Eraser on a stamp layer deletes the pastes it touches
+// (point inside the paste's pattern rect).
+function eraseStampsAt(point: { x: number; y: number }) {
+  const id = drawActiveLayerRef.current;
+  const data = drawLayerDataRef.current.get(id);
+  if (!data?.stamp || data.locked) return;
+  const spec = data.stamp;
+  const affine = data.affine ?? {
+    a: 1, b: 0, c: 0, d: 1, e: spec.rect.minX, f: spec.rect.minY,
+  };
+  const inv = affineInvert(affine);
+  if (!inv) return;
+  const local = affineApply(inv, point.x, point.y);
+  const specPoint = {
+    x: local.x + spec.rect.minX,
+    y: local.y + spec.rect.minY,
+  };
+  const kept = spec.placements.filter((m) => {
+    const minv = affineInvert(m);
+    if (!minv) return true;
+    const p = affineApply(minv, specPoint.x, specPoint.y);
+    return !(
+      p.x >= 0 && p.y >= 0 &&
+      p.x <= spec.patternWidth && p.y <= spec.patternHeight
+    );
+  });
+  if (kept.length === spec.placements.length) return;
+  spec.placements = kept;
+  stampSelectedPlacementRef.current = null;
+  data.painted = kept.length > 0;
+  data.contentVersion++;
+  syncStampRect(id);
+  markProcessModified();
+  loadDrawLayerToCanvas(id);
+  drawBBoxRef.current = data.bbox;
+  renderDrawBBoxOverlay();
+}
+
+// Topmost paste index at a canvas point, or -1.
+function stampPlacementAt(
+  data: DrawLayerData,
+  point: { x: number; y: number },
+): number {
+  const spec = data.stamp;
+  if (!spec) return -1;
+  const affine = data.affine ?? {
+    a: 1, b: 0, c: 0, d: 1, e: spec.rect.minX, f: spec.rect.minY,
+  };
+  const inv = affineInvert(affine);
+  if (!inv) return -1;
+  const local = affineApply(inv, point.x, point.y);
+  const specPoint = {
+    x: local.x + spec.rect.minX,
+    y: local.y + spec.rect.minY,
+  };
+  for (let i = spec.placements.length - 1; i >= 0; i--) {
+    const minv = affineInvert(spec.placements[i] as AffineMatrix);
+    if (!minv) continue;
+    const p = affineApply(minv, specPoint.x, specPoint.y);
+    if (
+      p.x >= 0 && p.y >= 0 &&
+      p.x <= spec.patternWidth && p.y <= spec.patternHeight
+    )
+      return i;
+  }
+  return -1;
+}
+
+// A placement's frame quad in canvas coordinates.
+function stampPlacementQuad(
+  data: DrawLayerData,
+  index: number,
+): LayerQuad | null {
+  const spec = data.stamp;
+  const m = spec?.placements[index];
+  if (!spec || !m) return null;
+  const affine = data.affine ?? {
+    a: 1, b: 0, c: 0, d: 1, e: spec.rect.minX, f: spec.rect.minY,
+  };
+  const toCanvas = (x: number, y: number) => {
+    const p = affineApply(m, x, y);
+    return affineApply(affine, p.x - spec.rect.minX, p.y - spec.rect.minY);
+  };
+  return [
+    toCanvas(0, 0),
+    toCanvas(spec.patternWidth, 0),
+    toCanvas(spec.patternWidth, spec.patternHeight),
+    toCanvas(0, spec.patternHeight),
+  ];
 }
 
 // Image-layer flip / tiling update (keim 2026-12-26,
@@ -1237,6 +1554,7 @@ function duplicateDrawLayer() {
       text: src.text ? (JSON.parse(JSON.stringify(src.text)) as DrawTextSpec) : null,
       effect: src.effect ? (JSON.parse(JSON.stringify(src.effect)) as DrawEffectSpec) : null,
       gradient: src.gradient ? (JSON.parse(JSON.stringify(src.gradient)) as DrawGradientSpec) : null,
+      stamp: src.stamp ? (JSON.parse(JSON.stringify(src.stamp)) as DrawStampSpec) : null,
       image: src.image ? (JSON.parse(JSON.stringify(src.image)) as DrawImageSpec) : null,
       affine: src.affine ? { ...src.affine } : null,
       mangaPlaced: src.mangaPlaced ?? false,
@@ -1330,6 +1648,7 @@ function mergeDrawLayerDown() {
     below.text = null;
     below.effect = null;
     below.gradient = null;
+    below.stamp = null;
     below.image = null;
     below.bbox = bbox;
     below.painted = below.painted || activePainted;
@@ -1617,7 +1936,7 @@ function armCropDrag(drag: CropDragState): boolean {
     if (!canvas) return false;
     if (!drag.affine0) {
       const data = drawLayerDataRef.current.get(drawActiveLayerRef.current);
-      if (data && (data.gradient || data.effect) && data.affine) {
+      if (data && (data.gradient || data.effect || data.stamp) && data.affine) {
         // Canvas-managed layer: placement is the affine
         // alone; the drag repaints directly through it.
         drag.affine0 = { ...data.affine };
@@ -1813,11 +2132,32 @@ function applyCropDrag(
       const data = drawLayerDataRef.current.get(drawActiveLayerRef.current);
       if (!data) return;
       const live = affineCompose(m, drag.affine0);
-      if (data.gradient || data.effect) {
+      if (data.gradient || data.effect || data.stamp) {
         // Direct repaint through the live affine each move.
         drag.affine = live;
-        if (data.gradient) paintGradient(ctx, data.gradient, live);
+        if (drag.stampPlacementIndex !== undefined && data.stamp) {
+          // Individual paste transform: live is the
+          // placement matrix in canvas space; convert back
+          // into spec coordinates and repaint the layer.
+          const spec = data.stamp;
+          const layerAffine = data.affine ?? {
+            a: 1, b: 0, c: 0, d: 1, e: spec.rect.minX, f: spec.rect.minY,
+          };
+          const inv = affineInvert(layerAffine);
+          if (inv) {
+            spec.placements = spec.placements.map((pl, i) =>
+              i === drag.stampPlacementIndex
+                ? affineCompose(
+                    { a: 1, b: 0, c: 0, d: 1, e: spec.rect.minX, f: spec.rect.minY },
+                    affineCompose(inv, live),
+                  )
+                : pl,
+            );
+          }
+          paintStampLayer(ctx, spec, layerAffine);
+        } else if (data.gradient) paintGradient(ctx, data.gradient, live);
         else if (data.effect) paintEffectLines(ctx, data.effect, live);
+        else if (data.stamp) paintStampLayer(ctx, data.stamp, live);
         drawBBoxRef.current = quadBBox(quad);
         renderDrawBBoxOverlay();
         return;
@@ -1953,7 +2293,7 @@ function pickTopDrawLayerAt(point: { x: number; y: number }): number | null {
       // inside the placed rect, active layer included.
       const fullHit = LAYER_HIT_TEST[drawLayerKindOf(data)] === "full";
       const fullRect = fullHit
-        ? (data.effect?.rect ?? data.gradient?.rect ?? null)
+        ? (data.effect?.rect ?? data.gradient?.rect ?? data.stamp?.rect ?? null)
         : null;
       if (fullHit && !fullRect && data.cutout) {
         // Bitmap-backed full-hit kind (plain text, keim
@@ -2125,6 +2465,78 @@ function onCropPointerDown(e: ReactPointerEvent<HTMLElement>) {
         }
         return false;
       };
+      // Stamp layer (keim 2026-12-28): a press on a paste
+      // selects that paste and drags it individually; its
+      // frame handles scale / rotate the one matrix. A
+      // press elsewhere clears the paste selection and
+      // falls through to the whole-layer handling.
+      const stampArm = (
+        kind: CropDragState["kind"],
+        index: number,
+      ): boolean => {
+        const data = drawLayerDataRef.current.get(
+          drawActiveLayerRef.current,
+        );
+        if (!data?.stamp) return false;
+        const quad = stampPlacementQuad(data, index);
+        const m = data.stamp.placements[index];
+        if (!quad || !m) return false;
+        const layerAffine = data.affine ?? {
+          a: 1, b: 0, c: 0, d: 1,
+          e: data.stamp.rect.minX, f: data.stamp.rect.minY,
+        };
+        const canvasM = affineCompose(
+          layerAffine,
+          affineCompose(
+            { a: 1, b: 0, c: 0, d: 1, e: -data.stamp.rect.minX, f: -data.stamp.rect.minY },
+            m,
+          ),
+        );
+        const drag: CropDragState = {
+          pointerId: e.pointerId,
+          kind,
+          start: { x: point.x, y: point.y },
+          bbox0: quadBBox(quad),
+          snapshot: null,
+          region: null,
+          active: false,
+          quad0: quad,
+          quad,
+          affine0: canvasM,
+          affine: canvasM,
+          stampPlacementIndex: index,
+        };
+        if (kind === "move") {
+          cropDragRef.current = drag;
+          return true;
+        }
+        if (armCropDrag(drag)) {
+          cropDragRef.current = drag;
+          return true;
+        }
+        return false;
+      };
+      const activeStampData = drawLayerDataRef.current.get(
+        drawActiveLayerRef.current,
+      );
+      if (activeStampData?.stamp && !activeLayerLocked()) {
+        const sel = stampSelectedPlacementRef.current;
+        if (sel?.layerId === drawActiveLayerRef.current) {
+          const quad = stampPlacementQuad(activeStampData, sel.index);
+          const kind = quad ? handleAt(quad) : null;
+          if (kind && kind !== "move" && stampArm(kind, sel.index)) return;
+        }
+        const hit = stampPlacementAt(activeStampData, point);
+        if (hit >= 0) {
+          stampSelectedPlacementRef.current = {
+            layerId: drawActiveLayerRef.current, index: hit,
+          };
+          renderDrawBBoxOverlay();
+          if (stampArm("move", hit)) return;
+        } else {
+          stampSelectedPlacementRef.current = null;
+        }
+      }
       const bboxBefore = drawBBoxRef.current;
       const frameBefore = activeLayerFrameQuad();
       if (bboxBefore && frameBefore && !activeLayerLocked()) {
@@ -2404,8 +2816,15 @@ function onCropPointerUp(e: ReactPointerEvent<HTMLElement>) {
             drawActiveLayerRef.current,
           );
           if (data?.cutout) data.cutout.affine = drag.affine;
-          else if (data && (data.gradient || data.effect))
+          else if (
+            data && (data.gradient || data.effect || data.stamp) &&
+            drag.stampPlacementIndex === undefined
+          )
             data.affine = drag.affine;
+          if (data?.stamp && drag.stampPlacementIndex !== undefined) {
+            syncStampRect(drawActiveLayerRef.current);
+            drawBBoxRef.current = data.bbox;
+          }
         }
         noteActiveDrawLayerPainted();
         renderDrawBBoxOverlay();
@@ -3651,6 +4070,7 @@ function confirmGradient() {
       data.text = null;
       data.effect = null;
       data.gradient = null;
+      data.stamp = null;
       data.image = null;
       data.affine = null;
     }
@@ -4430,6 +4850,30 @@ function activateEyedropper(clientX: number, clientY: number) {
 
 function onDrawPointerDown(e: ReactPointerEvent<HTMLElement>) {
     if (!drawOpen || activeLayerLocked()) return;
+    // Stamp layer (keim 2026-12-28): the draw tool pastes
+    // stamps instead of pen strokes — tap = one paste,
+    // drag = spaced repeats; the eraser deletes pastes.
+    const stampData = drawLayerDataRef.current.get(
+      drawActiveLayerRef.current,
+    );
+    if (stampData?.stamp) {
+      if (!e.isPrimary || stampPasteRef.current) return;
+      const point = drawPointFromEvent(e);
+      if (!point) return;
+      e.preventDefault();
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {
+        // Synthetic pointer: pasting still works.
+      }
+      const erase = drawTool === "eraser";
+      stampPasteRef.current = {
+        pointerId: e.pointerId, lastX: point.x, lastY: point.y, erase,
+      };
+      if (erase) eraseStampsAt(point);
+      else pasteStampAt(point);
+      return;
+    }
     // Only the primary pointer starts a stroke. On the zoom
     // area the zoom handler runs BEFORE this one: the second
     // finger's pointer-down registers the pinch, whose start
@@ -4524,6 +4968,27 @@ function onDrawPointerDown(e: ReactPointerEvent<HTMLElement>) {
   }
 
 function onDrawPointerMove(e: ReactPointerEvent<HTMLElement>) {
+    const paste = stampPasteRef.current;
+    if (paste && paste.pointerId === e.pointerId && e.isPrimary) {
+      const point = drawPointFromEvent(e);
+      if (!point) return;
+      const data = drawLayerDataRef.current.get(
+        drawActiveLayerRef.current,
+      );
+      const spacing = Math.max(8, (data?.stamp?.size ?? 60) / 2);
+      if (paste.erase) {
+        eraseStampsAt(point);
+        paste.lastX = point.x;
+        paste.lastY = point.y;
+      } else if (
+        Math.hypot(point.x - paste.lastX, point.y - paste.lastY) >= spacing
+      ) {
+        pasteStampAt(point);
+        paste.lastX = point.x;
+        paste.lastY = point.y;
+      }
+      return;
+    }
     // Eyedropper drag (keim 2026-12-07): keep sampling at the
     // drag point; the donut follows with the adopted color.
     if (eyedropperRef.current.active) {
@@ -4594,6 +5059,21 @@ function onDrawPointerMove(e: ReactPointerEvent<HTMLElement>) {
   }
 
 function onDrawPointerUp(e: ReactPointerEvent<HTMLElement>) {
+    if (stampPasteRef.current?.pointerId === e.pointerId) {
+      stampPasteRef.current = null;
+      const id = drawActiveLayerRef.current;
+      const data = drawLayerDataRef.current.get(id);
+      drawThumbsRef.current.set(
+        id, data?.painted ? makeDrawThumb() : null,
+      );
+      setDrawPainted(anyDrawLayerPainted());
+      syncDrawLayerUI();
+      rebuildDrawComposites();
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+      return;
+    }
     if (eyedropperRef.current.active) endEyedropper();
     clearDrawLongPress();
     drawLongPressRef.current.fired = false;
@@ -4612,6 +5092,12 @@ function onDrawPointerUp(e: ReactPointerEvent<HTMLElement>) {
   }
 
 function onDrawPointerCancel(e: ReactPointerEvent<HTMLElement>) {
+    if (stampPasteRef.current?.pointerId === e.pointerId) {
+      stampPasteRef.current = null;
+      syncDrawLayerUI();
+      rebuildDrawComposites();
+      return;
+    }
     if (eyedropperRef.current.active) endEyedropper();
     clearDrawLongPress();
     drawLongPressRef.current.fired = false;
@@ -5126,6 +5612,9 @@ const renderInpaintToolPanel = () => {
     addEffectDrawLayer,
     updateActiveEffectLayer,
     addGradientDrawLayer,
+    addStampDrawLayer,
+    updateActiveStampLayer,
+    selectStampPattern,
     addImageDrawLayer,
     updateActiveImageLayer,
     updateActiveGradientLayer,
