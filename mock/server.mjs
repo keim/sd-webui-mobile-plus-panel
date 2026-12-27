@@ -453,7 +453,7 @@ function archivePageView(entry) {
     sourceKind: arch.sourceKind ?? null, sourceId: arch.sourceId ?? null,
     prompt: snap.prompt ?? null,
     generationPrompt: snap.generationPrompt ?? null,
-    model: snap.model ?? null,
+    model: arch.sourceKind === "page" ? "page" : (snap.model ?? null),
   };
 }
 // --- dictionary learning (port of _learn_prompt_words) -------------------
@@ -1212,6 +1212,11 @@ const ACTIONS = {
     }
     const keys = plan.map(([k]) => k);
     store.set(doc.id, { struct, keys: [...new Set([...(prev?.keys ?? []), ...keys])] });
+    // New archive numbered by the save index records the
+    // consumed index (keim 2026-12-27); overwrite does not.
+    if (!args.overwrite && Number.isInteger(doc.archive?.counter)) {
+      state.saveIndex = doc.archive.counter;
+    }
     return { ok: true, docId: doc.id, pageId: doc.id, savedAt: nowIso(), copied, uploaded };
   },
   loadArchivePage: async (args) => {

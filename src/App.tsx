@@ -13128,6 +13128,7 @@ export function App() {
               setHistoryTab("archive");
               switchTab("history");
             }}
+            nextSaveIndex={nextSaveIndex}
           />
         )}
         {tab === "inpaint" && (

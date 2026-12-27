@@ -488,6 +488,11 @@ export function MangaPane(props: {
   // lands, go to the archive list (same route as the
   // process pane's server save).
   onSavedToArchiveList?: () => void;
+  // Save-index numbering (keim 2026-12-27): a NEW manga
+  // archive page takes the next save index as its title /
+  // folder name / archive counter, same numbering route as
+  // the image archive (App owns the counter).
+  nextSaveIndex: () => number;
 }) {
   const queryClient = useQueryClient();
   const [dirty, setDirty] = useState(true);
@@ -1710,6 +1715,11 @@ export function MangaPane(props: {
   // confirmation and likewise goes to the archive list.
   // Multi-page documents (JSON import) archive the current
   // page as a new page only and stay unbound.
+  // A new manga archive page (keim 2026-12-27) takes the
+  // next save index: title = the index, folder id =
+  // page-<index>-<random>, archive meta counter=index /
+  // seed=0 / sourceKind="page" / sourceId=0 / params={}.
+  // Overwrite keeps the existing title / folder / meta.
   const boundArchiveId =
     doc && doc.pages.length === 1 && doc.storage === "page"
       ? doc.id
@@ -1732,18 +1742,32 @@ export function MangaPane(props: {
       const archiveDoc: MangaDocument =
         mode === "overwrite"
           ? doc
-          : {
-              ...doc,
-              id: `page-${Date.now().toString(36)}-${Math.random()
-                .toString(36)
-                .slice(2, 8)}`,
-              storage: "page",
-              pages: [page],
-              // A new archive page is a fresh identity: the
-              // source archive's counter/seed meta does not
-              // carry over.
-              archive: undefined,
-            };
+          : (() => {
+              const counter = props.nextSaveIndex();
+              return {
+                ...doc,
+                id: `page-${counter}-${Math.random()
+                  .toString(36)
+                  .slice(2, 8)}`,
+                title: String(counter),
+                storage: "page" as const,
+                pages: [page],
+                // A new archive page is a fresh identity
+                // (keim 2026-12-27): numbered by the save
+                // index, sourceKind "page", seed / sourceId
+                // fixed 0, empty params. The source
+                // archive's meta does not carry over.
+                archive: {
+                  counter,
+                  seed: 0,
+                  sourceKind: "page",
+                  sourceId: 0,
+                  params: {},
+                  createdAt: new Date().toISOString(),
+                },
+                updatedAt: Date.now(),
+              };
+            })();
       const result = await savePageToArchive(
         archiveDoc,
         uploadedAssetIdsRef.current,
