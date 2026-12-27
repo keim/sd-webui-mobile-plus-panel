@@ -6,6 +6,8 @@ import {
   addPanel,
   canAddLayer,
   placeMangaImageInPanel,
+  placeEditLayersInPanel,
+  editLayersForNewPanel,
   placeBalloonLayerInPanel,
   duplicateLayer,
   coverAffine,
@@ -1463,6 +1465,83 @@ describe("manga-placed image insertion (keim 2026-12-25)", () => {
     expect(bottom.kind === "image" && bottom.source.type === "server" && bottom.source.ref.id).toBe(1);
     expect(top.kind === "image" && top.source.type === "server" && top.source.ref.id).toBe(2);
     expect(top.id).toBe(copy.id);
+  });
+});
+
+describe("EDIT structure placement (keim 2026-12-28)", () => {
+  const img = (id: number) =>
+    createServerImageLayer({ kind: "job", id }, null, 100, 100,
+      { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 }, seqIds());
+  const fill = () =>
+    createGradientLayer({ minX: 0, minY: 0, maxX: 100, maxY: 100 },
+      "#ff0000", "#ff0000", seqIds());
+  it("replaces the flagged layer with the whole structure in its slot", () => {
+    const panel = createPanel({ minX: 0, minY: 0, maxX: 100, maxY: 100 }, seqIds());
+    const placed = placeMangaImageInPanel(panel, img(1))!;
+    const locked = {
+      ...placed,
+      layers: [
+        fill(),
+        { ...placed.layers[0]!, locked: true, alpha: 50 },
+        fill(),
+      ],
+    };
+    const next = placeEditLayersInPanel(locked, [img(2), fill()])!;
+    // Flagged slot (index 1) now holds IMG + FIL; the
+    // layers below and above it are untouched.
+    expect(next.layers.map((l) => l.kind)).toEqual([
+      "gradient", "image", "gradient", "gradient",
+    ]);
+    const bottom = next.layers[1]!;
+    expect(bottom.id).toBe(placed.layers[0]!.id);
+    expect(bottom.locked).toBe(true);
+    expect(bottom.alpha).toBe(50);
+    expect(bottom.kind === "image" && bottom.mangaPlaced).toBe(true);
+    expect(bottom.kind === "image" && bottom.source.type === "server" && bottom.source.ref.id).toBe(2);
+  });
+  it("stacks on top without a flagged layer and flags the bottom image", () => {
+    const panel = createPanel({ minX: 0, minY: 0, maxX: 100, maxY: 100 }, seqIds());
+    const withFill = { ...panel, layers: [fill()] };
+    const next = placeEditLayersInPanel(withFill, [img(3), fill()])!;
+    expect(next.layers.map((l) => l.kind)).toEqual([
+      "gradient", "image", "gradient",
+    ]);
+    const bottom = next.layers[1]!;
+    expect(bottom.kind === "image" && bottom.mangaPlaced).toBe(true);
+    // A later plain image insertion replaces only that
+    // image; the fill above it stays.
+    const replaced = placeMangaImageInPanel(next, img(4))!;
+    expect(replaced.layers).toHaveLength(3);
+    const mid = replaced.layers[1]!;
+    expect(mid.kind === "image" && mid.source.type === "server" && mid.source.ref.id).toBe(4);
+  });
+  it("refuses when the result would exceed the cap, replacement included", () => {
+    const panel = createPanel({ minX: 0, minY: 0, maxX: 100, maxY: 100 }, seqIds());
+    const placed = placeMangaImageInPanel(panel, img(1))!;
+    const full = {
+      ...placed,
+      layers: [...placed.layers, ...Array.from({ length: 9 }, () => fill())],
+    };
+    expect(placeEditLayersInPanel(full, [img(2), fill()])).toBeNull();
+    expect(placeEditLayersInPanel(full, [img(2)])).not.toBeNull();
+  });
+  it("drops a bottom fill layer only for a fresh panel", () => {
+    const structure = [fill(), img(5), fill()];
+    const forNew = editLayersForNewPanel(structure);
+    expect(forNew.map((l) => l.kind)).toEqual(["image", "gradient"]);
+    const bottom = forNew[0]!;
+    expect(bottom.kind === "image" && bottom.mangaPlaced).toBe(true);
+    // No bottom fill: structure unchanged apart from flag.
+    expect(editLayersForNewPanel([img(6), fill()]).map((l) => l.kind))
+      .toEqual(["image", "gradient"]);
+    // Fill only: nothing to carry into a new panel.
+    expect(editLayersForNewPanel([fill()])).toEqual([]);
+    // Selected-panel placement keeps the bottom fill.
+    const panel = createPanel({ minX: 0, minY: 0, maxX: 100, maxY: 100 }, seqIds());
+    const next = placeEditLayersInPanel(panel, structure)!;
+    expect(next.layers.map((l) => l.kind)).toEqual([
+      "gradient", "image", "gradient",
+    ]);
   });
 });
 

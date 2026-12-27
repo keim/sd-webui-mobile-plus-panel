@@ -1273,6 +1273,103 @@ export function placeMangaImageInPanel(
   };
 }
 
+// EDIT insertion (keim 2026-12-27, replacement rule
+// 2026-12-28): the parked process layer structure is
+// placed like a manga-pane image insertion. The
+// structure's bottom-most image layer is the placed
+// image: it carries the mangaPlaced flag (any flags the
+// converted layers brought along are cleared), so a
+// later insertion replaces that image while the layers
+// above it (balloons, fill, effects) stay. When the
+// panel already has a flagged layer, the whole
+// structure replaces the topmost flagged layer in its
+// slot, and the bottom-most image layer inherits the
+// slot's id / visibility / lock / blend / alpha, exactly
+// like a plain image replacement. Without a flagged
+// layer the structure stacks on top. Returns null when
+// the result would exceed the layer cap.
+function normalizeEditLayers(layers: Layer[]): Layer[] {
+  let flagged = false;
+  return layers.map((layer) => {
+    if (layer.kind !== "image") return layer;
+    if (!flagged) {
+      flagged = true;
+      return { ...layer, mangaPlaced: true };
+    }
+    if (!layer.mangaPlaced) return layer;
+    const copy = { ...layer };
+    delete copy.mangaPlaced;
+    return copy;
+  });
+}
+
+export function placeEditLayersInPanel(
+  panel: PanelGroup,
+  layers: Layer[],
+): PanelGroup | null {
+  if (layers.length === 0) return null;
+  const structure = normalizeEditLayers(layers);
+  let idx = -1;
+  panel.layers.forEach((l, i) => {
+    if (l.kind === "image" && l.mangaPlaced) idx = i;
+  });
+  if (idx >= 0) {
+    if (panel.layers.length - 1 + structure.length > MANGA_LAYER_MAX) {
+      return null;
+    }
+    const old = panel.layers[idx] as ImageLayer;
+    let inherited = false;
+    const placed = structure.map((layer) => {
+      if (inherited || layer.kind !== "image") return layer;
+      inherited = true;
+      return {
+        ...layer,
+        id: old.id,
+        visible: old.visible,
+        locked: old.locked,
+        blend: old.blend,
+        alpha: old.alpha,
+        contentVersion: old.contentVersion + 1,
+      };
+    });
+    return {
+      ...panel,
+      layers: [
+        ...panel.layers.slice(0, idx),
+        ...placed,
+        ...panel.layers.slice(idx + 1),
+      ],
+      contentVersion: panel.contentVersion + 1,
+    };
+  }
+  if (panel.layers.length + structure.length > MANGA_LAYER_MAX) {
+    return null;
+  }
+  return {
+    ...panel,
+    layers: [...panel.layers, ...structure],
+    contentVersion: panel.contentVersion + 1,
+  };
+}
+
+// EDIT into a fresh panel (keim 2026-12-28): a fill
+// layer at the very bottom of the editing structure is
+// NOT carried into the new panel — a standalone panel
+// composites transparently, and a bottom fill (the
+// process pane's ground, e.g. a main panel's white
+// underlay) would cover whatever is below the new
+// panel. Only the bottom-most layer is dropped, and
+// only when it is a fill; fills higher in the structure
+// stay. Selected-panel placement (stack / mangaPlaced
+// replacement) keeps the structure as-is.
+export function editLayersForNewPanel(layers: Layer[]): Layer[] {
+  const rest =
+    layers.length > 0 && layers[0]!.kind === "gradient"
+      ? layers.slice(1)
+      : layers;
+  return normalizeEditLayers(rest);
+}
+
 export function duplicatePanel(
   panel: PanelGroup,
   dx: number,

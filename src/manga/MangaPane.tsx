@@ -33,6 +33,8 @@ import {
   MANGA_PAGE_DEFAULT_W,
   NEW_PAGE_TEMPLATES,
   placeMangaImageInPanel,
+  placeEditLayersInPanel,
+  editLayersForNewPanel,
   placeBalloonLayerInPanel,
   panelAtPoint,
   coverAffine,
@@ -1230,37 +1232,46 @@ export function MangaPane(props: {
     ));
   };
 
-  // EDIT placement (keim 2026-12-27): the parked process
-  // layer structure, applied as-is (all layers, kinds /
-  // lock / visibility / blend / alpha / outline / flip /
-  // tile kept) on top of the selected panel, or into a
-  // fresh foreground panel when nothing is selected. It is
-  // NOT a mangaPlaced image replacement — the structure
-  // stacks above the existing layers, and the whole apply
+  // EDIT placement (keim 2026-12-27; mangaPlaced
+  // replacement + bottom-fill rule 2026-12-28): the
+  // parked process layer structure, applied as-is (all
+  // layers, kinds / lock / visibility / blend / alpha /
+  // outline / flip / tile kept). In the selected panel
+  // it follows the mangaPlaced rule: a flagged layer is
+  // replaced by the whole structure in its slot,
+  // otherwise the structure stacks on top; the
+  // structure's bottom-most image layer carries the
+  // flag. With no selection a fresh foreground panel is
+  // created, and a fill layer at the very bottom of the
+  // structure is not carried into it. The whole apply
   // is refused when it would exceed the layer cap.
   const placeEditLayers = async () => {
     if (!page || !props.onPickEditLayers) return;
     const layers = await props.onPickEditLayers(targetRect());
     if (!layers || layers.length === 0) return;
     if (selectedPanel) {
-      if (selectedPanel.layers.length + layers.length > 10) {
+      const placed = placeEditLayersInPanel(selectedPanel, layers);
+      if (!placed) {
         setImportMessage(
           "レイヤー上限（10枚）を超えるため、編集中レイヤーを適用できません。",
         );
         return;
       }
-      updatePage(replacePanel(page, {
-        ...selectedPanel,
-        layers: [...selectedPanel.layers, ...layers],
-        contentVersion: selectedPanel.contentVersion + 1,
-      }));
+      updatePage(replacePanel(page, placed));
     } else {
+      const placed = editLayersForNewPanel(layers);
+      if (placed.length === 0) {
+        setImportMessage(
+          "最背面の塗りレイヤーのみのため、新規コマに適用できません。",
+        );
+        return;
+      }
       const margin = pageSettingsOf(page).marginPx;
       const panel = createPanel({
         minX: margin, minY: margin,
         maxX: page.width - margin, maxY: page.height - margin,
       }, undefined, "foreground");
-      updatePage(addPanel(page, { ...panel, layers: layers.slice(0, 10) }));
+      updatePage(addPanel(page, { ...panel, layers: placed.slice(0, 10) }));
       setSelectedPanelId(panel.id);
     }
     setTool(null);
