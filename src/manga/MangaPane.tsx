@@ -19,6 +19,7 @@ import {
   affineApply,
   drawImageLayerBitmap,
   imageSpecOf,
+  type DrawBBox,
   type LayerQuad,
 } from "../geometry";
 import {
@@ -493,6 +494,15 @@ export function MangaPane(props: {
   // folder name / archive counter, same numbering route as
   // the image archive (App owns the counter).
   nextSaveIndex: () => number;
+  // Parked process-pane editing structure (keim 2026-12-27):
+  // offered first in the image-insertion grid as its
+  // composite image (EDIT label, thick frame); picking it
+  // applies the whole layer structure to the panel. The
+  // builder converts the parked stack into manga layers
+  // cover-fitted to the target rect (App owns the parked
+  // state; the park itself is kept — this is a copy).
+  editThumbUrl?: string | null;
+  onPickEditLayers?: (target: DrawBBox) => Promise<Layer[] | null>;
 }) {
   const queryClient = useQueryClient();
   const [dirty, setDirty] = useState(true);
@@ -1218,6 +1228,42 @@ export function MangaPane(props: {
       coverAffine(naturalWidth, naturalHeight, targetRect()),
       undefined, file.name || "画像",
     ));
+  };
+
+  // EDIT placement (keim 2026-12-27): the parked process
+  // layer structure, applied as-is (all layers, kinds /
+  // lock / visibility / blend / alpha / outline / flip /
+  // tile kept) on top of the selected panel, or into a
+  // fresh foreground panel when nothing is selected. It is
+  // NOT a mangaPlaced image replacement — the structure
+  // stacks above the existing layers, and the whole apply
+  // is refused when it would exceed the layer cap.
+  const placeEditLayers = async () => {
+    if (!page || !props.onPickEditLayers) return;
+    const layers = await props.onPickEditLayers(targetRect());
+    if (!layers || layers.length === 0) return;
+    if (selectedPanel) {
+      if (selectedPanel.layers.length + layers.length > 10) {
+        setImportMessage(
+          "レイヤー上限（10枚）を超えるため、編集中レイヤーを適用できません。",
+        );
+        return;
+      }
+      updatePage(replacePanel(page, {
+        ...selectedPanel,
+        layers: [...selectedPanel.layers, ...layers],
+        contentVersion: selectedPanel.contentVersion + 1,
+      }));
+    } else {
+      const margin = pageSettingsOf(page).marginPx;
+      const panel = createPanel({
+        minX: margin, minY: margin,
+        maxX: page.width - margin, maxY: page.height - margin,
+      }, undefined, "foreground");
+      updatePage(addPanel(page, { ...panel, layers: layers.slice(0, 10) }));
+      setSelectedPanelId(panel.id);
+    }
+    setTool(null);
   };
 
   // Display scale (display px per page px) for the common
@@ -2766,6 +2812,8 @@ export function MangaPane(props: {
             disabled={!page}
             onPick={(candidate) => void placeCandidateImage(candidate)}
             onFile={(f) => void placeImageFile(f)}
+            editThumbUrl={props.editThumbUrl ?? null}
+            onPickEdit={() => void placeEditLayers()}
           />
         )}
         {tool === "object" && (

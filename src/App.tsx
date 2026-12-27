@@ -1627,6 +1627,12 @@ export function App() {
     modified: boolean;
   };
   const parkedProcessRef = useRef<ParkedProcessVisit | null>(null);
+  // Composite thumbnail of the parked editing structure
+  // (keim 2026-12-27): the manga pane's image insertion
+  // offers it first as the EDIT candidate. Generated at
+  // park time from the live composite; cleared when the
+  // park is restored or discarded.
+  const [editThumbUrl, setEditThumbUrl] = useState<string | null>(null);
   // Forces the pane enter/exit hooks for one switchTab call
   // that would otherwise be a process<->manga detour (fresh
   // process visit / panel-group expansion).
@@ -1634,6 +1640,33 @@ export function App() {
 
   function parkProcessVisit() {
     stashActiveDrawLayer();
+    // EDIT candidate thumbnail: the editing stack's
+    // composite, downscaled (keim 2026-12-27).
+    try {
+      const composite = exportPanelComposite();
+      if (composite && composite.width > 0 && composite.height > 0) {
+        const scale = Math.min(
+          1,
+          256 / Math.max(composite.width, composite.height),
+        );
+        const c = document.createElement("canvas");
+        c.width = Math.max(1, Math.round(composite.width * scale));
+        c.height = Math.max(1, Math.round(composite.height * scale));
+        const ctx = c.getContext("2d");
+        if (ctx) {
+          ctx.fillStyle = "#ffffff";
+          ctx.fillRect(0, 0, c.width, c.height);
+          ctx.drawImage(composite, 0, 0, c.width, c.height);
+          setEditThumbUrl(c.toDataURL("image/jpeg", 0.82));
+        } else {
+          setEditThumbUrl(null);
+        }
+      } else {
+        setEditThumbUrl(null);
+      }
+    } catch {
+      setEditThumbUrl(null);
+    }
     const st = useProcessStore.getState();
     parkedProcessRef.current = {
       source: processSource,
@@ -1668,6 +1701,7 @@ export function App() {
     const parked = parkedProcessRef.current;
     if (!parked) return false;
     parkedProcessRef.current = null;
+    setEditThumbUrl(null);
     drawLayerOrderRef.current = parked.order;
     drawLayerDataRef.current = parked.data;
     drawActiveLayerRef.current = parked.activeId;
@@ -7347,6 +7381,276 @@ export function App() {
     return url.split(",")[1] ?? null;
   }
 
+  // Process layer stack -> manga layers (shared by the
+  // process archive and the manga pane's EDIT insertion,
+  // keim 2026-12-27): kinds / lock / visibility / blend /
+  // alpha / outline / flip / tile kept; untouched image
+  // layers keep their server reference, pixel-edited layers
+  // become local assets (fresh asset ids — a copy, the
+  // source stack is never consumed). Coordinates are
+  // shifted by -origin into the target space.
+  async function convertDrawLayersToMangaLayers(args: {
+    order: number[];
+    data: Map<number, DrawLayerData>;
+    origin: { x: number; y: number };
+    capacity: { w: number; h: number };
+    assetPrefix: string;
+    freshIds: boolean;
+    fallbackImageUrl: string | null;
+  }): Promise<MangaLayer[]> {
+    const { order, data, origin, capacity, assetPrefix, freshIds, fallbackImageUrl } = args;
+    const layers: MangaLayer[] = [];
+    for (const pid of order) {
+      const d = data.get(pid);
+      if (!d) continue;
+      const base = {
+        id: freshIds ? `layer-edit-${assetPrefix}-${pid}` : (d.mangaId ?? `layer-${pid}`),
+        visible: d.visible,
+        locked: d.locked ?? false,
+        ...(d.image
+          ? {
+              flipX: d.image.flipX,
+              flipY: d.image.flipY,
+              tile: d.image.tile,
+            }
+          : {}),
+        blend: d.blend,
+        alpha: d.alpha,
+        contentVersion: Math.max(d.contentVersion, 1),
+      };
+      if (d.gradient) {
+        const spec = d.gradient;
+        const affine = d.affine ?? {
+          a: 1, b: 0, c: 0, d: 1, e: spec.rect.minX, f: spec.rect.minY,
+        };
+        layers.push({
+          ...base,
+          name: d.name ?? "塗り",
+          kind: "gradient",
+          rect: {
+            minX: spec.rect.minX - origin.x,
+            minY: spec.rect.minY - origin.y,
+            maxX: spec.rect.maxX - origin.x,
+            maxY: spec.rect.maxY - origin.y,
+          },
+          affine: { ...affine, e: affine.e - origin.x, f: affine.f - origin.y },
+          leftColor: spec.leftColor,
+          rightColor: spec.rightColor,
+          fillType: spec.fillType ?? "horizontal",
+        } satisfies GradientLayer);
+        continue;
+      }
+      if (d.effect) {
+        const spec = d.effect;
+        const affine = d.affine ?? {
+          a: 1, b: 0, c: 0, d: 1, e: spec.rect.minX, f: spec.rect.minY,
+        };
+        layers.push({
+          ...base,
+          name: d.name ?? "効果線",
+          kind: "effect_lines",
+          effect: spec.effect,
+          center: spec.center
+            ? { x: spec.center.x - origin.x, y: spec.center.y - origin.y }
+            : undefined,
+          rect: {
+            minX: spec.rect.minX - origin.x,
+            minY: spec.rect.minY - origin.y,
+            maxX: spec.rect.maxX - origin.x,
+            maxY: spec.rect.maxY - origin.y,
+          },
+          affine: { ...affine, e: affine.e - origin.x, f: affine.f - origin.y },
+          density: spec.density,
+          innerRadius: spec.innerRadius,
+          lineWidth: spec.lineWidth,
+          color: spec.color,
+        } satisfies EffectLinesLayer);
+        continue;
+      }
+      if (d.text) {
+        const bb2 = textBitmapBBox(d.text);
+        const spec = d.text;
+        const jsonAffine = d.cutout
+          ? affineCompose(d.cutout.affine, {
+              a: 1, b: 0, c: 0, d: 1,
+              e: spec.rect.minX - bb2.minX,
+              f: spec.rect.minY - bb2.minY,
+            })
+          : { a: 1, b: 0, c: 0, d: 1, e: spec.rect.minX, f: spec.rect.minY };
+        layers.push({
+          ...base,
+          name: d.name ?? (spec.variant === "text" ? "テキスト" : "吹き出し"),
+          kind: "text",
+          variant: spec.variant ?? "balloon",
+          params: spec.params,
+          rect: {
+            minX: spec.rect.minX - origin.x,
+            minY: spec.rect.minY - origin.y,
+            maxX: spec.rect.maxX - origin.x,
+            maxY: spec.rect.maxY - origin.y,
+          },
+          affine: {
+            ...jsonAffine,
+            e: jsonAffine.e - origin.x,
+            f: jsonAffine.f - origin.y,
+          },
+          balloon: spec.variant === "text" ? null : spec.balloon
+            ? {
+                ...spec.balloon,
+                tail: spec.balloon.tail
+                  ? {
+                      x: spec.balloon.tail.x - origin.x,
+                      y: spec.balloon.tail.y - origin.y,
+                    }
+                  : null,
+              }
+            : null,
+          outline: spec.outline ? { ...spec.outline } : null,
+        } satisfies TextLayer);
+        continue;
+      }
+      if (!d.painted) continue;
+      const untouched =
+        d.archiveSourceRef != null &&
+        d.archiveSourceCanvas != null &&
+        ((d.stored != null && d.stored.image === d.archiveSourceCanvas) ||
+          (d.cutout != null && d.cutout.image === d.archiveSourceCanvas));
+      if (untouched && d.archiveSourceRef && d.archiveSourceCanvas) {
+        const m = d.cutout?.affine;
+        layers.push({
+          ...base,
+          name: d.name ?? "画像",
+          ...(d.image
+            ? {}
+            : {
+                raster: true,
+                outline: d.outline ? { ...d.outline } : null,
+              }),
+          // mangaPlaced survives process archive too
+          // (keim 2026-12-26; it used to drop here).
+          ...(d.mangaPlaced ? { mangaPlaced: true } : {}),
+          kind: "image",
+          source: {
+            type: "server",
+            ref: d.archiveSourceRef,
+            imageUrl: d.archiveSourceUrl ?? fallbackImageUrl ?? null,
+          },
+          naturalWidth: d.archiveSourceCanvas.width,
+          naturalHeight: d.archiveSourceCanvas.height,
+          affine: m && d.cutout
+            ? {
+                a: m.a,
+                b: m.b,
+                c: m.c,
+                d: m.d,
+                e: m.e + m.a * d.cutout.x + m.c * d.cutout.y - origin.x,
+                f: m.f + m.b * d.cutout.x + m.d * d.cutout.y - origin.y,
+              }
+            : {
+                a: 1,
+                b: 0,
+                c: 0,
+                d: 1,
+                e: (d.stored?.x ?? origin.x) - origin.x,
+                f: (d.stored?.y ?? origin.y) - origin.y,
+              },
+        } satisfies ImageLayer);
+        continue;
+      }
+      let stored = d.stored;
+      if (!stored && d.cutout) {
+        const c = document.createElement("canvas");
+        c.width = capacity.w;
+        c.height = capacity.h;
+        const ctx = c.getContext("2d");
+        if (ctx) drawInactiveLayerData(ctx, d);
+        stored = cropLayerImage(c, d.bbox);
+      }
+      if (!stored) continue;
+      const assetId = `asset:${assetPrefix}:${base.id}:${Date.now().toString(36)}`;
+      const blob = await new Promise<Blob | null>((resolve) =>
+        stored.image.toBlob(resolve, "image/png"),
+      );
+      if (blob) await putAssetLocal(assetId, blob).catch(() => {});
+      layers.push({
+        ...base,
+        name: d.name ?? "画像",
+        ...(d.image
+          ? {}
+          : {
+              raster: true,
+              outline: d.outline ? { ...d.outline } : null,
+            }),
+        ...(d.mangaPlaced ? { mangaPlaced: true } : {}),
+        kind: "image",
+        source: {
+          type: "local",
+          assetId,
+          sourceRef: d.archiveSourceRef ?? null,
+        },
+        naturalWidth: stored.w,
+        naturalHeight: stored.h,
+        affine: {
+          a: 1,
+          b: 0,
+          c: 0,
+          d: 1,
+          e: stored.x - origin.x,
+          f: stored.y - origin.y,
+        },
+      } satisfies ImageLayer);
+    }
+    return layers;
+  }
+
+  // EDIT insertion builder (keim 2026-12-27): the parked
+  // process layer structure as manga layers, cover-fitted
+  // (uniform scale + center, same placement rule as a
+  // picked image) from its logical rect onto the target
+  // panel-frame bbox. Placement rides on each layer's
+  // affine; rect / center / tail stay in spec coordinates.
+  // The park is kept — applying EDIT is a copy.
+  async function buildEditLayers(
+    target: DrawBBox,
+  ): Promise<MangaLayer[] | null> {
+    const parked = parkedProcessRef.current;
+    if (!parked || !parked.drawNatural) return null;
+    const bb = panelMaskBBox(
+      parked.panelMask,
+      parked.drawNatural,
+      parked.panelOrigin,
+    );
+    const origin = { x: bb.minX, y: bb.minY };
+    const sw = Math.max(1, bb.maxX - bb.minX);
+    const sh = Math.max(1, bb.maxY - bb.minY);
+    const layers = await convertDrawLayersToMangaLayers({
+      order: parked.order,
+      data: parked.data,
+      origin,
+      capacity: parked.panelCapacity,
+      assetPrefix: `edit-${Date.now().toString(36)}`,
+      freshIds: true,
+      fallbackImageUrl:
+        parked.source?.imageUrl ?? parked.source?.displayUrl ?? null,
+    });
+    if (layers.length === 0) return null;
+    const tw = Math.max(1, target.maxX - target.minX);
+    const th = Math.max(1, target.maxY - target.minY);
+    const scale = Math.max(tw / sw, th / sh);
+    const cover: AffineMatrix = {
+      a: scale,
+      b: 0,
+      c: 0,
+      d: scale,
+      e: target.minX + (tw - sw * scale) / 2,
+      f: target.minY + (th - sh * scale) / 2,
+    };
+    return layers.map((layer) => ({
+      ...layer,
+      affine: affineCompose(cover, layer.affine),
+    }));
+  }
+
   // Archive the process pane's layer structure as a
   // standalone manga page (keim 2026-12-22): panelMask frame
   // (frameless full page without one) + the layer stack —
@@ -7373,207 +7677,16 @@ export function App() {
           : 0;
       const name = `${counter}-${seed}`;
       const docId = `page-${name}-${Date.now().toString(36)}`;
-      const layers: MangaLayer[] = [];
-      for (const pid of drawLayerOrderRef.current) {
-        const d = drawLayerDataRef.current.get(pid);
-        if (!d) continue;
-        const base = {
-          id: d.mangaId ?? `layer-${pid}`,
-          visible: d.visible,
-          locked: d.locked ?? false,
-          ...(d.image
-            ? {
-                flipX: d.image.flipX,
-                flipY: d.image.flipY,
-                tile: d.image.tile,
-              }
-            : {}),
-          blend: d.blend,
-          alpha: d.alpha,
-          contentVersion: Math.max(d.contentVersion, 1),
-        };
-        if (d.gradient) {
-          const spec = d.gradient;
-          const affine = d.affine ?? {
-            a: 1, b: 0, c: 0, d: 1, e: spec.rect.minX, f: spec.rect.minY,
-          };
-          layers.push({
-            ...base,
-            name: d.name ?? "塗り",
-            kind: "gradient",
-            rect: {
-              minX: spec.rect.minX - origin.x,
-              minY: spec.rect.minY - origin.y,
-              maxX: spec.rect.maxX - origin.x,
-              maxY: spec.rect.maxY - origin.y,
-            },
-            affine: { ...affine, e: affine.e - origin.x, f: affine.f - origin.y },
-            leftColor: spec.leftColor,
-            rightColor: spec.rightColor,
-            fillType: spec.fillType ?? "horizontal",
-          } satisfies GradientLayer);
-          continue;
-        }
-        if (d.effect) {
-          const spec = d.effect;
-          const affine = d.affine ?? {
-            a: 1, b: 0, c: 0, d: 1, e: spec.rect.minX, f: spec.rect.minY,
-          };
-          layers.push({
-            ...base,
-            name: d.name ?? "効果線",
-            kind: "effect_lines",
-            effect: spec.effect,
-            center: spec.center
-              ? { x: spec.center.x - origin.x, y: spec.center.y - origin.y }
-              : undefined,
-            rect: {
-              minX: spec.rect.minX - origin.x,
-              minY: spec.rect.minY - origin.y,
-              maxX: spec.rect.maxX - origin.x,
-              maxY: spec.rect.maxY - origin.y,
-            },
-            affine: { ...affine, e: affine.e - origin.x, f: affine.f - origin.y },
-            density: spec.density,
-            innerRadius: spec.innerRadius,
-            lineWidth: spec.lineWidth,
-            color: spec.color,
-          } satisfies EffectLinesLayer);
-          continue;
-        }
-        if (d.text) {
-          const bb2 = textBitmapBBox(d.text);
-          const spec = d.text;
-          const jsonAffine = d.cutout
-            ? affineCompose(d.cutout.affine, {
-                a: 1, b: 0, c: 0, d: 1,
-                e: spec.rect.minX - bb2.minX,
-                f: spec.rect.minY - bb2.minY,
-              })
-            : { a: 1, b: 0, c: 0, d: 1, e: spec.rect.minX, f: spec.rect.minY };
-          layers.push({
-            ...base,
-            name: d.name ?? (spec.variant === "text" ? "テキスト" : "吹き出し"),
-            kind: "text",
-            variant: spec.variant ?? "balloon",
-            params: spec.params,
-            rect: {
-              minX: spec.rect.minX - origin.x,
-              minY: spec.rect.minY - origin.y,
-              maxX: spec.rect.maxX - origin.x,
-              maxY: spec.rect.maxY - origin.y,
-            },
-            affine: {
-              ...jsonAffine,
-              e: jsonAffine.e - origin.x,
-              f: jsonAffine.f - origin.y,
-            },
-            balloon: spec.variant === "text" ? null : spec.balloon
-              ? {
-                  ...spec.balloon,
-                  tail: spec.balloon.tail
-                    ? {
-                        x: spec.balloon.tail.x - origin.x,
-                        y: spec.balloon.tail.y - origin.y,
-                      }
-                    : null,
-                }
-              : null,
-            outline: spec.outline ? { ...spec.outline } : null,
-          } satisfies TextLayer);
-          continue;
-        }
-        if (!d.painted) continue;
-        const untouched =
-          d.archiveSourceRef != null &&
-          d.archiveSourceCanvas != null &&
-          ((d.stored != null && d.stored.image === d.archiveSourceCanvas) ||
-            (d.cutout != null && d.cutout.image === d.archiveSourceCanvas));
-        if (untouched && d.archiveSourceRef && d.archiveSourceCanvas) {
-          const m = d.cutout?.affine;
-          layers.push({
-            ...base,
-            name: d.name ?? "画像",
-            ...(d.image
-              ? {}
-              : {
-                  raster: true,
-                  outline: d.outline ? { ...d.outline } : null,
-                }),
-            // mangaPlaced survives process archive too
-            // (keim 2026-12-26; it used to drop here).
-            ...(d.mangaPlaced ? { mangaPlaced: true } : {}),
-            kind: "image",
-            source: {
-              type: "server",
-              ref: d.archiveSourceRef,
-              imageUrl: d.archiveSourceUrl ?? processSource?.imageUrl ?? processSource?.displayUrl ?? null,
-            },
-            naturalWidth: d.archiveSourceCanvas.width,
-            naturalHeight: d.archiveSourceCanvas.height,
-            affine: m && d.cutout
-              ? {
-                  a: m.a,
-                  b: m.b,
-                  c: m.c,
-                  d: m.d,
-                  e: m.e + m.a * d.cutout.x + m.c * d.cutout.y - origin.x,
-                  f: m.f + m.b * d.cutout.x + m.d * d.cutout.y - origin.y,
-                }
-              : {
-                  a: 1,
-                  b: 0,
-                  c: 0,
-                  d: 1,
-                  e: (d.stored?.x ?? origin.x) - origin.x,
-                  f: (d.stored?.y ?? origin.y) - origin.y,
-                },
-          } satisfies ImageLayer);
-          continue;
-        }
-        let stored = d.stored;
-        if (!stored && d.cutout) {
-          const c = document.createElement("canvas");
-          c.width = panelCapacityRef.current.w;
-          c.height = panelCapacityRef.current.h;
-          const ctx = c.getContext("2d");
-          if (ctx) drawInactiveLayerData(ctx, d);
-          stored = cropLayerImage(c, d.bbox);
-        }
-        if (!stored) continue;
-        const assetId = `asset:${docId}:${base.id}:${Date.now().toString(36)}`;
-        const blob = await new Promise<Blob | null>((resolve) =>
-          stored.image.toBlob(resolve, "image/png"),
-        );
-        if (blob) await putAssetLocal(assetId, blob).catch(() => {});
-        layers.push({
-          ...base,
-          name: d.name ?? "画像",
-          ...(d.image
-            ? {}
-            : {
-                raster: true,
-                outline: d.outline ? { ...d.outline } : null,
-              }),
-          ...(d.mangaPlaced ? { mangaPlaced: true } : {}),
-          kind: "image",
-          source: {
-            type: "local",
-            assetId,
-            sourceRef: d.archiveSourceRef ?? null,
-          },
-          naturalWidth: stored.w,
-          naturalHeight: stored.h,
-          affine: {
-            a: 1,
-            b: 0,
-            c: 0,
-            d: 1,
-            e: stored.x - origin.x,
-            f: stored.y - origin.y,
-          },
-        } satisfies ImageLayer);
-      }
+      const layers = await convertDrawLayersToMangaLayers({
+        order: drawLayerOrderRef.current,
+        data: drawLayerDataRef.current,
+        origin,
+        capacity: panelCapacityRef.current,
+        assetPrefix: docId,
+        freshIds: false,
+        fallbackImageUrl:
+          processSource?.imageUrl ?? processSource?.displayUrl ?? null,
+      });
       const framePoints = (
         panelMask
           ? panelMask.map((pt) => ({ x: pt.x - origin.x, y: pt.y - origin.y }))
@@ -7717,6 +7830,7 @@ export function App() {
         return;
       }
       parkedProcessRef.current = null;
+      setEditThumbUrl(null);
     }
     processModifiedRef.current = false;
     setExitConfirmOpen(false);
@@ -13129,6 +13243,8 @@ export function App() {
               switchTab("history");
             }}
             nextSaveIndex={nextSaveIndex}
+            editThumbUrl={editThumbUrl}
+            onPickEditLayers={buildEditLayers}
           />
         )}
         {tab === "inpaint" && (

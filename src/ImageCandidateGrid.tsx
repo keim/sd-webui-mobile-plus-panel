@@ -23,6 +23,12 @@ export function ImageCandidateGrid(props: {
   disabled?: boolean;
   onPick: (candidate: ImageCandidate) => void;
   onFile: (file: File) => void;
+  // Process-pane editing structure (keim 2026-12-27): the
+  // manga pane's image insertion offers the parked process
+  // layer stack first, as its composite image with an EDIT
+  // label and a thick frame. Absent = no editing structure.
+  editThumbUrl?: string | null;
+  onPickEdit?: () => void;
 }) {
   return (
     <div
@@ -57,6 +63,33 @@ export function ImageCandidateGrid(props: {
           maxHeight: "calc(100vw / 4 * 5)",
         }}
       >
+        {props.editThumbUrl && props.onPickEdit && (
+          <button
+            type="button"
+            aria-label="編集中レイヤーを配置 EDIT"
+            data-edit-candidate="true"
+            disabled={props.disabled}
+            onClick={props.onPickEdit}
+            className="relative block aspect-square w-full overflow-hidden p-0 disabled:opacity-40"
+            style={{
+              minHeight: 0,
+              boxShadow: "inset 0 0 0 4px var(--accent)",
+            }}
+          >
+            <img
+              src={props.editThumbUrl}
+              alt=""
+              className="block h-full w-full object-cover"
+            />
+            <span
+              aria-hidden="true"
+              className="absolute bottom-1 right-1 flex items-center justify-center border border-[var(--border)] bg-[var(--surface)] px-1 text-[10px] font-semibold leading-tight text-[var(--text)]"
+              style={{ minHeight: "1rem" }}
+            >
+              EDIT
+            </span>
+          </button>
+        )}
         {props.candidates.map((candidate) => (
           <button
             key={`${candidate.ref.kind}-${candidate.ref.id}`}
@@ -84,7 +117,7 @@ export function ImageCandidateGrid(props: {
             )}
           </button>
         ))}
-        {props.candidates.length === 0 && (
+        {props.candidates.length === 0 && !props.editThumbUrl && (
           <div
             className="col-span-4 flex items-center justify-center px-2 text-xs text-[var(--dim)]"
             style={{ minHeight: "3.25rem" }}
