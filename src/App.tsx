@@ -7654,6 +7654,13 @@ export function App() {
       });
       setSaveNotice(`アーカイブしました：${name}`);
       void queryClient.invalidateQueries({ queryKey: ["archivePages"] });
+      // Server save from the process pane lands on the
+      // archive list (keim 2026-12-27). The structure is
+      // saved, so leaving needs no save confirmation.
+      processModifiedRef.current = false;
+      setListGroup(null);
+      setHistoryTab("archive");
+      switchTab("history");
     } catch (e) {
       setSaveError(
         e instanceof Error ? e.message : "アーカイブできませんでした。",
@@ -13105,7 +13112,7 @@ export function App() {
           </section>
         )}
 
-        {tab === "process" && <ProcessPane ctx={{ logic: processLogic, createEditedJob, editorCanSaveEdited: editorCanSaveEdited && !mangaEditActive, mangaEdit: mangaEditActive ? {} : null, editorSource, estimateDepth, imageNamePlate, inpaintPrompt, lamaInpaint, onProcessBackButton, openMangaPane, processZoom, removeBg, saveEditedFromProcessPane, archiveProcessPage: () => void archiveProcessPage(), imageCandidates: mangaImageCandidates, sdInpaint, switchTab, prompt, setTextTarget }} />}
+        {tab === "process" && <ProcessPane ctx={{ logic: processLogic, createEditedJob, editorCanSaveEdited: editorCanSaveEdited && !mangaEditActive, mangaEdit: mangaEditActive ? {} : null, editorSource, estimateDepth, imageNamePlate, inpaintPrompt, lamaInpaint, onProcessBackButton, openMangaPane, processZoom, removeBg, saveEditedFromProcessPane, archiveProcessPage, imageCandidates: mangaImageCandidates, sdInpaint, switchTab, prompt, setTextTarget }} />}
         {tab === "manga" && (
           <MangaPane
             onBack={closeMangaPaneToEditor}

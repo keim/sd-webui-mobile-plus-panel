@@ -83,7 +83,7 @@ export type ProcessPaneCtx = {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   removeBg: any;
   saveEditedFromProcessPane: () => void;
-  archiveProcessPage: () => void;
+  archiveProcessPage: () => Promise<void>;
   // Image-layer candidates (keim 2026-12-25): same list as
   // the manga pane image placement.
   imageCandidates: ImageCandidate[];
@@ -104,6 +104,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
   const [layerCellPopup, setLayerCellPopup] = useState<string | null>(null);
   // Image-layer candidate grid (keim 2026-12-25).
   const [imageGridOpen, setImageGridOpen] = useState(false);
+  const [serverSaving, setServerSaving] = useState(false);
   const [textColorTarget, setTextColorTarget] = useState<
     "text" | "stroke" | "balloon" | null
   >(null);
@@ -3184,47 +3185,95 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                 <div
                   className="absolute inset-x-0 z-10 grid border-t bg-[var(--surface)]"
                   role="group"
-                  aria-label="ダウンロードパネル"
-                  style={{
-                    bottom: "4.25rem",
-                    gridTemplateColumns: "3fr 1fr 1fr 1.4fr",
-                  }}
+                  aria-label="保存パネル"
+                  style={{ bottom: "4.25rem" }}
                 >
-                  <input
-                    type="text"
-                    aria-label="ダウンロード名"
-                    value={downloadName}
-                    onChange={(e) => setDownloadName(e.target.value)}
-                    className="min-w-0 border border-[var(--border)] bg-[var(--surface)] px-2 text-sm rounded-[var(--radius)]"
-                    style={{ minHeight: "2.25rem", margin: "0.5rem 0.25rem 0.5rem 0.5rem" }}
-                  />
-                  <button
-                    type="button"
-                    aria-label="PNGでダウンロード"
-                    onClick={() => downloadProcessImage("png")}
-                    className="flex items-center justify-center px-1 py-0 text-xs font-semibold"
-                    style={{ minHeight: "3.25rem" }}
+                  {/* Save panel (keim 2026-12-27): two rows.
+                      Top: 統合登録 (flatten into the generated
+                      list) / サーバ保存 (archive the layer
+                      structure as a manga page, then go to
+                      the archive list). Bottom: name input /
+                      jpg / png downloads. The name input
+                      applies to jpg/png only. */}
+                  <div className="grid" style={{ gridTemplateColumns: "1fr 1fr" }}>
+                    <button
+                      type="button"
+                      aria-label="統合登録"
+                      disabled={createEditedJob.isPending || !editorCanSaveEdited}
+                      onClick={() => saveEditedFromProcessPane()}
+                      className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 text-[10px] font-semibold whitespace-nowrap disabled:opacity-50"
+                      style={{ minHeight: "3.25rem" }}
+                    >
+                      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                        <polygon points="12 2 2 7 12 12 22 7 12 2" />
+                        <polyline points="2 17 12 22 22 17" />
+                        <polyline points="2 12 12 17 22 12" />
+                      </svg>
+                      統合登録
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="サーバ保存"
+                      disabled={mangaEdit != null || serverSaving}
+                      onClick={() => {
+                        setServerSaving(true);
+                        void archiveProcessPage().finally(() =>
+                          setServerSaving(false),
+                        );
+                      }}
+                      className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 text-[10px] font-semibold whitespace-nowrap disabled:opacity-50"
+                      style={{ minHeight: "3.25rem" }}
+                    >
+                      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                        <rect x="2" y="2" width="20" height="8" rx="2" />
+                        <rect x="2" y="14" width="20" height="8" rx="2" />
+                        <path d="M6 6h.01" />
+                        <path d="M6 18h.01" />
+                      </svg>
+                      サーバ保存
+                    </button>
+                  </div>
+                  <div
+                    className="grid"
+                    style={{ gridTemplateColumns: "3fr 1fr 1fr" }}
                   >
-                    PNG
-                  </button>
-                  <button
-                    type="button"
-                    aria-label="JPGでダウンロード"
-                    onClick={() => downloadProcessImage("jpg")}
-                    className="flex items-center justify-center px-1 py-0 text-xs font-semibold"
-                    style={{ minHeight: "3.25rem" }}
-                  >
-                    JPG
-                  </button>
-                  <button
-                    type="button"
-                    aria-label="レイヤー構造をアーカイブ"
-                    onClick={() => archiveProcessPage()}
-                    className="flex items-center justify-center px-1 py-0 text-xs font-semibold"
-                    style={{ minHeight: "3.25rem" }}
-                  >
-                    アーカイブ
-                  </button>
+                    <input
+                      type="text"
+                      aria-label="ダウンロード名"
+                      value={downloadName}
+                      onChange={(e) => setDownloadName(e.target.value)}
+                      className="min-w-0 border border-[var(--border)] bg-[var(--surface)] px-2 text-sm rounded-[var(--radius)]"
+                      style={{ minHeight: "2.25rem", margin: "0.5rem 0.25rem 0.5rem 0.5rem" }}
+                    />
+                    <button
+                      type="button"
+                      aria-label="JPGでダウンロード"
+                      onClick={() => downloadProcessImage("jpg")}
+                      className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 text-[10px] font-semibold whitespace-nowrap"
+                      style={{ minHeight: "3.25rem" }}
+                    >
+                      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                        <path d="M12 4v11" />
+                        <path d="M7 11l5 5 5-5" />
+                        <path d="M4 20h16" />
+                      </svg>
+                      jpg
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="PNGでダウンロード"
+                      onClick={() => downloadProcessImage("png")}
+                      className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 text-[10px] font-semibold whitespace-nowrap"
+                      style={{ minHeight: "3.25rem" }}
+                    >
+                      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                        <path d="M12 4v11" />
+                        <path d="M7 11l5 5 5-5" />
+                        <path d="M4 20h16" />
+                      </svg>
+                      png
+                    </button>
+                  </div>
                 </div>
               )}
               <div
