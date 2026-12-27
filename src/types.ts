@@ -500,6 +500,10 @@ export interface Actions {
       composites?: { panelId: string; dataBase64: string }[];
       thumbBase64?: string;
       displayBase64?: string;
+      // Overwrite save (keim 2026-12-27): the archive page
+      // folder must already exist; a plain save must not
+      // collide with an existing folder.
+      overwrite?: boolean;
     };
     response: {
       ok: boolean;

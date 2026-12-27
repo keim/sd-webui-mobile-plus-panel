@@ -869,6 +869,48 @@ export function withTextParams(layer: TextLayer, params: TextLayerParams): TextL
   };
 }
 
+// Object insertion (keim 2026-12-27): a balloon placed by
+// tapping the manga preview lands as a layer of the tapped
+// panel, centered on the tap at the process pane's default
+// balloon size (236x356, vertical 32px, white balloon).
+// The rect is clamped inside the panel frame bbox when it
+// fits; a smaller panel keeps the tap-centered rect (the
+// frame clip cuts it in the composite). Null at the layer
+// cap.
+export function placeBalloonLayerInPanel(
+  panel: PanelGroup,
+  x: number,
+  y: number,
+  idGen: IdGen = defaultIdGen,
+): { panel: PanelGroup; layer: TextLayer } | null {
+  if (!canAddLayer(panel)) return null;
+  const w = 236;
+  const h = 356;
+  const bb = frameBBox(panel.frame);
+  let minX = x - w / 2;
+  let minY = y - h / 2;
+  if (bb.maxX - bb.minX >= w) {
+    minX = Math.min(Math.max(minX, bb.minX), bb.maxX - w);
+  }
+  if (bb.maxY - bb.minY >= h) {
+    minY = Math.min(Math.max(minY, bb.minY), bb.maxY - h);
+  }
+  const layer = createTextLayer(
+    { ...DEFAULT_BALLOON_PARAMS, text: "" },
+    { minX, minY, maxX: minX + w, maxY: minY + h },
+    { shape: "normal", tail: null, fill: "#ffffff" },
+    idGen,
+  );
+  return {
+    panel: {
+      ...panel,
+      layers: [...panel.layers, layer],
+      contentVersion: panel.contentVersion + 1,
+    },
+    layer,
+  };
+}
+
 // Expand the stored shorthand form into the in-memory
 // shape (keim 2026-12-26): stored JSON omits derivable /
 // default-equal values (stripDerivableDocument), and this

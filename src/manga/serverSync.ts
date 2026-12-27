@@ -55,6 +55,7 @@ export type ServerSaveResult = {
 };
 
 export type ServerSaveOptions = {
+  overwrite?: boolean;
   displayBase64?: string;
   thumbBase64?: string;
   composites?: { panelId: string; dataBase64: string }[];
@@ -109,6 +110,7 @@ export async function savePageToArchive(
     composites,
     thumbBase64,
     displayBase64: options.displayBase64,
+    overwrite: options.overwrite,
   });
   if (!res.ok && res.error === "missingOriginals" && res.missing?.length) {
     // The original vanished from the server (deleted job etc.):
@@ -143,6 +145,7 @@ export async function savePageToArchive(
       composites,
       thumbBase64,
       displayBase64: options.displayBase64,
+      overwrite: options.overwrite,
     });
   }
   if (!res.ok) {

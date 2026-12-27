@@ -1151,6 +1151,11 @@ const ACTIONS = {
     }
     const idRe = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
     if (!doc || !idRe.test(doc.id ?? "")) return { ok: false, error: "ドキュメントIDが不正です。" };
+    // Overwrite save (keim 2026-12-27): overwrite requires
+    // the existing archive folder; a plain (new) save must
+    // not collide with one.
+    if (args.overwrite && !store.has(doc.id)) return { ok: false, error: "上書き先のアーカイブが見つかりません。" };
+    if (!args.overwrite && store.has(doc.id)) return { ok: false, error: "同じIDのアーカイブが既にあります。" };
     const uploads = new Map();
     for (const a of args.assets ?? []) uploads.set(`${a.panelId}:${a.layerId}`, a.dataBase64);
     const struct = JSON.parse(JSON.stringify(doc));

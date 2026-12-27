@@ -32,6 +32,8 @@ import {
   MANGA_PAGE_DEFAULT_W,
   NEW_PAGE_TEMPLATES,
   placeMangaImageInPanel,
+  placeBalloonLayerInPanel,
+  panelAtPoint,
   coverAffine,
   createDocument,
   createLocalImageLayer,
@@ -555,8 +557,27 @@ export function MangaPane(props: {
   // selected (keim 2026-12-26). The pane remounts on every
   // entry, so the initial state covers all entrances.
   const [tool, setTool] = useState<
-    "split" | "image" | "json" | "save" | null
+    "split" | "image" | "object" | "json" | "save" | null
   >("split");
+  // Object insertion (keim 2026-12-27): the popup holds
+  // only the 吹き出し button for now; tapping the preview
+  // places a balloon layer in the tapped panel and opens
+  // the text input above the popup, editing that layer
+  // live. 確定 (or Enter) just closes the input.
+  const [objectText, setObjectText] = useState<{
+    panelId: string;
+    layerId: string;
+    text: string;
+  } | null>(null);
+  const [objectMessage, setObjectMessage] = useState<string | null>(null);
+  const objectTapRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+  } | null>(null);
+  // Overwrite-save confirmation popup (keim 2026-12-27),
+  // opened by the capsule サーバ保存 button.
+  const [overwriteConfirm, setOverwriteConfirm] = useState(false);
   // Bleed sub-popup of the split popup (keim 2026-12-24):
   // opened by the 断ち切り button, only for a selected
   // main (split-tree) panel.
@@ -595,8 +616,11 @@ export function MangaPane(props: {
   // short-lived status notice, same form as the process
   // pane's crop notice (role=status, auto-clear 5s).
   // Failure already has its own alert + retry row below.
-  const [saveNotice, setSaveNotice] = useState(false);
+  const [saveNotice, setSaveNotice] = useState<string | null>(null);
   const saveNoticeTimerRef = useRef<number | undefined>(undefined);
+  // Last archive-save route, so the error retry repeats the
+  // same new / overwrite save.
+  const saveModeRef = useRef<"new" | "overwrite">("new");
   // Serialized document as last persisted locally / loaded;
   // an unchanged document must not flip back to dirty (unsent)
   // just by being opened.
@@ -974,6 +998,12 @@ export function MangaPane(props: {
     setDoc(next);
     setSelectedPanelId(next.pages[0]?.panels[0]?.id ?? null);
     setTool(null);
+    // New page resets the overwrite binding (keim
+    // 2026-12-27): the fresh document has no archive
+    // folder, so the capsule サーバ保存 disables.
+    setObjectText(null);
+    setObjectMessage(null);
+    setOverwriteConfirm(false);
     setNewPageOpen(false);
   };
 
@@ -1045,6 +1075,11 @@ export function MangaPane(props: {
   // creation / duplication live in the split popup (keim
   // 2026-12-24); there is no new-panel capsule button.
   const selectTool = (next: typeof tool) => {
+    if (next !== "object") {
+      setObjectText(null);
+      setObjectMessage(null);
+    }
+    setOverwriteConfirm(false);
     if (tool === next) {
       setTool(null);
       return;
@@ -1196,13 +1231,72 @@ export function MangaPane(props: {
     };
   };
 
+  // Object insertion tap (keim 2026-12-27): a tap (not a
+  // drag / pinch) on the preview while the object popup is
+  // open places a balloon in the tapped panel and opens
+  // its text input above the popup. Outside every panel
+  // (hidden panels included) nothing is placed and a
+  // message says so; at the layer cap likewise.
+  const placeBalloonAt = (clientX: number, clientY: number) => {
+    if (!page) return;
+    const view = captureView();
+    if (!view || view.scale <= 0) return;
+    const x = (clientX - view.originX) / view.scale;
+    const y = (clientY - view.originY) / view.scale;
+    const panel = panelAtPoint(page, x, y);
+    if (!panel) {
+      setObjectMessage("コマの中をタップしてください。");
+      return;
+    }
+    const placed = placeBalloonLayerInPanel(panel, x, y);
+    if (!placed) {
+      setObjectMessage("レイヤー上限（10枚）に達しています。");
+      return;
+    }
+    updatePage(replacePanel(page, placed.panel));
+    setSelectedPanelId(panel.id);
+    setObjectText({ panelId: panel.id, layerId: placed.layer.id, text: "" });
+    setObjectMessage(null);
+  };
+  const updateObjectText = (text: string) => {
+    if (!page || !objectText) return;
+    setObjectText({ ...objectText, text });
+    const panel = page.panels.find((pn) => pn.id === objectText.panelId);
+    if (!panel) return;
+    updatePage(replacePanel(page, {
+      ...panel,
+      layers: panel.layers.map((l) =>
+        l.id === objectText.layerId && l.kind === "text"
+          ? {
+              ...l,
+              params: { ...l.params, text },
+              contentVersion: l.contentVersion + 1,
+            }
+          : l),
+      contentVersion: panel.contentVersion + 1,
+    }));
+  };
+
   const onPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     activePointersRef.current.add(e.pointerId);
     zoom.handlers.onPointerDown(e);
     // Second finger: pinch takes over (drag already cancelled
     // and reverted via onPinchStart); never start a panel drag.
-    if (activePointersRef.current.size > 1) return;
+    if (activePointersRef.current.size > 1) {
+      objectTapRef.current = null;
+      return;
+    }
     if (!page) return;
+    if (tool === "object") {
+      // Placement is on tap release; drags stay zoom pans
+      // and never select / move panels in this tool.
+      objectTapRef.current = {
+        pointerId: e.pointerId,
+        startX: e.clientX,
+        startY: e.clientY,
+      };
+      return;
+    }
     const target = e.target as Element;
     const vertexAttr = target.getAttribute("data-manga-vertex");
     const edgeAttr = target.getAttribute("data-manga-edge");
@@ -1326,6 +1420,15 @@ export function MangaPane(props: {
 
   const onPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     zoom.handlers.onPointerMove(e);
+    const tap = objectTapRef.current;
+    if (
+      tap &&
+      tap.pointerId === e.pointerId &&
+      Math.hypot(e.clientX - tap.startX, e.clientY - tap.startY) >=
+        DRAG_ARM_PX
+    ) {
+      objectTapRef.current = null;
+    }
     const lp = longPressRef.current;
     if (
       lp &&
@@ -1495,6 +1598,13 @@ export function MangaPane(props: {
   const onPointerEnd = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.type === "pointercancel") zoom.handlers.onPointerCancel(e);
     else zoom.handlers.onPointerUp(e);
+    const tap = objectTapRef.current;
+    if (tap && tap.pointerId === e.pointerId) {
+      objectTapRef.current = null;
+      if (e.type !== "pointercancel" && tool === "object") {
+        placeBalloonAt(e.clientX, e.clientY);
+      }
+    }
     if (longPressRef.current?.pointerId === e.pointerId) {
       clearLongPress();
     }
@@ -1583,40 +1693,57 @@ export function MangaPane(props: {
     }
   };
 
-  // Archive save (keim 2026-12-22): server save is unified
-  // into the archive — the current page is written as a
-  // standalone archive page. A page already bound to an
-  // archive folder writes back there; an unarchived single
-  // page gets a fresh page id and becomes bound; with
-  // multiple pages (JSON import) only the current page is
-  // archived as a new page and the temporary local copy keeps
-  // every page (still dirty).
-  const saveToArchive = async () => {
+  // Archive save, two routes (keim 2026-12-27): the save
+  // panel's サーバ保存 always writes a NEW archive page;
+  // the capsule's サーバ保存 overwrites the archive page
+  // this document is bound to (opened from the archive
+  // list pencil, or the page a new save just created),
+  // after a confirmation popup. A new page / JSON import
+  // has no binding, so the capsule button is disabled
+  // there. Multi-page documents (JSON import) archive the
+  // current page as a new page only and stay unbound.
+  const boundArchiveId =
+    doc && doc.pages.length === 1 && doc.storage === "page"
+      ? doc.id
+      : null;
+  const saveToArchive = async (mode: "new" | "overwrite") => {
     if (!doc || !page || saveState === "saving") return;
+    if (mode === "overwrite" && !boundArchiveId) return;
+    saveModeRef.current = mode;
     flushPendingSave();
     setSaveState("saving");
     setSaveError(null);
-    setSaveNotice(false);
+    setSaveNotice(null);
+    setOverwriteConfirm(false);
     window.clearTimeout(saveNoticeTimerRef.current);
     try {
       const single = doc.pages.length === 1;
-      const bound = single && doc.storage === "page";
-      const archiveDoc: MangaDocument = bound
-        ? doc
-        : {
-            ...doc,
-            id: `page-${Date.now().toString(36)}`,
-            storage: "page",
-            pages: [page],
-          };
+      const archiveDoc: MangaDocument =
+        mode === "overwrite"
+          ? doc
+          : {
+              ...doc,
+              id: `page-${Date.now().toString(36)}-${Math.random()
+                .toString(36)
+                .slice(2, 8)}`,
+              storage: "page",
+              pages: [page],
+              // A new archive page is a fresh identity: the
+              // source archive's counter/seed meta does not
+              // carry over.
+              archive: undefined,
+            };
       const result = await savePageToArchive(
         archiveDoc,
         uploadedAssetIdsRef.current,
-        await pageCompositeJpegs(),
+        {
+          ...(await pageCompositeJpegs()),
+          overwrite: mode === "overwrite",
+        },
       );
       uploadedAssetIdsRef.current = result.uploadedAssetIds;
       if (single) {
-        if (!bound) {
+        if (mode === "new") {
           persistedJsonRef.current = JSON.stringify(archiveDoc);
           setDoc(archiveDoc);
         }
@@ -1628,10 +1755,14 @@ export function MangaPane(props: {
         setDirty(false);
       }
       setSaveState("saved");
-      setSaveNotice(true);
+      setSaveNotice(
+        mode === "overwrite"
+          ? "上書き保存しました"
+          : "サーバに保存しました",
+      );
       window.clearTimeout(saveNoticeTimerRef.current);
       saveNoticeTimerRef.current = window.setTimeout(
-        () => setSaveNotice(false),
+        () => setSaveNotice(null),
         5000,
       );
       // Refresh the archive list (keim 2026-12-26): the
@@ -1669,6 +1800,8 @@ export function MangaPane(props: {
       setPageIndex(0);
       clearSelection();
       setTool(null);
+      setObjectText(null);
+      setOverwriteConfirm(false);
       setImportText("");
       setImportMessage(
         warnings.length > 0
@@ -1802,7 +1935,7 @@ export function MangaPane(props: {
           className="pointer-events-none absolute left-2 z-20 max-w-[calc(100%-1rem)] border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-sm"
           style={{ top: "calc(3.375rem + 1rem)" }}
         >
-          サーバに保存しました
+          {saveNotice}
         </p>
       )}
       <div
@@ -2190,7 +2323,7 @@ export function MangaPane(props: {
           <button
             type="button"
             aria-label="アーカイブ保存を再試行"
-            onClick={() => void saveToArchive()}
+            onClick={() => void saveToArchive(saveModeRef.current)}
             className={toolbarButton}
             style={{ height: "2.75rem", minHeight: "2.75rem" }}
           >
@@ -2269,22 +2402,19 @@ export function MangaPane(props: {
         </span>
       </div>
 
-      {/* Bottom capsule (keim 2026-12-22): 1 row x 7 columns,
-          same format as the process pane's bottom capsule —
-          floating pill, 3rem round icon buttons, exclusive
-          toggle, popups above it in the process popup format
-          (full-width bar at bottom 4.25rem). Columns:
-          コマ分割 / 空白 / 画像設置 / 空白 /
-          json読み込み / ファイル保存 / コマ編集 (the
-          new-panel button was deleted 2026-12-24; its
-          column stays blank so the other buttons keep
-          their positions). */}
+      {/* Bottom capsule (keim 2026-12-22, reordered
+          2026-12-27): 1 row x 7 columns, no blanks — 分割 /
+          画像挿入 / オブジェクト挿入 / json読込 / 保存 /
+          コマ編集 / サーバ保存 (overwrite; disabled until
+          the document is bound to an archive page). Same
+          floating-pill format as the process pane; popups
+          above it in the process popup format. */}
       <div className="relative" style={{ height: "4.25rem" }}>
         {tool === "split" && (
           <div
             className="absolute inset-x-0 z-20 grid border-t bg-[var(--surface)]"
             role="group"
-            aria-label="コマ分割パネル"
+            aria-label="分割パネル"
             style={{ bottom: "4.25rem" }}
           >
             {/* Split popup (keim 2026-12-22, labels renamed
@@ -2585,18 +2715,94 @@ export function MangaPane(props: {
         {tool === "image" && (
           <ImageCandidateGrid
             candidates={props.imageCandidates ?? []}
-            ariaLabel="画像設置パネル"
+            ariaLabel="画像挿入パネル"
             pickLabelPrefix="画像を配置"
             disabled={!page}
             onPick={(candidate) => void placeCandidateImage(candidate)}
             onFile={(f) => void placeImageFile(f)}
           />
         )}
+        {tool === "object" && (
+          <div
+            className="absolute inset-x-0 z-20 grid border-t bg-[var(--surface)]"
+            role="group"
+            aria-label="オブジェクト挿入パネル"
+            style={{ bottom: "4.25rem" }}
+          >
+            {/* Object insertion (keim 2026-12-27): only the
+                吹き出し button for now. Tapping the preview
+                places the balloon in the tapped panel; the
+                text input then appears above this popup and
+                edits the placed layer live. */}
+            {objectText && (
+              <div
+                className="grid items-center gap-2 px-2 py-2"
+                style={{ gridTemplateColumns: "1fr auto" }}
+              >
+                <input
+                  type="text"
+                  aria-label="吹き出しテキスト"
+                  value={objectText.text}
+                  autoFocus
+                  onChange={(e) => updateObjectText(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") setObjectText(null);
+                  }}
+                  placeholder="セリフ"
+                  className="min-w-0 border border-[var(--border)] bg-[var(--surface)] px-2 text-base text-[var(--text)] rounded-[var(--radius)]"
+                  style={{ minHeight: "2.75rem" }}
+                />
+                <button
+                  type="button"
+                  aria-label="吹き出しテキスト確定"
+                  onClick={() => setObjectText(null)}
+                  className="rounded-full border border-[var(--border)] px-4 text-sm font-semibold"
+                  style={{
+                    minHeight: "2.75rem",
+                    backgroundColor: "var(--accent)",
+                    color: "var(--accent-text)",
+                  }}
+                >
+                  確定
+                </button>
+              </div>
+            )}
+            {objectMessage && (
+              <p
+                role="status"
+                data-manga-object-message="true"
+                className="px-2 pt-2 text-sm text-[var(--text)]"
+              >
+                {objectMessage}
+              </p>
+            )}
+            <div className="grid" style={{ gridTemplateColumns: "1fr" }}>
+              <button
+                type="button"
+                aria-label="吹き出し"
+                aria-pressed={true}
+                disabled={!page}
+                onClick={() => setObjectMessage(null)}
+                className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 text-[10px] font-semibold whitespace-nowrap disabled:opacity-50"
+                style={{
+                  minHeight: "3.25rem",
+                  backgroundColor: "var(--accent)",
+                  color: "var(--accent-text)",
+                }}
+              >
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M4 4h16v12H9l-5 4z" />
+                </svg>
+                吹き出し
+              </button>
+            </div>
+          </div>
+        )}
         {tool === "json" && (
           <div
             className="absolute inset-x-0 z-20 grid gap-2 border-t bg-[var(--surface)] px-2 py-2"
             role="group"
-            aria-label="json読み込みパネル"
+            aria-label="json読込パネル"
             style={{ bottom: "4.25rem" }}
           >
             <textarea
@@ -2638,7 +2844,7 @@ export function MangaPane(props: {
           <div
             className="absolute inset-x-0 z-20 grid border-t bg-[var(--surface)]"
             role="group"
-            aria-label="ファイル保存パネル"
+            aria-label="保存パネル"
             style={{ bottom: "4.25rem" }}
           >
             {/* Save panel (keim 2026-12-27): two rows, same
@@ -2652,9 +2858,9 @@ export function MangaPane(props: {
             <div className="grid" style={{ gridTemplateColumns: "1fr" }}>
               <button
                 type="button"
-                aria-label="サーバ保存"
+                aria-label="新規サーバ保存"
                 disabled={!doc || saveState === "saving"}
-                onClick={() => void saveToArchive()}
+                onClick={() => void saveToArchive("new")}
                 className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 text-[10px] font-semibold whitespace-nowrap disabled:opacity-50"
                 style={{ minHeight: "3.25rem" }}
               >
@@ -2712,6 +2918,41 @@ export function MangaPane(props: {
             </div>
           </div>
         )}
+        {overwriteConfirm && boundArchiveId && (
+          <div
+            className="absolute inset-x-0 z-30 grid gap-2 border-t bg-[var(--surface)] px-3 py-3"
+            role="alertdialog"
+            aria-label="上書き保存確認"
+            style={{ bottom: "4.25rem" }}
+          >
+            <p className="text-sm text-[var(--text)]">
+              アーカイブページを上書き保存しますか？
+            </p>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                aria-label="上書き保存キャンセル"
+                onClick={() => setOverwriteConfirm(false)}
+                className="rounded-full border border-[var(--border)] px-3 py-3 text-sm font-semibold text-[var(--text)]"
+              >
+                キャンセル
+              </button>
+              <button
+                type="button"
+                aria-label="上書き保存実行"
+                disabled={saveState === "saving"}
+                onClick={() => void saveToArchive("overwrite")}
+                className="rounded-full border border-[var(--border)] px-3 py-3 text-sm font-semibold disabled:opacity-50"
+                style={{
+                  backgroundColor: "var(--accent)",
+                  color: "var(--accent-text)",
+                }}
+              >
+                上書き保存
+              </button>
+            </div>
+          </div>
+        )}
         <div
           role="group"
           aria-label="漫画メニュー"
@@ -2723,60 +2964,11 @@ export function MangaPane(props: {
         >
           {(
             [
-              ["split", "コマ分割", "M4 4h16v16H4zM12 4v16"],
-            ] as const
-          ).map(([key, label, d]) => (
-            <button
-              key={key}
-              type="button"
-              aria-label={label}
-              aria-pressed={tool === key}
-              onClick={() => selectTool(key)}
-              className="flex items-center justify-center rounded-full disabled:opacity-50"
-              style={{
-                width: "3rem",
-                height: "3rem",
-                ...(tool === key
-                  ? { backgroundColor: "var(--accent)", color: "var(--accent-text)" }
-                  : {}),
-              }}
-            >
-              <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <path d={d} />
-              </svg>
-            </button>
-          ))}
-          <div aria-hidden="true" style={{ width: "3rem", height: "3rem" }} />
-          {(
-            [
-              ["image", "画像設置", "M4 5h16v14H4zM4 16l5-5 3 3 3-3 5 5M9 9h.01"],
-            ] as const
-          ).map(([key, label, d]) => (
-            <button
-              key={key}
-              type="button"
-              aria-label={label}
-              aria-pressed={tool === key}
-              onClick={() => selectTool(key)}
-              className="flex items-center justify-center rounded-full disabled:opacity-50"
-              style={{
-                width: "3rem",
-                height: "3rem",
-                ...(tool === key
-                  ? { backgroundColor: "var(--accent)", color: "var(--accent-text)" }
-                  : {}),
-              }}
-            >
-              <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <path d={d} />
-              </svg>
-            </button>
-          ))}
-          <div aria-hidden="true" style={{ width: "3rem", height: "3rem" }} />
-          {(
-            [
-              ["json", "json読み込み", "M8 4c-2 0-3 1-3 3v3c0 1-1 2-2 2 1 0 2 1 2 2v3c0 2 1 3 3 3M16 4c2 0 3 1 3 3v3c0 1 1 2 2 2-1 0-2 1-2 2v3c0 2-1 3-3 3"],
-              ["save", "ファイル保存", "M12 4v11M7 11l5 5 5-5M4 20h16"],
+              ["split", "分割", "M4 4h16v16H4zM12 4v16"],
+              ["image", "画像挿入", "M4 5h16v14H4zM4 16l5-5 3 3 3-3 5 5M9 9h.01"],
+              ["object", "オブジェクト挿入", "M4 4h16v12H9l-5 4z"],
+              ["json", "json読込", "M8 4c-2 0-3 1-3 3v3c0 1-1 2-2 2 1 0 2 1 2 2v3c0 2 1 3 3 3M16 4c2 0 3 1 3 3v3c0 1 1 2 2 2-1 0-2 1-2 2v3c0 2-1 3-3 3"],
+              ["save", "保存", "M5 3h11l3 3v15H5zM8 3v5h7V3M8 21v-7h8v7"],
             ] as const
           ).map(([key, label, d]) => (
             <button
@@ -2816,6 +3008,28 @@ export function MangaPane(props: {
             <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
               <path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z" />
               <path d="m15 5 4 4" />
+            </svg>
+          </button>
+          <button
+            type="button"
+            aria-label="サーバ保存"
+            aria-pressed={overwriteConfirm}
+            disabled={!boundArchiveId || saveState === "saving"}
+            onClick={() => setOverwriteConfirm((o) => !o)}
+            className="flex items-center justify-center rounded-full disabled:opacity-50"
+            style={{
+              width: "3rem",
+              height: "3rem",
+              ...(overwriteConfirm
+                ? { backgroundColor: "var(--accent)", color: "var(--accent-text)" }
+                : {}),
+            }}
+          >
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <rect x="2" y="2" width="20" height="8" rx="2" />
+              <rect x="2" y="14" width="20" height="8" rx="2" />
+              <path d="M6 6h.01" />
+              <path d="M6 18h.01" />
             </svg>
           </button>
         </div>

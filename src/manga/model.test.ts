@@ -6,6 +6,7 @@ import {
   addPanel,
   canAddLayer,
   placeMangaImageInPanel,
+  placeBalloonLayerInPanel,
   duplicateLayer,
   coverAffine,
   createDocument,
@@ -1462,5 +1463,28 @@ describe("manga-placed image insertion (keim 2026-12-25)", () => {
     expect(bottom.kind === "image" && bottom.source.type === "server" && bottom.source.ref.id).toBe(1);
     expect(top.kind === "image" && top.source.type === "server" && top.source.ref.id).toBe(2);
     expect(top.id).toBe(copy.id);
+  });
+});
+
+describe("object insertion balloon placement (keim 2026-12-27)", () => {
+  it("centers on the tap, clamps inside the frame bbox, defaults vertical 32px white", () => {
+    const panel = createPanel({ minX: 100, minY: 100, maxX: 900, maxY: 1300 }, seqIds());
+    const placed = placeBalloonLayerInPanel(panel, 500, 700, seqIds())!;
+    expect(placed.panel.layers).toHaveLength(1);
+    expect(placed.layer.rect).toEqual({ minX: 382, minY: 522, maxX: 618, maxY: 878 });
+    expect(placed.layer.params).toMatchObject({ text: "", fontSize: 32, writingMode: "vertical-rl" });
+    expect(placed.layer.balloon).toEqual({ shape: "normal", tail: null, fill: "#ffffff" });
+    const edge = placeBalloonLayerInPanel(panel, 120, 120, seqIds())!;
+    expect(edge.layer.rect.minX).toBe(100);
+    expect(edge.layer.rect.minY).toBe(100);
+  });
+  it("returns null at the layer cap", () => {
+    const panel = createPanel({ minX: 0, minY: 0, maxX: 900, maxY: 1300 }, seqIds());
+    const full = {
+      ...panel,
+      layers: Array.from({ length: MANGA_LAYER_MAX }, () =>
+        createTextLayer({ ...DEFAULT_BALLOON_PARAMS }, { minX: 0, minY: 0, maxX: 10, maxY: 10 }, null, seqIds())),
+    };
+    expect(placeBalloonLayerInPanel(full, 100, 100, seqIds())).toBeNull();
   });
 });
