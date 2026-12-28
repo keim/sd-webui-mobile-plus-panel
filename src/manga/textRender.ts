@@ -9,7 +9,13 @@
 // outline line (from the balloon shape alpha only, so
 // lettering overflowing the balloon gets no fringe); for a
 // plain text layer it is the glyph border.
-import type { DrawBBox, DrawTextSpec } from "../geometry";
+import {
+  affineApply,
+  type AffineMatrix,
+  type DrawBBox,
+  type DrawTextSpec,
+  type LayerQuad,
+} from "../geometry";
 import {
   outlineBandRGBA,
   signedDistanceField,
@@ -78,6 +84,84 @@ export function textBitmapBBox(spec: DrawTextSpec): DrawBBox {
     maxX: Math.ceil(maxX),
     maxY: Math.ceil(maxY),
   };
+}
+
+// Text scale drag (keim 2026-12-21): font size is absolute
+// and never scales with the layer. The drag stretches the
+// balloon rect (spec) and re-renders; the affine stays
+// rotation + translation. Margin around the text is
+// adjusted by balloon size alone. `m` is the drag transform
+// (quad0 -> quad, canvas space), `affine0` the cutout
+// affine at drag start (bitmap pixels -> canvas), `live`
+// their composition. Spec points reach canvas space only
+// through affine0 applied to bitmap-local coordinates —
+// adding the translation delta alone drops the rotation
+// and shifts the center after a rotate (keim 2026-12-28).
+export function textScaleDrag(
+  spec0: DrawTextSpec,
+  affine0: AffineMatrix,
+  quad0: LayerQuad,
+  quad: LayerQuad,
+  m: AffineMatrix,
+  live: AffineMatrix,
+): { spec: DrawTextSpec; affine: AffineMatrix } {
+  const bb0 = textBitmapBBox(spec0);
+  const toCanvas = (p: { x: number; y: number }) =>
+    affineApply(affine0, p.x - bb0.minX, p.y - bb0.minY);
+  const edge = (q: LayerQuad, i: number, j: number) => {
+    const a = q[i] as { x: number; y: number };
+    const b = q[j] as { x: number; y: number };
+    return Math.hypot(b.x - a.x, b.y - a.y) || 1;
+  };
+  const sx = edge(quad, 0, 1) / edge(quad0, 0, 1);
+  const sy = edge(quad, 0, 3) / edge(quad0, 0, 3);
+  const w = Math.max(40, (spec0.rect.maxX - spec0.rect.minX) * sx);
+  const h = Math.max(40, (spec0.rect.maxY - spec0.rect.minY) * sy);
+  const center0 = toCanvas({
+    x: (spec0.rect.minX + spec0.rect.maxX) / 2,
+    y: (spec0.rect.minY + spec0.rect.maxY) / 2,
+  });
+  const center1 = affineApply(m, center0.x, center0.y);
+  const spec: DrawTextSpec = {
+    ...spec0,
+    rect: {
+      minX: center1.x - w / 2,
+      minY: center1.y - h / 2,
+      maxX: center1.x + w / 2,
+      maxY: center1.y + h / 2,
+    },
+    balloon: spec0.balloon
+      ? {
+          ...spec0.balloon,
+          tail: spec0.balloon.tail
+            ? (() => {
+                const tail0 = toCanvas(spec0.balloon.tail);
+                return affineApply(m, tail0.x, tail0.y);
+              })()
+            : null,
+        }
+      : null,
+  };
+  const bb1 = textBitmapBBox(spec);
+  const theta = Math.atan2(live.b, live.a);
+  const cos = Math.cos(theta);
+  const sin = Math.sin(theta);
+  const bmpCenter0 = toCanvas({
+    x: (bb0.minX + bb0.maxX) / 2,
+    y: (bb0.minY + bb0.maxY) / 2,
+  });
+  const target = affineApply(m, bmpCenter0.x, bmpCenter0.y);
+  const hw = (bb1.maxX - bb1.minX) / 2;
+  const hh = (bb1.maxY - bb1.minY) / 2;
+  const affine = {
+    a: cos,
+    b: sin,
+    c: -sin,
+    d: cos,
+    e: target.x - (cos * hw - sin * hh),
+    f: target.y - (sin * hw + cos * hh),
+  };
+  return { spec, affine };
 }
 
 function balloonPath(

@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { textBitmapBBox } from "./textRender";
+import { textBitmapBBox, textScaleDrag } from "./textRender";
+import {
+  affineApply,
+  affineCompose,
+  affineFromQuads,
+  layerHandleDragQuad,
+  type LayerQuad,
+} from "../geometry";
 import { DEFAULT_BALLOON_PARAMS, DEFAULT_TEXT_PARAMS, expandStoredDocument, createDocument, createPanel, createTextLayer } from "./model";
 import type { DrawTextSpec } from "../geometry";
 
@@ -69,5 +76,70 @@ describe("expandStoredDocument", () => {
       color: "#000000", opacity: 100, threshold: 128,
     });
     expect(l0.balloon?.fill).toBe("#ffffff");
+  });
+});
+
+describe("textScaleDrag", () => {
+  // Rotate first, then scale: the center must follow the
+  // drag transform exactly (keim 2026-12-28 — the old math
+  // added the translation delta without the rotation and
+  // shifted the center by ~95px at 30 degrees).
+  it("keeps the center on the drag transform after rotation", () => {
+    const spec0: DrawTextSpec = {
+      ...base,
+      balloon: { shape: "normal", tail: { x: 320, y: 640 }, fill: "#ffffff" },
+    };
+    const bb0 = textBitmapBBox(spec0);
+    const th = Math.PI / 6;
+    const cos = Math.cos(th);
+    const sin = Math.sin(th);
+    const affine0 = { a: cos, b: sin, c: -sin, d: cos, e: 500, f: 300 };
+    const corner = (x: number, y: number) =>
+      affineApply(affine0, x - bb0.minX, y - bb0.minY);
+    const quad0: LayerQuad = [
+      corner(bb0.minX, bb0.minY),
+      corner(bb0.maxX, bb0.minY),
+      corner(bb0.maxX, bb0.maxY),
+      corner(bb0.minX, bb0.maxY),
+    ];
+    const se = quad0[2];
+    const quad = layerHandleDragQuad(
+      quad0, "se", se,
+      { x: se.x + 120 * cos, y: se.y + 120 * sin },
+      1,
+    );
+    const m = affineFromQuads(quad0, quad)!;
+    const live = affineCompose(m, affine0);
+    const { spec, affine } = textScaleDrag(spec0, affine0, quad0, quad, m, live);
+    // Rect center = drag transform of the rotated rect center.
+    const rectC0 = corner(
+      (spec0.rect.minX + spec0.rect.maxX) / 2,
+      (spec0.rect.minY + spec0.rect.maxY) / 2,
+    );
+    const wantC = affineApply(m, rectC0.x, rectC0.y);
+    expect((spec.rect.minX + spec.rect.maxX) / 2).toBeCloseTo(wantC.x, 6);
+    expect((spec.rect.minY + spec.rect.maxY) / 2).toBeCloseTo(wantC.y, 6);
+    // Bitmap center likewise, through the new affine.
+    const bb1 = textBitmapBBox(spec);
+    const bmpC1 = affineApply(
+      affine,
+      (bb1.maxX - bb1.minX) / 2,
+      (bb1.maxY - bb1.minY) / 2,
+    );
+    const bmpC0 = corner(
+      (bb0.minX + bb0.maxX) / 2,
+      (bb0.minY + bb0.maxY) / 2,
+    );
+    const wantBmp = affineApply(m, bmpC0.x, bmpC0.y);
+    expect(bmpC1.x).toBeCloseTo(wantBmp.x, 6);
+    expect(bmpC1.y).toBeCloseTo(wantBmp.y, 6);
+    // Tail follows the same transform.
+    const tail0 = corner(320, 640);
+    const wantTail = affineApply(m, tail0.x, tail0.y);
+    expect(spec.balloon?.tail?.x).toBeCloseTo(wantTail.x, 6);
+    expect(spec.balloon?.tail?.y).toBeCloseTo(wantTail.y, 6);
+    // Rotation is preserved, no scale baked into the affine.
+    expect(Math.atan2(affine.b, affine.a)).toBeCloseTo(th, 6);
+    expect(Math.hypot(affine.a, affine.b)).toBeCloseTo(1, 6);
   });
 });
