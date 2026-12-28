@@ -495,14 +495,16 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
   // Draw color popup linkage (keim 2026-12-28): the popup
   // edits 色 and 境界色. Normal / text / balloon / stamp
   // link both to their layer colors (balloon 色 = balloon
-  // background fill); fill / effect / image have no outline
+  // background fill). Fill instead edits 始点色 and 終点色
+  // (keim 2026-12-28). Effect / image have no outline
   // color, so 境界色 is disabled and 色 links to the layer
-  // setting color (fill = start color, effect = line color;
-  // image has no color setting, so the draw color itself —
-  // drawing on it rasterizes to a normal layer). Locked
-  // layers keep their parameters (the update functions
-  // guard), so the targets disable except the plain draw
-  // color on normal / image.
+  // setting color (effect = line color; image has no color
+  // setting, so the draw color itself — drawing on it
+  // rasterizes to a normal layer). Locked layers keep
+  // their parameters (the update functions guard), so the
+  // targets disable except the plain draw color on
+  // normal / image. The "outline" target slot doubles as
+  // the fill end color.
   const drawLinkedColor =
     layerKind === "stamp"
       ? (activeStamp?.color ?? drawColor)
@@ -519,11 +521,14 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
     layerKind === "normal" ||
     layerKind === "text" ||
     layerKind === "balloon" ||
-    layerKind === "stamp";
+    layerKind === "stamp" ||
+    layerKind === "fill";
   const drawOutlineColor =
-    layerKind === "stamp"
-      ? (activeStamp?.outlineColor ?? "#ffffff")
-      : layerKind === "text"
+    layerKind === "fill"
+      ? (activeGradient?.rightColor ?? "#ffffff")
+      : layerKind === "stamp"
+        ? (activeStamp?.outlineColor ?? "#ffffff")
+        : layerKind === "text"
         ? (activeText?.outline?.color ?? DEFAULT_TEXT_OUTLINE_EFFECT.color)
         : layerKind === "balloon"
           ? (activeText?.outline?.color ??
@@ -559,6 +564,8 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
             color,
           },
         });
+      } else if (layerKind === "fill") {
+        updateActiveGradientLayer({ rightColor: color });
       } else if (layerKind === "normal") {
         updateOutlineEffect({ color });
       }
@@ -1809,12 +1816,12 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                     style={{ bottom: "8rem" }}
                   >
                     <div className="mb-1 grid grid-cols-2 gap-1">
-                      <button type="button" aria-label="色の対象" aria-pressed={drawColorTargetEffective === "color"} disabled={!drawColorSelectable || drawColorLocked} onClick={() => setDrawColorTarget("color")} className="flex items-center justify-center gap-1 border border-[var(--border)] px-1 text-xs font-semibold disabled:opacity-50" style={{ minHeight: "2.25rem", backgroundColor: drawColorTargetEffective === "color" ? "var(--surface-alt)" : undefined }}>
-                        色
+                      <button type="button" aria-label={layerKind === "fill" ? "始点色の対象" : "色の対象"} aria-pressed={drawColorTargetEffective === "color"} disabled={!drawColorSelectable || drawColorLocked} onClick={() => setDrawColorTarget("color")} className="flex items-center justify-center gap-1 border border-[var(--border)] px-1 text-xs font-semibold disabled:opacity-50" style={{ minHeight: "2.25rem", backgroundColor: drawColorTargetEffective === "color" ? "var(--surface-alt)" : undefined }}>
+                        {layerKind === "fill" ? "始点色" : "色"}
                         <span aria-hidden="true" data-draw-linked-swatch="true" className="block h-5 w-8 border border-[var(--border)]" style={{ backgroundColor: drawLinkedColor }} />
                       </button>
-                      <button type="button" aria-label="境界色の対象" aria-pressed={drawColorTargetEffective === "outline"} disabled={!drawOutlineSelectable || drawColorLocked} onClick={() => setDrawColorTarget("outline")} className="flex items-center justify-center gap-1 border border-[var(--border)] px-1 text-xs font-semibold disabled:opacity-50" style={{ minHeight: "2.25rem", backgroundColor: drawColorTargetEffective === "outline" ? "var(--surface-alt)" : undefined }}>
-                        境界色
+                      <button type="button" aria-label={layerKind === "fill" ? "終点色の対象" : "境界色の対象"} aria-pressed={drawColorTargetEffective === "outline"} disabled={!drawOutlineSelectable || drawColorLocked} onClick={() => setDrawColorTarget("outline")} className="flex items-center justify-center gap-1 border border-[var(--border)] px-1 text-xs font-semibold disabled:opacity-50" style={{ minHeight: "2.25rem", backgroundColor: drawColorTargetEffective === "outline" ? "var(--surface-alt)" : undefined }}>
+                        {layerKind === "fill" ? "終点色" : "境界色"}
                         <span aria-hidden="true" data-draw-outline-swatch="true" className="block h-5 w-8 border border-[var(--border)]" style={{ backgroundColor: drawOutlineColor }} />
                       </button>
                     </div>
