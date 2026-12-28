@@ -5949,7 +5949,10 @@ export function App() {
       useProcessStore.getState().drawBalloonTool === "text"
     ) {
       const bb = textBitmapBBox(data.text);
-      const tb = textBlockBBox(data.text);
+      const tb = textBlockBBox(
+        data.text,
+        useProcessStore.getState().drawBalloonLobeIndex,
+      );
       const m = data.cutout.affine;
       const toCanvas = (x: number, y: number) =>
         affineApply(m, x - bb.minX, y - bb.minY);

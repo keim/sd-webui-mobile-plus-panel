@@ -104,6 +104,12 @@ export type ProcessState = {
   // しっぽ (drag from inside the balloon adds a tail).
   drawBalloonTool: "balloon" | "text" | "tail";
   setDrawBalloonTool: Setter<"balloon" | "text" | "tail">;
+  // Balloon lobe the draw tools last touched (keim
+  // 2026-12-28): -1 = primary, otherwise extraBalloons
+  // index. The text edit popup and the draw font-size
+  // slider act on this lobe's lettering.
+  drawBalloonLobeIndex: number;
+  setDrawBalloonLobeIndex: Setter<number>;
   drawBrush: number;
   setDrawBrush: Setter<number>;
   drawTool: "pen" | "line" | "eraser";
@@ -284,6 +290,8 @@ export const useProcessStore = create<ProcessState>()((set, get) => ({
   setDrawTextEditOpen: makeSetter<boolean>(set, get, "drawTextEditOpen"),
   drawBalloonTool: "balloon",
   setDrawBalloonTool: makeSetter<"balloon" | "text" | "tail">(set, get, "drawBalloonTool"),
+  drawBalloonLobeIndex: -1,
+  setDrawBalloonLobeIndex: makeSetter<number>(set, get, "drawBalloonLobeIndex"),
   drawBrush: 20,
   setDrawBrush: makeSetter<number>(set, get, "drawBrush"),
   drawTool: "pen",

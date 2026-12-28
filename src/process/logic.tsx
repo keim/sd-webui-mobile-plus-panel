@@ -91,7 +91,7 @@ import {
   snapGradientPoint,
   type GradientPoints,
 } from "../gradient";
-import { balloonLobes, pointInBalloon, renderTextBitmap, tailFromDrag, textBitmapBBox, textScaleDrag } from "../manga/textRender";
+import { balloonItemFromPress, balloonLobes, lobeIndexAt, lobeParams, renderTextBitmap, tailFromDrag, textBitmapBBox, textScaleDrag } from "../manga/textRender";
 import { paintEffectLines } from "../manga/effectRender";
 import { paintGradient } from "../manga/gradientRender";
 import {
@@ -115,6 +115,7 @@ import {
   cropPointsRef,
   cropRectDragRef,
   cropTapRef,
+  balloonAddDragRef,
   balloonTailDragRef,
   balloonTextDragRef,
   dofDepthRef,
@@ -302,6 +303,7 @@ export function useProcessLogic(deps: Record<string, any>) {
   const setDrawTextEditOpen = useProcessStore((s) => s.setDrawTextEditOpen);
   const drawBalloonTool = useProcessStore((s) => s.drawBalloonTool);
   const setDrawBalloonTool = useProcessStore((s) => s.setDrawBalloonTool);
+  const setDrawBalloonLobeIndex = useProcessStore((s) => s.setDrawBalloonLobeIndex);
   const setDrawPenTool = useProcessStore((s) => s.setDrawPenTool);
   const setExitConfirmOpen = useProcessStore((s) => s.setExitConfirmOpen);
   const setEyedropperUi = useProcessStore((s) => s.setEyedropperUi);
@@ -2456,6 +2458,37 @@ function cancelBalloonTailDrag() {
   }
 }
 
+function cancelBalloonAddDrag() {
+  const bad = balloonAddDragRef.current;
+  balloonAddDragRef.current = null;
+  if (bad?.active) {
+    updateActiveTextLayer({ extraBalloons: bad.extra0 ?? [] });
+    renderDrawBBoxOverlay();
+  }
+}
+
+// Write one lobe's lettering params (keim 2026-12-28):
+// -1 = primary params, otherwise that extra balloon's
+// own params.
+function updateLobeParams(
+  lobeIndex: number,
+  params: DrawTextSpec["params"],
+) {
+  const spec = drawLayerDataRef.current.get(
+    drawActiveLayerRef.current,
+  )?.text;
+  if (!spec) return;
+  if (lobeIndex < 0) {
+    updateActiveTextLayer({ params });
+  } else {
+    updateActiveTextLayer({
+      extraBalloons: (spec.extraBalloons ?? []).map((b, i) =>
+        i === lobeIndex ? { ...b, params } : b,
+      ),
+    });
+  }
+}
+
 function onCropPointerDown(e: ReactPointerEvent<HTMLElement>) {
     // The selection gestures are shared: crop tool, layer
     // tool (transform branch), the filter tool while no
@@ -2472,6 +2505,7 @@ function onCropPointerDown(e: ReactPointerEvent<HTMLElement>) {
       cropTapRef.current = null;
       balloonTextDragRef.current = null;
       cancelBalloonTailDrag();
+      cancelBalloonAddDrag();
       cropPointDragRef.current = null;
       if (cropMoveDragRef.current?.active) cancelCropMoveDrag();
       else cropMoveDragRef.current = null;
@@ -2496,58 +2530,97 @@ function onCropPointerDown(e: ReactPointerEvent<HTMLElement>) {
       if (drawTextTransformActive()) {
         cropTapRef.current = { pointerId: e.pointerId, point };
       }
-      // Balloon テキスト tool: the drag moves the lettering
-      // offset; a tap still opens the text input. The
-      // current layer stays fixed, as in フキダシ mode.
-      if (balloonTextToolActive()) {
-        const spec = drawLayerDataRef.current.get(
-          drawActiveLayerRef.current,
-        )?.text;
-        if (spec && !activeLayerLocked()) {
-          balloonTextDragRef.current = {
-            pointerId: e.pointerId,
-            start: { x: point.x, y: point.y },
-            offsetX0: spec.params.offsetX ?? 0,
-            offsetY0: spec.params.offsetY ?? 0,
-            active: false,
-          };
-        }
-        return;
-      }
-      // Balloon しっぽ tool: a drag starting inside a lobe
-      // adds its tail; outside every lobe nothing happens
-      // (no tap text edit either). Current layer fixed.
-      if (balloonTailToolActive()) {
-        cropTapRef.current = null;
-        const spec = drawLayerDataRef.current.get(
-          drawActiveLayerRef.current,
-        )?.text;
+      // Balloon tools (keim 2026-12-28): the lobe under
+      // the press decides. テキスト tool: a drag starting
+      // inside a balloon moves that balloon's lettering,
+      // a tap inside opens that balloon's text edit;
+      // outside every balloon nothing happens. しっぽ
+      // tool: a drag starting inside a lobe adds its tail.
+      // フキダシ tool: inside a balloon the press falls
+      // through to move / scale / rotate (a tap inside
+      // opens that balloon's text edit); outside every
+      // balloon a tap / drag adds a new balloon. The
+      // current layer stays fixed throughout. A
+      // balloon-none layer keeps the plain transform +
+      // tap edit.
+      const balloonSpec = drawLayerDataRef.current.get(
+        drawActiveLayerRef.current,
+      )?.text;
+      const isBalloonDraw =
+        drawTextTransformActive() &&
+        !!balloonSpec &&
+        balloonSpec.variant !== "text" &&
+        !!balloonSpec.balloon;
+      if (isBalloonDraw && balloonSpec) {
         const startSpec = canvasToTextSpec(point);
-        if (spec?.balloon && startSpec && !activeLayerLocked()) {
-          const lobes = balloonLobes(spec);
-          // Topmost lobe first: extras paint over primary.
-          let lobeIndex = -2;
-          for (let i = lobes.length - 1; i >= 0; i--) {
-            if (pointInBalloon(lobes[i]!, startSpec)) {
-              lobeIndex = i - 1;
-              break;
-            }
+        const lobeIndex =
+          startSpec != null ? lobeIndexAt(balloonSpec, startSpec) : null;
+        if (balloonTextToolActive()) {
+          cropTapRef.current = null;
+          if (lobeIndex != null && !activeLayerLocked()) {
+            setDrawBalloonLobeIndex(lobeIndex);
+            const params = lobeParams(balloonSpec, lobeIndex);
+            balloonTextDragRef.current = {
+              pointerId: e.pointerId,
+              start: { x: point.x, y: point.y },
+              lobeIndex,
+              offsetX0: params.offsetX ?? 0,
+              offsetY0: params.offsetY ?? 0,
+              active: false,
+            };
+            renderDrawBBoxOverlay();
           }
-          if (lobeIndex >= -1) {
+          return;
+        }
+        if (balloonTailToolActive()) {
+          cropTapRef.current = null;
+          if (lobeIndex != null && startSpec && !activeLayerLocked()) {
+            setDrawBalloonLobeIndex(lobeIndex);
             balloonTailDragRef.current = {
               pointerId: e.pointerId,
               startCanvas: { x: point.x, y: point.y },
               startSpec,
               lobeIndex,
-              balloon0: JSON.parse(JSON.stringify(spec.balloon)),
-              extra0: spec.extraBalloons
-                ? JSON.parse(JSON.stringify(spec.extraBalloons))
+              balloon0: JSON.parse(JSON.stringify(balloonSpec.balloon)),
+              extra0: balloonSpec.extraBalloons
+                ? JSON.parse(JSON.stringify(balloonSpec.extraBalloons))
                 : undefined,
               active: false,
             };
           }
+          return;
         }
-        return;
+        // フキダシ tool.
+        if (lobeIndex != null) {
+          setDrawBalloonLobeIndex(lobeIndex);
+        } else if (startSpec && !activeLayerLocked()) {
+          // Outside every balloon: add a new one — unless
+          // the press grabs a frame handle, which stays
+          // scale / rotate.
+          const frame = activeLayerFrameQuad();
+          const tol = DRAG_HIT_HALF_PX * (point.scale || 1);
+          const onHandle =
+            frame != null &&
+            layerFrameHandles(frame, ROT_HANDLE_DIST_PX * (point.scale || 1))
+              .some(
+                (h) =>
+                  Math.abs(h.x - point.x) <= tol &&
+                  Math.abs(h.y - point.y) <= tol,
+              );
+          if (!onHandle) {
+            cropTapRef.current = null;
+            balloonAddDragRef.current = {
+              pointerId: e.pointerId,
+              startCanvas: { x: point.x, y: point.y },
+              startSpec,
+              extra0: balloonSpec.extraBalloons
+                ? JSON.parse(JSON.stringify(balloonSpec.extraBalloons))
+                : undefined,
+              active: false,
+            };
+            return;
+          }
+        }
       }
       // Layer tool: move / transform. A grab on the ACTIVE
       // layer's frame handle comes first: handles sit on the
@@ -2805,6 +2878,43 @@ function onCropPointerDown(e: ReactPointerEvent<HTMLElement>) {
 function onCropPointerMove(e: ReactPointerEvent<HTMLElement>) {
     const point = drawPointFromEvent(e);
     if (!point) return;
+    // Balloon フキダシ tool add drag (keim 2026-12-28):
+    // past the arm threshold the new balloon appears and
+    // its rect follows start -> drag point live (spec
+    // point via inverse-rotated canvas delta, as tails).
+    const addDrag = balloonAddDragRef.current;
+    if (addDrag && addDrag.pointerId === e.pointerId) {
+      if (!addDrag.active) {
+        const moved =
+          Math.hypot(point.x - addDrag.startCanvas.x, point.y - addDrag.startCanvas.y) /
+          (point.scale || 1);
+        if (moved <= DRAG_ARM_PX) return;
+        addDrag.active = true;
+        cropTapRef.current = null;
+      }
+      const data = drawLayerDataRef.current.get(drawActiveLayerRef.current);
+      const spec = data?.text;
+      if (!spec?.balloon) return;
+      const m = data?.cutout?.affine;
+      const dx = point.x - addDrag.startCanvas.x;
+      const dy = point.y - addDrag.startCanvas.y;
+      let odx = dx;
+      let ody = dy;
+      if (m) {
+        const det = m.a * m.d - m.b * m.c || 1;
+        odx = (m.d * dx - m.c * dy) / det;
+        ody = (-m.b * dx + m.a * dy) / det;
+      }
+      const item = balloonItemFromPress(spec, addDrag.startSpec, {
+        x: addDrag.startSpec.x + odx,
+        y: addDrag.startSpec.y + ody,
+      });
+      const extras = [...(addDrag.extra0 ?? []), item];
+      setDrawBalloonLobeIndex(extras.length - 1);
+      updateActiveTextLayer({ extraBalloons: extras });
+      renderDrawBBoxOverlay();
+      return;
+    }
     // Balloon しっぽ tool drag: spec drag point = start
     // spec + inverse-rotated canvas delta, so the tail
     // follows the finger even when rotated and while the
@@ -2879,12 +2989,10 @@ function onCropPointerMove(e: ReactPointerEvent<HTMLElement>) {
         odx = (m.d * dx - m.c * dy) / det;
         ody = (-m.b * dx + m.a * dy) / det;
       }
-      updateActiveTextLayer({
-        params: {
-          ...spec.params,
-          offsetX: Math.round(btd.offsetX0 + odx),
-          offsetY: Math.round(btd.offsetY0 + ody),
-        },
+      updateLobeParams(btd.lobeIndex, {
+        ...lobeParams(spec, btd.lobeIndex),
+        offsetX: Math.round(btd.offsetX0 + odx),
+        offsetY: Math.round(btd.offsetY0 + ody),
       });
       renderDrawBBoxOverlay();
       return;
@@ -3039,6 +3147,34 @@ function onCropPointerUp(e: ReactPointerEvent<HTMLElement>) {
         e.currentTarget.releasePointerCapture(e.pointerId);
       }
     };
+    // Balloon フキダシ tool add settle (keim 2026-12-28):
+    // a drag already placed the new balloon live; a tap
+    // adds a primary-sized balloon centered on the tap
+    // and opens its text edit.
+    const addUp = balloonAddDragRef.current;
+    if (addUp && addUp.pointerId === e.pointerId) {
+      balloonAddDragRef.current = null;
+      cropTapRef.current = null;
+      release();
+      if (!addUp.active && !activeLayerLocked()) {
+        const spec = drawLayerDataRef.current.get(
+          drawActiveLayerRef.current,
+        )?.text;
+        if (spec?.balloon) {
+          const item = balloonItemFromPress(
+            spec,
+            addUp.startSpec,
+            addUp.startSpec,
+          );
+          const extras = [...(spec.extraBalloons ?? []), item];
+          setDrawBalloonLobeIndex(extras.length - 1);
+          updateActiveTextLayer({ extraBalloons: extras });
+          renderDrawBBoxOverlay();
+          setDrawTextEditOpen(true);
+        }
+      }
+      return;
+    }
     // Balloon しっぽ tool drag settle: the tail is already
     // live in the spec; a tap adds nothing.
     const tailUp = balloonTailDragRef.current;
@@ -3067,7 +3203,25 @@ function onCropPointerUp(e: ReactPointerEvent<HTMLElement>) {
       release();
       if (!drag.active && drawTextTransformActive() && !activeLayerLocked()) {
         cropTapRef.current = null;
-        setDrawTextEditOpen(true);
+        // Balloon layer (keim 2026-12-28): only a tap
+        // inside a balloon opens that balloon's text
+        // edit; a handle tap or a tap on empty frame area
+        // does not. Plain text / balloon-none keeps the
+        // tap edit.
+        const spec = drawLayerDataRef.current.get(
+          drawActiveLayerRef.current,
+        )?.text;
+        if (spec && spec.variant !== "text" && spec.balloon) {
+          const startSpec = canvasToTextSpec(drag.start);
+          const lobeIndex =
+            startSpec != null ? lobeIndexAt(spec, startSpec) : null;
+          if (lobeIndex != null && drag.kind === "move") {
+            setDrawBalloonLobeIndex(lobeIndex);
+            setDrawTextEditOpen(true);
+          }
+        } else {
+          setDrawTextEditOpen(true);
+        }
         return;
       }
       cropTapRef.current = null;
@@ -3149,7 +3303,24 @@ function onCropPointerUp(e: ReactPointerEvent<HTMLElement>) {
     release();
     if (tap && tap.pointerId === e.pointerId) {
       if (drawTextTransformActive()) {
-        if (!activeLayerLocked()) setDrawTextEditOpen(true);
+        // Balloon layer (keim 2026-12-28): a tap outside
+        // every balloon never reaches here as an edit
+        // (フキダシ tool adds a balloon, テキスト/しっぽ
+        // do nothing); only an inside tap edits.
+        const spec = drawLayerDataRef.current.get(
+          drawActiveLayerRef.current,
+        )?.text;
+        if (spec && spec.variant !== "text" && spec.balloon) {
+          const startSpec = canvasToTextSpec(tap.point);
+          const lobeIndex =
+            startSpec != null ? lobeIndexAt(spec, startSpec) : null;
+          if (lobeIndex != null && !activeLayerLocked()) {
+            setDrawBalloonLobeIndex(lobeIndex);
+            setDrawTextEditOpen(true);
+          }
+        } else if (!activeLayerLocked()) {
+          setDrawTextEditOpen(true);
+        }
       } else registerCropTap(tap.point);
     }
   }
@@ -3161,6 +3332,9 @@ function onCropPointerCancel(e: ReactPointerEvent<HTMLElement>) {
     }
     if (balloonTailDragRef.current?.pointerId === e.pointerId) {
       cancelBalloonTailDrag();
+    }
+    if (balloonAddDragRef.current?.pointerId === e.pointerId) {
+      cancelBalloonAddDrag();
     }
     const drag = cropDragRef.current;
     if (drag && drag.pointerId === e.pointerId) {

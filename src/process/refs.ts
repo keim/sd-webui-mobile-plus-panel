@@ -131,8 +131,25 @@ export const cropDragRef: { current: CropDragState | null } = {
 export const balloonTextDragRef: { current: {
     pointerId: number;
     start: { x: number; y: number };
+    // Lobe whose lettering moves (keim 2026-12-28): -1 =
+    // primary, otherwise extraBalloons index. The drag
+    // only arms from inside that lobe.
+    lobeIndex: number;
     offsetX0: number;
     offsetY0: number;
+    active: boolean;
+  } | null } = {
+  current: null,
+};
+// Balloon draw フキダシ tool press outside every lobe
+// (keim 2026-12-28): a tap adds a primary-sized balloon
+// centered on the tap, a drag defines the new rect live.
+// extra0 restores on cancel / pinch.
+export const balloonAddDragRef: { current: {
+    pointerId: number;
+    startCanvas: { x: number; y: number };
+    startSpec: { x: number; y: number };
+    extra0: import("../geometry").BalloonItem[] | undefined;
     active: boolean;
   } | null } = {
   current: null,

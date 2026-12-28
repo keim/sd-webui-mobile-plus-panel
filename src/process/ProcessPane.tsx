@@ -28,6 +28,7 @@ import {
 import { fileToBase64 } from "../api";
 import type { FontView, StampPatternView } from "../types";
 import { loadInstalledFonts } from "../fonts";
+import { lobeParams } from "../manga/textRender";
 import {
   BLUR_PX_LIST,
   DRAW_BRUSH_SIZES,
@@ -279,6 +280,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
   const drawTool = useProcessStore((s) => s.drawTool);
   const drawPenTool = useProcessStore((s) => s.drawPenTool);
   const drawBalloonTool = useProcessStore((s) => s.drawBalloonTool);
+  const drawBalloonLobeIndex = useProcessStore((s) => s.drawBalloonLobeIndex);
   const drawTypeOpen = useProcessStore((s) => s.drawTypeOpen);
   const drawTextEditOpen = useProcessStore((s) => s.drawTextEditOpen);
   const editError = useProcessStore((s) => s.editError);
@@ -509,6 +511,29 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
   // Balloon draw tool toggle (keim 2026-12-28): フキダシ /
   // テキスト / しっぽ. A plain text layer keeps 伸縮回転.
   const isBalloonLayer = layerKind === "balloon";
+  // Lobe lettering target (keim 2026-12-28): the text
+  // edit popup and the draw 文字サイズ slider act on the
+  // balloon last touched in the draw tools (-1 primary).
+  // Layer-panel cells keep acting on the primary.
+  const activeLobeIndex =
+    isBalloonLayer && activeText?.balloon ? drawBalloonLobeIndex : -1;
+  const activeLobeParams = activeText
+    ? lobeParams(activeText, activeLobeIndex)
+    : null;
+  const updateActiveLobeParams = (
+    params: NonNullable<typeof activeLobeParams>,
+  ) => {
+    if (!activeText) return;
+    if (activeLobeIndex < 0) {
+      updateActiveTextLayer({ params });
+    } else {
+      updateActiveTextLayer({
+        extraBalloons: (activeText.extraBalloons ?? []).map((b, i) =>
+          i === activeLobeIndex ? { ...b, params } : b,
+        ),
+      });
+    }
+  };
   // Draw color popup linkage (keim 2026-12-28): the popup
   // edits 色 and 境界色. Normal / text / balloon / stamp
   // link both to their layer colors (balloon 色 = balloon
@@ -1949,10 +1974,10 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                   </button>
                   <textarea
                     aria-label="テキストレイヤーの文字列"
-                    value={activeText.params.text}
+                    value={activeLobeParams?.text ?? ""}
                     rows={5}
                     autoFocus
-                    onChange={(e) => updateActiveTextLayer({ params: { ...activeText.params, text: e.target.value } })}
+                    onChange={(e) => { if (activeLobeParams) updateActiveLobeParams({ ...activeLobeParams, text: e.target.value }); }}
                     className="w-full border border-[var(--border)] bg-[var(--surface)] px-2 py-1 pr-10 text-sm text-[var(--text)]"
                   />
                 </div>
@@ -2052,7 +2077,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                   >
                     <span className="text-[0.625rem] font-semibold leading-none">
                       {activeText
-                        ? `文字サイズ ${activeText.params.fontSize}`
+                        ? `文字サイズ ${activeLobeParams?.fontSize ?? activeText.params.fontSize}`
                         : `太さ ${activeStamp ? activeStamp.size : drawBrush}`}
                     </span>
                     <input
@@ -2064,7 +2089,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                       disabled={!!activeText && activeLocked}
                       value={
                         activeText
-                          ? fontSizeStopIndex(fontSizeStopsOf(activeText.variant), activeText.params.fontSize)
+                          ? fontSizeStopIndex(fontSizeStopsOf(activeText.variant), activeLobeParams?.fontSize ?? activeText.params.fontSize)
                           : activeStamp
                             ? stampSizeStopIndex(STAMP_SIZE_STOPS, activeStamp.size)
                             : Math.max(0, DRAW_BRUSH_SIZES.indexOf(drawBrush))
@@ -2073,7 +2098,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                         if (activeText) {
                           const stops = fontSizeStopsOf(activeText.variant);
                           const s = stops[Number(e.target.value)];
-                          if (s != null) updateActiveTextLayer({ params: { ...activeText.params, fontSize: s } });
+                          if (s != null && activeLobeParams) updateActiveLobeParams({ ...activeLobeParams, fontSize: s });
                         } else if (activeStamp) {
                           const s = STAMP_SIZE_STOPS[Number(e.target.value)];
                           if (s != null) updateActiveStampLayer({ size: s });

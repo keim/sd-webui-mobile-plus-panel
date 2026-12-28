@@ -446,11 +446,11 @@ export type TextLayer = LayerBase & {
   // Balloon spec; fill is the balloon color (default white,
   // keim 2026-12-27). Null = no balloon.
   balloon: BalloonSpec | null;
-  // Additional balloon lobes (keim 2026-12-28): shape-only
-  // balloons with their own rect, rendered as one union
+  // Additional balloon lobes (keim 2026-12-28): balloons
+  // with their own rect and their own lettering params
+  // (absent params = shape only), rendered as one union
   // with the primary so the outline follows the merged
-  // contour. Absent = single balloon. Lettering stays one
-  // text anchored to the primary rect.
+  // contour. Absent = single balloon.
   extraBalloons?: BalloonItem[];
   // Per-kind outline (keim 2026-12-27): for a balloon layer
   // this IS the balloon's own outline line (default outside
@@ -1090,6 +1090,14 @@ export function expandStoredDocument(doc: MangaDocument): MangaDocument {
               ...b,
               tail: b.tail ?? null,
               fill: b.fill ?? "#ffffff",
+              ...(b.params
+                ? {
+                    params: (() => {
+                      const { align: _a, ...params } = b.params as typeof b.params & { align?: string };
+                      return params;
+                    })(),
+                  }
+                : {}),
             })),
       // Per-kind outline (keim 2026-12-27): absent = the
       // kind default (balloon outline line / text glyph
@@ -1199,6 +1207,13 @@ export function stripDerivableDocument(doc: MangaDocument): MangaDocument {
             delete (b as Record<string, unknown>).tail;
           if ((b.fill ?? "#ffffff") === "#ffffff")
             delete (b as Record<string, unknown>).fill;
+          if (b.params) {
+            delete (b.params as Record<string, unknown>).align;
+            if (!b.params.offsetX)
+              delete (b.params as Record<string, unknown>).offsetX;
+            if (!b.params.offsetY)
+              delete (b.params as Record<string, unknown>).offsetY;
+          }
         }
       if (layer.balloon == null) delete l.balloon;
       else {

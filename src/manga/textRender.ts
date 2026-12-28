@@ -18,6 +18,7 @@ import {
   type DrawBBox,
   type DrawTextSpec,
   type LayerQuad,
+  type TextLayerParams,
 } from "../geometry";
 
 // Every balloon lobe of the layer (keim 2026-12-28): the
@@ -25,7 +26,45 @@ import {
 // extra lobes. Empty when the layer has no balloon.
 export function balloonLobes(spec: DrawTextSpec): BalloonItem[] {
   if (spec.variant === "text" || !spec.balloon) return [];
-  return [{ ...spec.balloon, rect: spec.rect }, ...(spec.extraBalloons ?? [])];
+  return [
+    { ...spec.balloon, rect: spec.rect, params: spec.params },
+    ...(spec.extraBalloons ?? []),
+  ];
+}
+
+// Lettering params of one lobe (keim 2026-12-28): index
+// -1 = primary balloon (spec.params), otherwise the
+// extraBalloons index. An extra without params has no
+// lettering yet; editing it starts from the primary
+// params with an empty string.
+export function lobeParams(
+  spec: DrawTextSpec,
+  lobeIndex: number,
+): TextLayerParams {
+  if (lobeIndex < 0) return spec.params;
+  return (
+    spec.extraBalloons?.[lobeIndex]?.params ?? {
+      ...spec.params,
+      text: "",
+      offsetX: 0,
+      offsetY: 0,
+    }
+  );
+}
+
+// Topmost lobe containing a spec point (keim 2026-12-28):
+// extras paint over the primary, so they win. -1 =
+// primary, otherwise extraBalloons index, null = outside
+// every balloon.
+export function lobeIndexAt(
+  spec: DrawTextSpec,
+  p: { x: number; y: number },
+): number | null {
+  const lobes = balloonLobes(spec);
+  for (let i = lobes.length - 1; i >= 0; i--) {
+    if (pointInBalloon(lobes[i]!, p)) return i - 1;
+  }
+  return null;
 }
 import {
   outlineBandRGBA,
@@ -50,29 +89,39 @@ export function textBitmapBBox(spec: DrawTextSpec): DrawBBox {
   let minY = r.minY - ry * over - 2;
   let maxX = r.maxX + rx * over + 2;
   let maxY = r.maxY + ry * over + 2;
-  const { params } = spec;
-  const lines = params.text.split("\n");
-  const advance = params.fontSize * params.lineHeight;
-  const blockW =
-    params.writingMode === "vertical-rl"
-      ? lines.length * advance
-      : Math.max(0, ...lines.map((l) => [...l].length)) * params.fontSize;
-  const blockH =
-    params.writingMode === "vertical-rl"
-      ? Math.max(0, ...lines.map((l) => [...l].length)) * params.fontSize
-      : lines.length * advance;
-  const cx = (r.minX + r.maxX) / 2 + (params.offsetX ?? 0);
-  const cy = (r.minY + r.maxY) / 2 + (params.offsetY ?? 0);
-  minX = Math.min(minX, cx - blockW / 2 - 2);
-  maxX = Math.max(maxX, cx + blockW / 2 + 2);
-  minY = Math.min(minY, cy - blockH / 2 - 2);
-  maxY = Math.max(maxY, cy + blockH / 2 + 2);
-  // The lettering start edge also rides on the offset
-  // (left/top fixed): cover the shifted block fully.
-  minX = Math.min(minX, r.minX + (params.offsetX ?? 0) - 2);
-  minY = Math.min(minY, r.minY + (params.offsetY ?? 0) - 2);
-  maxX = Math.max(maxX, r.minX + (params.offsetX ?? 0) + blockW + 2);
-  maxY = Math.max(maxY, r.minY + (params.offsetY ?? 0) + blockH + 2);
+  // Every lobe's lettering (keim 2026-12-28): the primary
+  // params anchored to spec.rect, plus each extra lobe's
+  // own params anchored to its rect.
+  const letterings: { params: TextLayerParams; rect: DrawBBox }[] = [
+    { params: spec.params, rect: r },
+    ...(spec.extraBalloons ?? [])
+      .filter((b) => b.params)
+      .map((b) => ({ params: b.params!, rect: b.rect })),
+  ];
+  for (const { params, rect: lr } of letterings) {
+    const lines = params.text.split("\n");
+    const advance = params.fontSize * params.lineHeight;
+    const blockW =
+      params.writingMode === "vertical-rl"
+        ? lines.length * advance
+        : Math.max(0, ...lines.map((l) => [...l].length)) * params.fontSize;
+    const blockH =
+      params.writingMode === "vertical-rl"
+        ? Math.max(0, ...lines.map((l) => [...l].length)) * params.fontSize
+        : lines.length * advance;
+    const cx = (lr.minX + lr.maxX) / 2 + (params.offsetX ?? 0);
+    const cy = (lr.minY + lr.maxY) / 2 + (params.offsetY ?? 0);
+    minX = Math.min(minX, cx - blockW / 2 - 2);
+    maxX = Math.max(maxX, cx + blockW / 2 + 2);
+    minY = Math.min(minY, cy - blockH / 2 - 2);
+    maxY = Math.max(maxY, cy + blockH / 2 + 2);
+    // The lettering start edge also rides on the offset
+    // (left/top fixed): cover the shifted block fully.
+    minX = Math.min(minX, lr.minX + (params.offsetX ?? 0) - 2);
+    minY = Math.min(minY, lr.minY + (params.offsetY ?? 0) - 2);
+    maxX = Math.max(maxX, lr.minX + (params.offsetX ?? 0) + blockW + 2);
+    maxY = Math.max(maxY, lr.minY + (params.offsetY ?? 0) + blockH + 2);
+  }
   // Outline band extent (keim 2026-12-27): outside extends
   // the full width past the shape, center half of it.
   const outline = spec.outline;
@@ -125,8 +174,15 @@ export function textBitmapBBox(spec: DrawTextSpec): DrawBBox {
 // outline instead of the whole layer (keim 2026-12-28).
 // Widths use the same per-character fontSize estimate as
 // textBitmapBBox (no canvas measurement in a pure helper).
-export function textBlockBBox(spec: DrawTextSpec): DrawBBox {
-  const { params, rect } = spec;
+export function textBlockBBox(
+  spec: DrawTextSpec,
+  lobeIndex = -1,
+): DrawBBox {
+  const params = lobeParams(spec, lobeIndex);
+  const rect =
+    lobeIndex < 0
+      ? spec.rect
+      : (spec.extraBalloons?.[lobeIndex]?.rect ?? spec.rect);
   const lines = params.text.split("\n");
   const advance = params.fontSize * params.lineHeight;
   const maxChars = Math.max(1, ...lines.map((l) => [...l].length));
@@ -343,7 +399,7 @@ export function pointInBalloon(
 
 // Tail from a しっぽ-tool drag (keim 2026-12-28): the drag
 // start (inside the balloon) is the base midpoint, the
-// apex sits at 75% of the way from the start toward the
+// apex sits at 60% of the way from the start toward the
 // drag point, and the base length is 8% of the balloon's
 // long side. A start outside the balloon adds nothing.
 export function tailFromDrag(
@@ -357,10 +413,50 @@ export function tailFromDrag(
     lobe.rect.maxY - lobe.rect.minY,
   );
   return {
-    x: start.x + (point.x - start.x) * 0.75,
-    y: start.y + (point.y - start.y) * 0.75,
+    x: start.x + (point.x - start.x) * 0.6,
+    y: start.y + (point.y - start.y) * 0.6,
     base: { x: start.x, y: start.y },
     baseWidth: longSide * 0.08,
+  };
+}
+
+// New balloon from a フキダシ-tool press outside every
+// lobe (keim 2026-12-28): a tap adds a balloon the
+// primary's size centered on the tap; a drag defines the
+// rect from start to drag point (a drag smaller than
+// 40px on either side still counts as a tap). Shape and
+// fill inherit the primary; lettering params inherit the
+// primary's with an empty string and no offset, so the
+// new balloon's text edits independently.
+export function balloonItemFromPress(
+  spec: DrawTextSpec,
+  start: { x: number; y: number },
+  point: { x: number; y: number },
+): BalloonItem {
+  const w = spec.rect.maxX - spec.rect.minX;
+  const h = spec.rect.maxY - spec.rect.minY;
+  const dw = Math.abs(point.x - start.x);
+  const dh = Math.abs(point.y - start.y);
+  const rect: DrawBBox =
+    dw < 40 || dh < 40
+      ? {
+          minX: start.x - w / 2,
+          minY: start.y - h / 2,
+          maxX: start.x + w / 2,
+          maxY: start.y + h / 2,
+        }
+      : {
+          minX: Math.min(start.x, point.x),
+          minY: Math.min(start.y, point.y),
+          maxX: Math.max(start.x, point.x),
+          maxY: Math.max(start.y, point.y),
+        };
+  return {
+    shape: spec.balloon?.shape ?? "normal",
+    tail: null,
+    fill: spec.balloon?.fill ?? "#ffffff",
+    rect,
+    params: { ...spec.params, text: "", offsetX: 0, offsetY: 0 },
   };
 }
 
@@ -413,8 +509,11 @@ function balloonTailPath(
   return true;
 }
 
-function drawText(ctx: CanvasRenderingContext2D, spec: DrawTextSpec): void {
-  const { params, rect } = spec;
+function drawText(
+  ctx: CanvasRenderingContext2D,
+  params: TextLayerParams,
+  rect: DrawBBox,
+): void {
   const text = params.text;
   if (!text) return;
   // Glyphs are fill only here; the outline band is painted
@@ -539,7 +638,11 @@ export function renderTextBitmap(spec: DrawTextSpec): {
     if (outline && outline.position !== "outside") paintBand(balloonCanvas);
     ctx.save();
     ctx.translate(-bbox.minX, -bbox.minY);
-    drawText(ctx, spec);
+    // Each lobe's lettering over the union shape (keim
+    // 2026-12-28).
+    for (const lobe of balloonLobes(spec)) {
+      if (lobe.params) drawText(ctx, lobe.params, lobe.rect);
+    }
     ctx.restore();
   } else if (spec.variant === "text" && outline) {
     const glyphCanvas = document.createElement("canvas");
@@ -548,7 +651,7 @@ export function renderTextBitmap(spec: DrawTextSpec): {
     const gctx = glyphCanvas.getContext("2d");
     if (gctx) {
       gctx.translate(-bbox.minX, -bbox.minY);
-      drawText(gctx, spec);
+      drawText(gctx, spec.params, spec.rect);
     }
     if (outline.position === "outside") paintBand(glyphCanvas);
     ctx.drawImage(glyphCanvas, 0, 0);
@@ -556,7 +659,7 @@ export function renderTextBitmap(spec: DrawTextSpec): {
   } else {
     ctx.save();
     ctx.translate(-bbox.minX, -bbox.minY);
-    drawText(ctx, spec);
+    drawText(ctx, spec.params, spec.rect);
     ctx.restore();
   }
   return { canvas, bbox };
