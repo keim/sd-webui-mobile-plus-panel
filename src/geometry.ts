@@ -43,13 +43,12 @@ export type DrawCutout = {
 // Structured params are the editing truth (the former
 // one-way html generation was removed 2026-12-26: rendering
 // never consumed it).
-export type TextAlign = "left" | "center" | "right" | "justify";
 export type TextLayerParams = {
   text: string;
   fontSize: number;
   writingMode: "vertical-rl" | "horizontal-tb";
-  // 寄せ (keim 2026-12-25); absent in stored data = center.
-  align?: TextAlign;
+  // 文字寄せは左寄せ固定 (keim 2026-12-28): no align
+  // parameter; rendering is always left (vertical: top).
   color: string;
   fontFamily: string;
   lineHeight: number;

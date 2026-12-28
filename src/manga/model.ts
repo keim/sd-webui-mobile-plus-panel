@@ -45,7 +45,6 @@ import {
   type StampPatternRef,
   type StampPlacement,
   type FillType,
-  type TextAlign,
   type DrawBBox,
   type TextLayerParams,
   type TextLayerVariant,
@@ -396,7 +395,7 @@ export type ImageLayer = LayerBase & {
   tile?: boolean;
 };
 
-export type { BalloonSpec, DrawEffectSpec, DrawGradientSpec, DrawStampSpec, FillType, TextAlign, TextLayerParams, TextLayerVariant };
+export type { BalloonSpec, DrawEffectSpec, DrawGradientSpec, DrawStampSpec, FillType, TextLayerParams, TextLayerVariant };
 export { DEFAULT_BALLOON_OUTLINE_EFFECT, DEFAULT_TEXT_OUTLINE_EFFECT };
 
 
@@ -909,7 +908,6 @@ export const DEFAULT_BALLOON_PARAMS: TextLayerParams = {
   text: "",
   fontSize: 32,
   writingMode: "vertical-rl",
-  align: "center",
   color: "#000000",
   fontFamily: "sans-serif",
   lineHeight: 1.4,
@@ -1060,7 +1058,12 @@ export function expandStoredDocument(doc: MangaDocument): MangaDocument {
       ...filled,
       variant,
       affine: filled.affine ?? defaultLayerAffine(filled.rect),
-      params: { ...filled.params, align: filled.params.align ?? "center" },
+      // 文字寄せは左寄せ固定 (keim 2026-12-28): a stored
+      // align value from before is dropped, not honored.
+      params: (() => {
+        const { align: _droppedAlign, ...params } = filled.params as typeof filled.params & { align?: string };
+        return params;
+      })(),
       balloon:
         variant === "text"
           ? null
@@ -1126,7 +1129,7 @@ export function expandStoredDocument(doc: MangaDocument): MangaDocument {
 // backward compatibility. Removed: base defaults
 // (visible, source-over, alpha 100, unlocked);
 // image defaults (mangaPlaced/flip false, zero tone);
-// text defaults (balloon variant, center align, no balloon,
+// text defaults (balloon variant, no balloon,
 // outline equal to the kind default, balloon fill white);
 // effect values equal to DEFAULT_EFFECT_SPEC and
 // a center at the rect center; gradient horizontal fillType;
@@ -1164,8 +1167,9 @@ export function stripDerivableDocument(doc: MangaDocument): MangaDocument {
       if (!layer.raster) delete l.raster;
     } else if (layer.kind === "text") {
       if (layer.variant !== "text") delete l.variant;
-      if ((layer.params.align ?? "center") === "center")
-        delete (layer.params as Record<string, unknown>).align;
+      // align is fixed left and not a parameter (keim
+      // 2026-12-28); never store a legacy value.
+      delete (layer.params as Record<string, unknown>).align;
       if (layer.balloon == null) delete l.balloon;
       else {
         if (layer.balloon.tail == null)

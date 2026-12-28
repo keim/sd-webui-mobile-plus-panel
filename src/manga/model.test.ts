@@ -235,7 +235,7 @@ describe("text layer defaults", () => {
       opacity: 100,
       threshold: 128,
     });
-    expect(DEFAULT_BALLOON_PARAMS.align).toBe("center");
+    expect("align" in DEFAULT_BALLOON_PARAMS).toBe(false);
     // No stored html anymore (keim 2026-12-26).
     expect("html" in bal).toBe(false);
   });
@@ -280,7 +280,7 @@ describe("derivable-value stripping (keim 2026-12-26)", () => {
     expect(layers[1]).not.toHaveProperty("density");
     expect(layers[1]).not.toHaveProperty("center");
     expect(layers[1]).not.toHaveProperty("color");
-    // Text balloon variant / center align / tail null gone.
+    // Text balloon variant / align / tail null gone.
     expect(layers[2]).not.toHaveProperty("variant");
     expect(layers[2]).not.toHaveProperty("html");
     expect((layers[2]!.params as Record<string, unknown>)).not.toHaveProperty("align");
@@ -298,7 +298,7 @@ describe("derivable-value stripping (keim 2026-12-26)", () => {
     expect(bl[1]).toMatchObject({ kind: "effect_lines" });
     expect(bl[2]).toMatchObject({ kind: "text", variant: "balloon" });
     const bt = bl[2] as Extract<typeof bl[number], { kind: "text" }>;
-    expect(bt.params.align).toBe("center");
+    expect("align" in bt.params).toBe(false);
     expect(bt.balloon?.tail).toBeNull();
     expect(bt.balloon?.fill).toBe("#ffffff");
     expect(bt.outline).toEqual({

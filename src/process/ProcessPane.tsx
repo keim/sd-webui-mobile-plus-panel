@@ -130,11 +130,11 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
   >("stamp");
   const [stampPatterns, setStampPatterns] = useState<StampPatternView[]>([]);
   // Installed fonts (keim 2026-12-28) for the text /
-  // balloon font-family select; loaded when a text popup
-  // opens so a just-installed font appears.
+  // balloon font list popup; loaded when it opens so a
+  // just-installed font appears.
   const [installedFonts, setInstalledFonts] = useState<FontView[]>([]);
   useEffect(() => {
-    if (layerCellPopup === "textSettings" || layerCellPopup === "balloonText") {
+    if (layerCellPopup === "font") {
       void loadInstalledFonts(true).then(setInstalledFonts);
     }
   }, [layerCellPopup]);
@@ -477,36 +477,6 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
   const activeLocked = activeLayerEntry?.locked ?? false;
   const belowLocked = (() => { const i = drawLayers.findIndex((l) => l.id === activeDrawLayerId); return i > 0 ? (drawLayers[i - 1]?.locked ?? false) : false; })();
   const activeText = activeLayerEntry?.text ?? null;
-  const fontSelect = activeText ? (
-    <select
-      aria-label="フォント"
-      value={activeText.params.fontFamily}
-      onChange={(e) =>
-        updateActiveTextLayer({
-          params: { ...activeText.params, fontFamily: e.target.value },
-        })
-      }
-      className="w-full border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-sm text-[var(--text)]"
-      style={{ fontFamily: `"${activeText.params.fontFamily}"`, minHeight: "2.25rem" }}
-    >
-      <option value="sans-serif">sans-serif（標準）</option>
-      {installedFonts.map((f) => (
-        <option
-          key={f.fileName}
-          value={f.name}
-          style={{ fontFamily: `"${f.name}"` }}
-        >
-          {f.name}
-        </option>
-      ))}
-      {activeText.params.fontFamily !== "sans-serif" &&
-        !installedFonts.some((f) => f.name === activeText.params.fontFamily) && (
-          <option value={activeText.params.fontFamily}>
-            {activeText.params.fontFamily}
-          </option>
-        )}
-    </select>
-  ) : null;
   const activeEffect = activeLayerEntry?.effect ?? null;
   const activeGradient = activeLayerEntry?.gradient ?? null;
   const activeImage = activeLayerEntry?.image ?? null;
@@ -852,21 +822,19 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
       setNewLayerPopupOpen(false);
       setAlphaPopupOpen((v) => !v);
     }, { pressed: alphaPopupOpen });
-  const alignLabel = (a: string) =>
-    a === "left" ? "左寄せ" : a === "right" ? "右寄せ" : a === "justify" ? "均等" : "中央寄せ";
-  const cycleAlign = () => {
-    if (!activeText) return;
-    const order = ["left", "center", "right", "justify"] as const;
-    const cur = activeText.params.align ?? "center";
-    const next = order[(order.indexOf(cur) + 1) % order.length] as (typeof order)[number];
-    updateActiveTextLayer({ params: { ...activeText.params, align: next } });
-  };
-  const alignCell = () =>
+  // フォント cell (keim 2026-12-28): replaces the old 寄せ
+  // cell (文字寄せは左寄せ固定). Tap opens the font list
+  // popup; the value shows the current family in its own
+  // font via the popup list.
+  const fontCell = () =>
     layerCell(
-      "寄せ",
-      alignLabel(activeText?.params.align ?? "center"),
-      "テキストの寄せ",
-      cycleAlign,
+      "フォント",
+      activeText?.params.fontFamily === "sans-serif"
+        ? "標準"
+        : (activeText?.params.fontFamily ?? "標準"),
+      "テキストのフォント",
+      () => toggleLayerCellPopup("font"),
+      { pressed: layerCellPopup === "font" },
     );
   const sizeCell = () =>
     layerCell(
@@ -3092,6 +3060,42 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                     <HexColorPicker color={activeOutline.color} onChange={(color) => updateOutlineEffect({ color })} style={{ width: "100%", height: 140 }} />
                   </div>
                 )}
+                {layerCellPopup === "font" && activeText && (
+                  <div className="absolute z-30 max-h-[50vh] overflow-y-auto border border-[var(--border)] bg-[var(--surface)]" role="group" aria-label="フォントの選択" style={{ bottom: "11.25rem", left: 0, width: "calc(100% * 5 / 6)" }}>
+                    {[
+                      { name: "sans-serif", label: "sans-serif（標準）" },
+                      ...installedFonts.map((f) => ({ name: f.name, label: f.name })),
+                      ...(activeText.params.fontFamily !== "sans-serif" &&
+                      !installedFonts.some((f) => f.name === activeText.params.fontFamily)
+                        ? [{ name: activeText.params.fontFamily, label: activeText.params.fontFamily }]
+                        : []),
+                    ].map((f) => (
+                      <button
+                        key={f.name}
+                        type="button"
+                        aria-label={`フォント ${f.name}`}
+                        aria-pressed={activeText.params.fontFamily === f.name}
+                        onClick={() => {
+                          updateActiveTextLayer({
+                            params: { ...activeText.params, fontFamily: f.name },
+                          });
+                          setLayerCellPopup(null);
+                        }}
+                        className="flex w-full items-center px-2 py-0 text-left text-sm"
+                        style={{
+                          minHeight: "2.5rem",
+                          fontFamily: `"${f.name}"`,
+                          backgroundColor:
+                            activeText.params.fontFamily === f.name
+                              ? "var(--surface-alt)"
+                              : undefined,
+                        }}
+                      >
+                        {f.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
                 {layerCellPopup === "size" && activeText && (
                   <div className="absolute z-30 border border-[var(--border)] bg-[var(--surface)] px-2 py-1" role="group" aria-label="サイズの調整" style={{ bottom: "11.25rem", left: 0, width: "calc(100% * 5 / 6)" }}>
                     <div className="grid items-center gap-1" style={{ gridTemplateColumns: "5.5rem 1fr" }}>
@@ -3127,7 +3131,6 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                         onChange={(e) => updateActiveTextLayer({ params: { ...activeText.params, text: e.target.value } })}
                         className="w-full border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-sm text-[var(--text)]"
                       />
-                      {fontSelect}
                       <button
                         type="button"
                         aria-label="縦書き横書き切替"
@@ -3183,7 +3186,6 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                         onChange={(e) => updateActiveTextLayer({ params: { ...activeText.params, text: e.target.value } })}
                         className="w-full border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-sm text-[var(--text)]"
                       />
-                      {fontSelect}
                       {/* Balloon color (keim 2026-12-27), default
                           white; disabled with no balloon. */}
                       <button type="button" aria-label="吹き出し色" aria-expanded={textColorTarget === "balloon"} disabled={!activeText.balloon} onClick={() => setTextColorTarget((v) => (v === "balloon" ? null : "balloon"))} className="flex items-center justify-center gap-1 border border-[var(--border)] px-1 text-xs font-semibold disabled:opacity-50" style={{ minHeight: "2.25rem" }}>
@@ -3427,7 +3429,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                     <>
                       {blendCell()}
                       {alphaCell()}
-                      {alignCell()}
+                      {fontCell()}
                       {sizeCell()}
                       {layerCell("設定", "テキスト", "レイヤーの設定", () => toggleLayerCellPopup("textSettings"), {
                         pressed: layerCellPopup === "textSettings",
@@ -3454,7 +3456,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                             },
                           }),
                       )}
-                      {alignCell()}
+                      {fontCell()}
                       {sizeCell()}
                       {layerCell(
                         "バルーン種類",

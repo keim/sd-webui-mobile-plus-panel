@@ -244,60 +244,30 @@ function drawText(ctx: CanvasRenderingContext2D, spec: DrawTextSpec): void {
   ctx.font = `${params.fontWeight} ${params.fontSize}px ${params.fontFamily}`;
   const lines = text.split("\n");
   const advance = params.fontSize * params.lineHeight;
-  const align = params.align ?? "center";
+  // 文字寄せは左寄せ固定 (keim 2026-12-28): horizontal
+  // lines start at the rect's left edge; vertical columns
+  // start at the top. The block itself stays centered in
+  // the rect on the cross axis.
   if (params.writingMode === "vertical-rl") {
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-    // Columns right to left, centered as a block in the rect;
-    // 寄せ positions each column's glyphs along the rect
-    // height (left = top, right = bottom, justify spreads).
     const blockW = lines.length * advance;
     let colX = (rect.minX + rect.maxX) / 2 + blockW / 2 - advance / 2;
     for (const line of lines) {
       const chars = [...line];
-      const blockH = chars.length * params.fontSize;
-      const rectH = rect.maxY - rect.minY;
       chars.forEach((ch, i) => {
-        let y: number;
-        if (align === "justify" && chars.length > 1) {
-          y = rect.minY + params.fontSize / 2 +
-            (rectH - params.fontSize) * (i / (chars.length - 1));
-        } else if (align === "left") {
-          y = rect.minY + params.fontSize / 2 + i * params.fontSize;
-        } else if (align === "right") {
-          y = rect.maxY - blockH + params.fontSize / 2 + i * params.fontSize;
-        } else {
-          y = (rect.minY + rect.maxY) / 2 - blockH / 2 + params.fontSize / 2 +
-            i * params.fontSize;
-        }
+        const y = rect.minY + params.fontSize / 2 + i * params.fontSize;
         ctx.fillText(ch, colX, y);
       });
       colX -= advance;
     }
   } else {
     ctx.textBaseline = "middle";
+    ctx.textAlign = "left";
     const blockH = lines.length * advance;
     let y = (rect.minY + rect.maxY) / 2 - blockH / 2 + advance / 2;
     for (const line of lines) {
-      if (align === "justify" && [...line].length > 1) {
-        ctx.textAlign = "center";
-        const chars = [...line];
-        const rectW = rect.maxX - rect.minX;
-        chars.forEach((ch, i) => {
-          const x = rect.minX + params.fontSize / 2 +
-            (rectW - params.fontSize) * (i / (chars.length - 1));
-          ctx.fillText(ch, x, y);
-        });
-      } else {
-        ctx.textAlign = align === "justify" ? "center" : align;
-        const x =
-          align === "left"
-            ? rect.minX
-            : align === "right"
-              ? rect.maxX
-              : (rect.minX + rect.maxX) / 2;
-        ctx.fillText(line, x, y);
-      }
+      ctx.fillText(line, rect.minX, y);
       y += advance;
     }
   }
