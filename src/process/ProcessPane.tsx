@@ -850,9 +850,9 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
     );
   const sizeCell = () =>
     layerCell(
-      "フォントサイズ",
+      "文字サイズ",
       `${activeText?.params.fontSize ?? 0}px`,
-      "フォントサイズ",
+      "文字サイズ",
       () => toggleLayerCellPopup("size"),
       { pressed: layerCellPopup === "size" },
     );
@@ -2002,7 +2002,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                   >
                     <span className="text-[0.625rem] font-semibold leading-none">
                       {activeText
-                        ? `サイズ ${activeText.params.fontSize}`
+                        ? `文字サイズ ${activeText.params.fontSize}`
                         : `太さ ${activeStamp ? activeStamp.size : drawBrush}`}
                     </span>
                     <input
@@ -2010,7 +2010,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                       min={0}
                       max={(activeText ? fontSizeStopsOf(activeText.variant) : activeStamp ? STAMP_SIZE_STOPS : DRAW_BRUSH_SIZES).length - 1}
                       step={1}
-                      aria-label={activeText ? "フォントサイズ" : activeStamp ? "スタンプサイズ" : "ブラシの太さ"}
+                      aria-label={activeText ? "文字サイズ" : activeStamp ? "スタンプサイズ" : "ブラシの太さ"}
                       disabled={!!activeText && activeLocked}
                       value={
                         activeText
@@ -3109,10 +3109,10 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                   </div>
                 )}
                 {layerCellPopup === "size" && activeText && (
-                  <div className="absolute z-30 border border-[var(--border)] bg-[var(--surface)] px-2 py-1" role="group" aria-label="フォントサイズの調整" style={{ bottom: "11.25rem", left: 0, width: "calc(100% * 5 / 6)" }}>
+                  <div className="absolute z-30 border border-[var(--border)] bg-[var(--surface)] px-2 py-1" role="group" aria-label="文字サイズの調整" style={{ bottom: "11.25rem", left: 0, width: "calc(100% * 5 / 6)" }}>
                     <div className="grid gap-1">
                       <div className="grid items-center gap-1" style={{ gridTemplateColumns: "7rem 1fr" }}>
-                        <span className="text-xs font-semibold">フォントサイズ {activeText.params.fontSize}px</span>
+                        <span className="text-xs font-semibold">文字サイズ {activeText.params.fontSize}px</span>
                         <input
                           type="range" min={0} max={fontSizeStopsOf(activeText.variant).length - 1} step={1}
                           aria-label="テキストの文字サイズ"
