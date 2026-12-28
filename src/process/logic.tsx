@@ -115,6 +115,7 @@ import {
   cropPointsRef,
   cropRectDragRef,
   cropTapRef,
+  balloonTextDragRef,
   dofDepthRef,
   dofDragRef,
   dofFocalRef,
@@ -298,6 +299,8 @@ export function useProcessLogic(deps: Record<string, any>) {
   const setDrawPainted = useProcessStore((s) => s.setDrawPainted);
   const setDrawTool = useProcessStore((s) => s.setDrawTool);
   const setDrawTextEditOpen = useProcessStore((s) => s.setDrawTextEditOpen);
+  const drawBalloonTool = useProcessStore((s) => s.drawBalloonTool);
+  const setDrawBalloonTool = useProcessStore((s) => s.setDrawBalloonTool);
   const setDrawPenTool = useProcessStore((s) => s.setDrawPenTool);
   const setExitConfirmOpen = useProcessStore((s) => s.setExitConfirmOpen);
   const setEyedropperUi = useProcessStore((s) => s.setEyedropperUi);
@@ -478,6 +481,15 @@ function switchDrawTool(next: "pen" | "line" | "eraser") {
     setDrawBrush(drawModeSettingsRef.current[slotOf(next)].brush);
     if (next !== "eraser") setDrawPenTool(next);
     setDrawTool(next);
+  }
+
+// Balloon-layer draw tool toggle (keim 2026-12-28):
+// フキダシ = move / scale / rotate + tap text edit,
+// テキスト = drag moves the lettering inside the balloon
+// and the dashed frame surrounds the text block.
+function toggleDrawBalloonTool() {
+    setDrawBalloonTool(drawBalloonTool === "balloon" ? "text" : "balloon");
+    renderDrawBBoxOverlay();
   }
 
 function expandDrawBBox(
@@ -2385,6 +2397,16 @@ const drawTextTransformActive = () =>
   drawOpen &&
   !!drawLayerDataRef.current.get(drawActiveLayerRef.current)?.text;
 
+// Balloon テキスト tool (keim 2026-12-28): only the balloon
+// variant toggles; a plain text layer keeps 伸縮回転.
+const balloonTextToolActive = () => {
+  if (!drawOpen || drawBalloonTool !== "text") return false;
+  const spec = drawLayerDataRef.current.get(
+    drawActiveLayerRef.current,
+  )?.text;
+  return !!spec && spec.variant !== "text";
+};
+
 function onCropPointerDown(e: ReactPointerEvent<HTMLElement>) {
     // The selection gestures are shared: crop tool, layer
     // tool (transform branch), the filter tool while no
@@ -2399,6 +2421,7 @@ function onCropPointerDown(e: ReactPointerEvent<HTMLElement>) {
     // cancels any drag in progress (restoring what it held).
     if (cropPointersRef.current.size > 1) {
       cropTapRef.current = null;
+      balloonTextDragRef.current = null;
       cropPointDragRef.current = null;
       if (cropMoveDragRef.current?.active) cancelCropMoveDrag();
       else cropMoveDragRef.current = null;
@@ -2422,6 +2445,24 @@ function onCropPointerDown(e: ReactPointerEvent<HTMLElement>) {
       // move / scale / rotate operation.
       if (drawTextTransformActive()) {
         cropTapRef.current = { pointerId: e.pointerId, point };
+      }
+      // Balloon テキスト tool: the drag moves the lettering
+      // offset; a tap still opens the text input. The
+      // current layer stays fixed, as in フキダシ mode.
+      if (balloonTextToolActive()) {
+        const spec = drawLayerDataRef.current.get(
+          drawActiveLayerRef.current,
+        )?.text;
+        if (spec && !activeLayerLocked()) {
+          balloonTextDragRef.current = {
+            pointerId: e.pointerId,
+            start: { x: point.x, y: point.y },
+            offsetX0: spec.params.offsetX ?? 0,
+            offsetY0: spec.params.offsetY ?? 0,
+            active: false,
+          };
+        }
+        return;
       }
       // Layer tool: move / transform. A grab on the ACTIVE
       // layer's frame handle comes first: handles sit on the
@@ -2679,6 +2720,44 @@ function onCropPointerDown(e: ReactPointerEvent<HTMLElement>) {
 function onCropPointerMove(e: ReactPointerEvent<HTMLElement>) {
     const point = drawPointFromEvent(e);
     if (!point) return;
+    // Balloon テキスト tool drag: canvas delta -> spec
+    // offset delta through the inverse cutout rotation, so
+    // the lettering follows the finger even when rotated.
+    const btd = balloonTextDragRef.current;
+    if (btd && btd.pointerId === e.pointerId) {
+      if (!btd.active) {
+        const moved =
+          Math.hypot(point.x - btd.start.x, point.y - btd.start.y) /
+          (point.scale || 1);
+        if (moved <= DRAG_ARM_PX) return;
+        btd.active = true;
+        cropTapRef.current = null;
+      }
+      const data = drawLayerDataRef.current.get(
+        drawActiveLayerRef.current,
+      );
+      const spec = data?.text;
+      if (!spec) return;
+      const m = data?.cutout?.affine;
+      const dx = point.x - btd.start.x;
+      const dy = point.y - btd.start.y;
+      let odx = dx;
+      let ody = dy;
+      if (m) {
+        const det = m.a * m.d - m.b * m.c || 1;
+        odx = (m.d * dx - m.c * dy) / det;
+        ody = (-m.b * dx + m.a * dy) / det;
+      }
+      updateActiveTextLayer({
+        params: {
+          ...spec.params,
+          offsetX: Math.round(btd.offsetX0 + odx),
+          offsetY: Math.round(btd.offsetY0 + ody),
+        },
+      });
+      renderDrawBBoxOverlay();
+      return;
+    }
     // Move mode: a bbox drag in progress.
     const drag = cropDragRef.current;
     if (drag && drag.pointerId === e.pointerId) {
@@ -2829,6 +2908,18 @@ function onCropPointerUp(e: ReactPointerEvent<HTMLElement>) {
         e.currentTarget.releasePointerCapture(e.pointerId);
       }
     };
+    // Balloon テキスト tool drag settle: a tap (never
+    // armed) opens the text input, as in フキダシ mode.
+    const btd = balloonTextDragRef.current;
+    if (btd && btd.pointerId === e.pointerId) {
+      balloonTextDragRef.current = null;
+      cropTapRef.current = null;
+      release();
+      if (!btd.active && !activeLayerLocked()) {
+        setDrawTextEditOpen(true);
+      }
+      return;
+    }
     // Move mode: settle a bbox drag.
     const drag = cropDragRef.current;
     if (drag && drag.pointerId === e.pointerId) {
@@ -2925,6 +3016,9 @@ function onCropPointerUp(e: ReactPointerEvent<HTMLElement>) {
 
 function onCropPointerCancel(e: ReactPointerEvent<HTMLElement>) {
     cropPointersRef.current.delete(e.pointerId);
+    if (balloonTextDragRef.current?.pointerId === e.pointerId) {
+      balloonTextDragRef.current = null;
+    }
     const drag = cropDragRef.current;
     if (drag && drag.pointerId === e.pointerId) {
       if (drag.active) cancelCropDrag();
@@ -5733,6 +5827,7 @@ const renderInpaintToolPanel = () => {
     setDrawLayerBlend,
     startDof,
     switchDrawTool,
+    toggleDrawBalloonTool,
     toggleBlurLink,
     toggleDrawLayerVisible,
     toggleDrawLayerLocked,

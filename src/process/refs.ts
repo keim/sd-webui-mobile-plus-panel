@@ -126,6 +126,17 @@ export const cropTapRef: { current: {
 export const cropDragRef: { current: CropDragState | null } = {
   current: null,
 };
+// Balloon draw テキスト tool drag (keim 2026-12-28): moves
+// the lettering offset inside the balloon.
+export const balloonTextDragRef: { current: {
+    pointerId: number;
+    start: { x: number; y: number };
+    offsetX0: number;
+    offsetY0: number;
+    active: boolean;
+  } | null } = {
+  current: null,
+};
 export const cropPointDragRef: { current: {
     pointerId: number;
     index: number;

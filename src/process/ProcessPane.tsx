@@ -238,6 +238,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
     setDrawLayerAlpha,
     setDrawLayerBlend,
     switchDrawTool,
+    toggleDrawBalloonTool,
     toggleBlurLink,
     toggleDrawLayerVisible,
     toggleDrawLayerLocked,
@@ -277,6 +278,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
   const drawPenTypeId = useProcessStore((s) => s.drawPenTypeId);
   const drawTool = useProcessStore((s) => s.drawTool);
   const drawPenTool = useProcessStore((s) => s.drawPenTool);
+  const drawBalloonTool = useProcessStore((s) => s.drawBalloonTool);
   const drawTypeOpen = useProcessStore((s) => s.drawTypeOpen);
   const drawTextEditOpen = useProcessStore((s) => s.drawTextEditOpen);
   const editError = useProcessStore((s) => s.editError);
@@ -504,6 +506,9 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
         : activeGradient
           ? "fill"
           : "normal";
+  // Balloon draw tool toggle (keim 2026-12-28): フキダシ /
+  // テキスト. A plain text layer keeps 伸縮回転 fixed.
+  const isBalloonLayer = layerKind === "balloon";
   // Draw color popup linkage (keim 2026-12-28): the popup
   // edits 色 and 境界色. Normal / text / balloon / stamp
   // link both to their layer colors (balloon 色 = balloon
@@ -1985,23 +1990,29 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                   <button
                     type="button"
                     aria-label="ツール"
-                    aria-pressed={activeStamp || activeText ? true : drawPenTool === "line"}
-                    disabled={!!activeStamp || !!activeText}
+                    aria-pressed={isBalloonLayer ? drawBalloonTool === "text" : activeStamp || activeText ? true : drawPenTool === "line"}
+                    disabled={!!activeStamp || (!!activeText && !isBalloonLayer)}
                     onClick={() =>
-                      switchDrawTool(drawPenTool === "pen" ? "line" : "pen")
+                      isBalloonLayer
+                        ? toggleDrawBalloonTool()
+                        : switchDrawTool(drawPenTool === "pen" ? "line" : "pen")
                     }
                     className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 disabled:opacity-50"
                     style={{ minHeight: "3.25rem" }}
                   >
                     <span className="text-[0.625rem] font-semibold leading-none">ツール</span>
                     <span className="text-[0.6rem] font-semibold leading-tight">
-                      {activeText
-                        ? "伸縮回転"
-                        : activeStamp
-                          ? "スタンプ"
-                          : drawPenTool === "line"
-                            ? "直線"
-                            : "ペン"}
+                      {isBalloonLayer
+                        ? drawBalloonTool === "text"
+                          ? "テキスト"
+                          : "フキダシ"
+                        : activeText
+                          ? "伸縮回転"
+                          : activeStamp
+                            ? "スタンプ"
+                            : drawPenTool === "line"
+                              ? "直線"
+                              : "ペン"}
                     </span>
                   </button>
                   <button
@@ -2093,9 +2104,13 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                   >
                     <span className="text-[0.625rem] font-semibold leading-none">モード</span>
                     <span className="text-[0.6rem] font-semibold leading-tight">
-                      {activeText
-                        ? "伸縮回転"
-                        : drawTool === "eraser"
+                      {isBalloonLayer
+                        ? drawBalloonTool === "text"
+                          ? "テキスト"
+                          : "フキダシ"
+                        : activeText
+                          ? "伸縮回転"
+                          : drawTool === "eraser"
                           ? "消しゴム"
                           : activeStamp
                             ? "スタンプ"

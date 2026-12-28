@@ -79,7 +79,7 @@ import {
   stampSpecOf,
   archivedStampPatternsOf,
 } from "./manga/model";
-import { renderTextBitmap, textBitmapBBox } from "./manga/textRender";
+import { renderTextBitmap, textBitmapBBox, textBlockBBox } from "./manga/textRender";
 import { loadInstalledFonts } from "./fonts";
 import type { FontView } from "./types";
 import { paintEffectLines } from "./manga/effectRender";
@@ -5917,6 +5917,29 @@ export function App() {
     const data = drawLayerDataRef.current.get(
       drawActiveLayerRef.current,
     );
+    // Balloon draw テキスト tool (keim 2026-12-28): the
+    // dashed frame surrounds the lettering block, not the
+    // whole layer. Spec points reach canvas space through
+    // the cutout affine over bitmap-local coordinates.
+    if (
+      drawOpen &&
+      data?.text &&
+      data.text.variant !== "text" &&
+      data.cutout &&
+      useProcessStore.getState().drawBalloonTool === "text"
+    ) {
+      const bb = textBitmapBBox(data.text);
+      const tb = textBlockBBox(data.text);
+      const m = data.cutout.affine;
+      const toCanvas = (x: number, y: number) =>
+        affineApply(m, x - bb.minX, y - bb.minY);
+      return [
+        toCanvas(tb.minX, tb.minY),
+        toCanvas(tb.maxX, tb.minY),
+        toCanvas(tb.maxX, tb.maxY),
+        toCanvas(tb.minX, tb.maxY),
+      ];
+    }
     if (data?.cutout) return cutoutFrameQuad(data.cutout);
     // Stamp individual selection (keim 2026-12-28): the
     // frame is the selected paste's quad.
@@ -6030,9 +6053,18 @@ export function App() {
     for (const pt of pts) drawHandle(pt.x, pt.y);
     // Handles show in the layer tool and in draw-mode
     // text / balloon transform (keim 2026-12-28).
-    const drawTextTransform =
+    const activeTextSpec =
+      drawLayers.find((l) => l.id === activeDrawLayerId)?.text;
+    // In the balloon テキスト tool the drag only moves the
+    // lettering, so no edge / rotation handles (keim
+    // 2026-12-28); the dashed frame is the text block.
+    const balloonTextTool =
       drawOpen &&
-      !!drawLayers.find((l) => l.id === activeDrawLayerId)?.text;
+      !!activeTextSpec &&
+      activeTextSpec.variant !== "text" &&
+      useProcessStore.getState().drawBalloonTool === "text";
+    const drawTextTransform =
+      drawOpen && !!activeTextSpec && !balloonTextTool;
     if (layerOpen || drawTextTransform) {
       // Rotation distance in natural px: display distance
       // divided by the display scale (kx = display/natural).

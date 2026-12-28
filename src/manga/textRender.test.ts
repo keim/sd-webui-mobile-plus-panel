@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { textBitmapBBox, textScaleDrag } from "./textRender";
+import { textBitmapBBox, textBlockBBox, textScaleDrag } from "./textRender";
 import {
   affineApply,
   affineCompose,
@@ -59,6 +59,33 @@ describe("text offset (keim 2026-12-28)", () => {
     const bb = textBitmapBBox(spec);
     expect(bb.maxX).toBeGreaterThan(700);
     expect(bb.minY).toBeLessThan(100);
+  });
+});
+
+describe("textBlockBBox (keim 2026-12-28)", () => {
+  it("frames the vertical lettering block, offset shifts it", () => {
+    const bb = textBlockBBox(base);
+    // 1 column x 3 chars at 32px, advance 44.8, centered x.
+    expect(bb.minX).toBeCloseTo(477.6);
+    expect(bb.maxX).toBeCloseTo(522.4);
+    expect(bb.minY).toBe(200);
+    expect(bb.maxY).toBe(296);
+    const shifted = textBlockBBox({
+      ...base,
+      params: { ...base.params, offsetX: 50, offsetY: -20 },
+    });
+    expect(shifted.minX).toBeCloseTo(bb.minX + 50);
+    expect(shifted.minY).toBe(bb.minY - 20);
+  });
+  it("frames horizontal lines from the rect left edge", () => {
+    const bb = textBlockBBox({
+      ...base,
+      params: { ...DEFAULT_TEXT_PARAMS, text: "あい\nう" },
+    });
+    expect(bb.minX).toBe(400);
+    expect(bb.maxX).toBe(520);
+    expect(bb.minY).toBeCloseTo(350 - 84);
+    expect(bb.maxY).toBeCloseTo(350 + 84);
   });
 });
 

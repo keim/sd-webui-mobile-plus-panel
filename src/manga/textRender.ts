@@ -92,6 +92,41 @@ export function textBitmapBBox(spec: DrawTextSpec): DrawBBox {
   };
 }
 
+// Lettering block extent in spec (page) coordinates: the
+// rectangle the glyphs occupy at the current offset. The
+// draw-mode テキスト tool frames this block with the dashed
+// outline instead of the whole layer (keim 2026-12-28).
+// Widths use the same per-character fontSize estimate as
+// textBitmapBBox (no canvas measurement in a pure helper).
+export function textBlockBBox(spec: DrawTextSpec): DrawBBox {
+  const { params, rect } = spec;
+  const lines = params.text.split("\n");
+  const advance = params.fontSize * params.lineHeight;
+  const maxChars = Math.max(1, ...lines.map((l) => [...l].length));
+  const ox = params.offsetX ?? 0;
+  const oy = params.offsetY ?? 0;
+  if (params.writingMode === "vertical-rl") {
+    const blockW = lines.length * advance;
+    const blockH = maxChars * params.fontSize;
+    const cx = (rect.minX + rect.maxX) / 2 + ox;
+    return {
+      minX: cx - blockW / 2,
+      minY: rect.minY + oy,
+      maxX: cx + blockW / 2,
+      maxY: rect.minY + oy + blockH,
+    };
+  }
+  const blockW = maxChars * params.fontSize;
+  const blockH = lines.length * advance;
+  const cy = (rect.minY + rect.maxY) / 2 + oy;
+  return {
+    minX: rect.minX + ox,
+    minY: cy - blockH / 2,
+    maxX: rect.minX + ox + blockW,
+    maxY: cy + blockH / 2,
+  };
+}
+
 // Text scale drag (keim 2026-12-21): font size is absolute
 // and never scales with the layer. The drag stretches the
 // balloon rect (spec) and re-renders; the affine stays

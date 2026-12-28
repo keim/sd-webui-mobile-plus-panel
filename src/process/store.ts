@@ -98,6 +98,11 @@ export type ProcessState = {
   // balloon layer in the draw tool opens the text input.
   drawTextEditOpen: boolean;
   setDrawTextEditOpen: Setter<boolean>;
+  // Balloon-layer draw tool (keim 2026-12-28): フキダシ
+  // (move / scale / rotate + tap text edit) / テキスト
+  // (drag moves the lettering inside the balloon).
+  drawBalloonTool: "balloon" | "text";
+  setDrawBalloonTool: Setter<"balloon" | "text">;
   drawBrush: number;
   setDrawBrush: Setter<number>;
   drawTool: "pen" | "line" | "eraser";
@@ -276,6 +281,8 @@ export const useProcessStore = create<ProcessState>()((set, get) => ({
   setDrawTypeOpen: makeSetter<boolean>(set, get, "drawTypeOpen"),
   drawTextEditOpen: false,
   setDrawTextEditOpen: makeSetter<boolean>(set, get, "drawTextEditOpen"),
+  drawBalloonTool: "balloon",
+  setDrawBalloonTool: makeSetter<"balloon" | "text">(set, get, "drawBalloonTool"),
   drawBrush: 20,
   setDrawBrush: makeSetter<number>(set, get, "drawBrush"),
   drawTool: "pen",
