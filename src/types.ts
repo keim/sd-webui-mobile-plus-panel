@@ -509,7 +509,7 @@ export interface Actions {
   saveArchivePage: {
     request: {
       document: unknown;
-      assets: { panelId: string; layerId: string; dataBase64: string }[];
+      assets: { panelId: string; layerId: string; dataBase64: string; stampPatternId?: string }[];
       composites?: { panelId: string; dataBase64: string }[];
       thumbBase64?: string;
       displayBase64?: string;
@@ -532,6 +532,11 @@ export interface Actions {
       stampFiles?: {
         panelId: string;
         layerId: string;
+        // The pattern id before archiving and the separate
+        // id assigned to the archive copy (keim 2026-12-28
+        // multi-stamp); placement ids are rewritten to it.
+        patternId: string;
+        newPatternId: string;
         file: string;
         url: string;
       }[];

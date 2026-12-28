@@ -21,7 +21,7 @@ import {
   type MangaDocument,
 } from "./model";
 
-type AssetPayload = { panelId: string; layerId: string; dataBase64: string };
+type AssetPayload = { panelId: string; layerId: string; dataBase64: string; stampPatternId?: string };
 
 async function blobToBase64(blob: Blob): Promise<string> {
   const bytes = new Uint8Array(await blob.arrayBuffer());
@@ -144,9 +144,16 @@ export async function savePageToArchive(
       // URL, or the global pattern URL when the copy is
       // being materialized into a fresh archive folder
       // (別名で保存) and only the old folder holds it.
+      const stampPat =
+        layer?.kind === "stamp" && typeof miss.ref === "string"
+          ? layer.patterns.find((pat) => pat.id === miss.ref)
+          : undefined;
       const url =
         layer?.kind === "stamp"
-          ? (layer.patternUrl ?? `files/stamps/${layer.patternId}.png`)
+          ? (stampPat?.url ??
+            (typeof miss.ref === "string"
+              ? `files/stamps/${miss.ref}.png`
+              : null))
           : layer?.kind === "image" && layer.source.type === "server"
             ? layer.source.imageUrl
             : layer?.kind === "image" && layer.source.type === "file"
@@ -161,6 +168,9 @@ export async function savePageToArchive(
         panelId: miss.panelId,
         layerId: miss.layerId,
         dataBase64: await blobToBase64(blob),
+        ...(layer?.kind === "stamp" && typeof miss.ref === "string"
+          ? { stampPatternId: miss.ref }
+          : {}),
       });
     }
     res = await api.saveArchivePage({
@@ -180,8 +190,10 @@ export async function savePageToArchive(
     );
   }
   // Point the in-memory document at the archive stamp
-  // copies (keim 2026-12-28), so a later overwrite in
-  // this session no longer depends on the global pattern.
+  // copies under their separate ids (keim 2026-12-28
+  // multi-stamp), rewriting placement ids, so a later
+  // overwrite in this session no longer depends on the
+  // global patterns.
   if (res.stampFiles?.length) {
     const byKey = new Map<string, Extract<Layer, { kind: "stamp" }>>();
     for (const { group, layer } of stampLayers(doc)) {
@@ -189,9 +201,18 @@ export async function savePageToArchive(
     }
     for (const sf of res.stampFiles) {
       const layer = byKey.get(`${sf.panelId}:${sf.layerId}`);
-      if (layer) {
-        layer.patternFile = sf.file;
-        layer.patternUrl = sf.url;
+      if (!layer) continue;
+      const pat = layer.patterns.find((q) => q.id === sf.patternId);
+      if (pat) {
+        pat.id = sf.newPatternId;
+        pat.file = sf.file;
+        pat.url = sf.url;
+      }
+      for (const pl of layer.placements) {
+        if (pl.patternId === sf.patternId) pl.patternId = sf.newPatternId;
+      }
+      if (layer.activePatternId === sf.patternId) {
+        layer.activePatternId = sf.newPatternId;
       }
     }
   }

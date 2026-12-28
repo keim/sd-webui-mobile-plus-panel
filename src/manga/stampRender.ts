@@ -1,10 +1,11 @@
-// Stamp layer rendering (keim 2026-12-28): one white
-// single-color alpha pattern, kept on the server under
-// files/stamps/, pasted many times through per-paste affine
-// matrices. The stamp color is multiplied over the white
-// pattern; the outline is the layer outline fixed to the
-// outside position (width 0 = none), generated from the
-// pasted alpha with the shared SDF band.
+// Stamp layer rendering (keim 2026-12-28): multiple white
+// single-color alpha patterns handled by one layer, kept
+// on the server under files/stamps/ (archive copies inside
+// the archive folder), pasted many times through per-paste
+// stamp id + affine matrix. The stamp color is multiplied
+// over the white patterns; the outline is the layer
+// outline fixed to the outside position (width 0 = none),
+// generated from the pasted alpha with the shared SDF band.
 //
 // Canvas-managed like effect / fill: no retained layer
 // bitmap. The pattern image and the tinted / outline
@@ -91,7 +92,7 @@ export async function deleteStampPatterns(
         if (key.startsWith(`${url}|`)) tintCache.delete(key);
       }
       for (const key of [...renderCache.keys()]) {
-        if (key.startsWith(`["${url}",`)) renderCache.delete(key);
+        if (key.includes(JSON.stringify(url))) renderCache.delete(key);
       }
     }
     patternListPromise = null;
@@ -142,6 +143,16 @@ export function stampPatternImage(
   return img ?? null;
 }
 
+// Load every pattern image a spec references (usable set
+// and placements alike) before a synchronous paint.
+export async function ensureStampPatterns(
+  spec: Pick<DrawStampSpec, "patterns">,
+): Promise<void> {
+  await Promise.all(
+    spec.patterns.map((pat) => ensureStampPatternImage(pat.id, pat.url)),
+  );
+}
+
 // --- tinted pattern (multiply) ------------------------------
 // White pattern x stamp color: multiply the color over the
 // pattern, then restore the pattern alpha. Cached per
@@ -188,10 +199,10 @@ type StampRender = {
 const renderCache = new Map<string, StampRender>();
 
 function renderStamp(spec: DrawStampSpec): StampRender | null {
-  const img = stampPatternImage(spec.patternId, spec.patternUrl);
-  if (!img || spec.placements.length === 0) return null;
+  if (spec.placements.length === 0) return null;
+  const byId = new Map(spec.patterns.map((pat) => [pat.id, pat]));
   const key = JSON.stringify([
-    patternKey(spec.patternId, spec.patternUrl),
+    spec.patterns.map((pat) => [pat.id, patternKey(pat.id, pat.url)]),
     spec.color, spec.outlineColor,
     spec.outlineWidth, spec.placements,
   ]);
@@ -209,14 +220,22 @@ function renderStamp(spec: DrawStampSpec): StampRender | null {
   subject.height = h;
   const sctx = subject.getContext("2d");
   if (!sctx) return null;
-  const tinted = tintedPattern(
-    img, patternKey(spec.patternId, spec.patternUrl), spec.color);
-  for (const m of spec.placements) {
+  let drew = false;
+  for (const pl of spec.placements) {
+    const pat = byId.get(pl.patternId);
+    if (!pat) continue;
+    const img = stampPatternImage(pat.id, pat.url);
+    if (!img) continue;
+    const tinted = tintedPattern(
+      img, patternKey(pat.id, pat.url), spec.color);
+    const m = pl.matrix;
     sctx.save();
     sctx.transform(m.a, m.b, m.c, m.d, m.e - x, m.f - y);
     sctx.drawImage(tinted, 0, 0);
     sctx.restore();
+    drew = true;
   }
+  if (!drew) return null;
   let outline: HTMLCanvasElement | null = null;
   if (spec.outlineWidth > 0) {
     const px = sctx.getImageData(0, 0, w, h).data;

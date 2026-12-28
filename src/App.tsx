@@ -84,7 +84,7 @@ import { paintEffectLines } from "./manga/effectRender";
 import { paintGradient } from "./manga/gradientRender";
 import {
   deleteStampPatterns,
-  ensureStampPatternImage,
+  ensureStampPatterns,
   listStampPatterns as listStampPatternsCached,
   paintStampLayer,
   stampLayerBBox,
@@ -1908,10 +1908,7 @@ export function App() {
     await Promise.all(
       expandLayers
         .filter((l) => l.kind === "stamp")
-        .map((l) => ensureStampPatternImage(
-          (l as StampLayer).patternId,
-          (l as StampLayer).patternUrl,
-        )),
+        .map((l) => ensureStampPatterns(stampSpecOf(l as StampLayer))),
     );
     const order: number[] = [];
     const data = new Map<number, DrawLayerData>();
@@ -2206,12 +2203,8 @@ export function App() {
             alpha: d.alpha,
             contentVersion: Math.max(d.contentVersion, origAny?.contentVersion ?? 1),
             kind: "stamp",
-            patternId: spec.patternId,
-            ...(spec.patternFile
-              ? { patternFile: spec.patternFile, patternUrl: spec.patternUrl }
-              : {}),
-            patternWidth: spec.patternWidth,
-            patternHeight: spec.patternHeight,
+            patterns: JSON.parse(JSON.stringify(spec.patterns)),
+            activePatternId: spec.activePatternId,
             color: spec.color,
             outlineColor: spec.outlineColor,
             size: spec.size,
@@ -2223,8 +2216,9 @@ export function App() {
               maxY: spec.rect.maxY - origin.y,
             },
             affine: { ...affine, e: affine.e - origin.x, f: affine.f - origin.y },
-            placements: spec.placements.map((m) => ({
-              ...m, e: m.e - origin.x, f: m.f - origin.y,
+            placements: spec.placements.map((pl) => ({
+              patternId: pl.patternId,
+              matrix: { ...pl.matrix, e: pl.matrix.e - origin.x, f: pl.matrix.f - origin.y },
             })),
           } satisfies StampLayer);
           continue;
@@ -5907,7 +5901,11 @@ export function App() {
       data.stamp.placements[stampSel.index]
     ) {
       const spec = data.stamp;
-      const m = spec.placements[stampSel.index] as AffineMatrix;
+      const pl = spec.placements[stampSel.index]!;
+      const m = pl.matrix;
+      const pat = spec.patterns.find((q) => q.id === pl.patternId) ?? spec.patterns[0];
+      const pw = pat?.width ?? 256;
+      const ph = pat?.height ?? 256;
       const layerAffine = data.affine ?? {
         a: 1, b: 0, c: 0, d: 1, e: spec.rect.minX, f: spec.rect.minY,
       };
@@ -5919,9 +5917,9 @@ export function App() {
       };
       return [
         toCanvas(0, 0),
-        toCanvas(spec.patternWidth, 0),
-        toCanvas(spec.patternWidth, spec.patternHeight),
-        toCanvas(0, spec.patternHeight),
+        toCanvas(pw, 0),
+        toCanvas(pw, ph),
+        toCanvas(0, ph),
       ];
     }
     if ((data?.gradient || data?.effect || data?.stamp) && data.affine) {
@@ -6265,10 +6263,13 @@ export function App() {
             if (inv) {
               spec.placements = spec.placements.map((pl, i) =>
                 i === drag.stampPlacementIndex
-                  ? affineCompose(
-                      { a: 1, b: 0, c: 0, d: 1, e: spec.rect.minX, f: spec.rect.minY },
-                      affineCompose(inv, drag.affine0 as AffineMatrix),
-                    )
+                  ? {
+                      ...pl,
+                      matrix: affineCompose(
+                        { a: 1, b: 0, c: 0, d: 1, e: spec.rect.minX, f: spec.rect.minY },
+                        affineCompose(inv, drag.affine0 as AffineMatrix),
+                      ),
+                    }
                   : pl,
               );
             }
@@ -7697,12 +7698,8 @@ export function App() {
           ...base,
           name: d.name ?? "スタンプ",
           kind: "stamp",
-          patternId: spec.patternId,
-          ...(spec.patternFile
-            ? { patternFile: spec.patternFile, patternUrl: spec.patternUrl }
-            : {}),
-          patternWidth: spec.patternWidth,
-          patternHeight: spec.patternHeight,
+          patterns: JSON.parse(JSON.stringify(spec.patterns)),
+          activePatternId: spec.activePatternId,
           color: spec.color,
           outlineColor: spec.outlineColor,
           size: spec.size,
@@ -7714,8 +7711,9 @@ export function App() {
             maxY: spec.rect.maxY - origin.y,
           },
           affine: { ...affine, e: affine.e - origin.x, f: affine.f - origin.y },
-          placements: spec.placements.map((m) => ({
-            ...m, e: m.e - origin.x, f: m.f - origin.y,
+          placements: spec.placements.map((pl) => ({
+            patternId: pl.patternId,
+            matrix: { ...pl.matrix, e: pl.matrix.e - origin.x, f: pl.matrix.f - origin.y },
           })),
         } satisfies StampLayer);
         continue;

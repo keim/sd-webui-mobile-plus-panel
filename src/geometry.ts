@@ -145,60 +145,81 @@ export function imageSpecOf(layer: {
 // layers.
 export type TextLayerVariant = "balloon" | "text";
 
-// Stamp layer spec (keim 2026-12-28): one small single-color
-// alpha pattern pasted many times. Each paste is an affine
-// matrix (pattern pixels -> spec coordinates) in
-// `placements`, so every paste carries its own scale /
-// rotation. The pattern itself is a white single-color PNG
-// kept on the server (files/stamps/<patternId>.png); the
-// stamp color is multiplied over it at paint time. The
-// outline is the layer outline fixed to the outside
-// position: only its width (0 = none) and color are
-// parameters. `rect` is the placements' bounding box in
-// spec coordinates; the layer placement affine (record
-// `affine`) maps rect-local coordinates to canvas
-// coordinates, like effect / fill layers. `size` is the
-// paste width in canvas px for the next paste.
-export type DrawStampSpec = {
+// Stamp layer spec (keim 2026-12-28): multiple single-color
+// alpha patterns handled by one layer. `patterns` is the
+// layer's stamp set; `enabled` (absent = true) marks the
+// stamps usable for new pastes, chosen with the top-left
+// checkboxes in the layer-edit stamp list. Each paste in
+// `placements` carries its stamp id plus an affine matrix
+// (pattern pixels -> spec coordinates), so every paste
+// keeps its own shape / scale / rotation. `activePatternId`
+// is the draw-type selection: a pattern id, or "random"
+// (each new paste adopts a random usable stamp). Pattern
+// PNGs are white single-color files kept on the server
+// (files/stamps/<id>.png); at archive save the whole set is
+// copied into the archive folder under separate ids and
+// placement ids are rewritten to the copies. `file` names
+// an archive copy; `url` is its display URL (not stored).
+// The stamp color multiplies over the pattern; the outline
+// is the layer outline fixed outside (width 0 = none).
+// `rect` is the placements bbox; the record affine maps
+// rect-local to canvas coordinates. `size` is the paste
+// width in canvas px for the next paste. Color / size /
+// outline are layer-common.
+export type StampPatternRef = {
+  id: string;
+  file?: string | null;
+  url?: string | null;
+  width: number;
+  height: number;
+  enabled?: boolean;
+};
+export type StampPlacement = {
   patternId: string;
-  // Archive-materialized pattern file (keim 2026-12-28):
-  // bare file name inside the archive panel folder, set
-  // once the pattern PNG has been copied into the archive.
-  // Null/absent = the global files/stamps/ pattern.
-  patternFile?: string | null;
-  // Display URL of the pattern (registry-resolved at paint
-  // time; not stored in manga JSON).
-  patternUrl: string | null;
-  patternWidth: number;
-  patternHeight: number;
+  matrix: AffineMatrix;
+};
+export const STAMP_RANDOM = "random";
+export type DrawStampSpec = {
+  patterns: StampPatternRef[];
+  activePatternId: string;
   color: string;
   outlineColor: string;
   size: number;
   outlineWidth: number;
   rect: DrawBBox;
-  placements: AffineMatrix[];
+  placements: StampPlacement[];
 };
+export function stampPatternOf(
+  spec: Pick<DrawStampSpec, "patterns">,
+  patternId: string,
+): StampPatternRef | null {
+  return spec.patterns.find((p) => p.id === patternId) ?? null;
+}
+export function usableStampPatterns(
+  spec: Pick<DrawStampSpec, "patterns">,
+): StampPatternRef[] {
+  return spec.patterns.filter((p) => p.enabled !== false);
+}
 export const STAMP_SIZE_STOPS = [
   10, 15, 20, 25, 30, 35, 40, 45, 50,
   60, 70, 80, 90, 100, 110, 120, 130, 140, 150, 160,
 ];
 export const DEFAULT_STAMP_SIZE = 60;
 export const DEFAULT_STAMP_OUTLINE_WIDTH = 4;
-// Bounding box of every placement (pattern rect corners
-// through each matrix), in spec coordinates. Null when
+// Bounding box of every placement (its pattern rect corners
+// through its matrix), in spec coordinates. Null when
 // nothing is pasted yet.
 export function stampPlacementsBBox(
-  spec: Pick<DrawStampSpec, "patternWidth" | "patternHeight" | "placements">,
+  spec: Pick<DrawStampSpec, "patterns" | "placements">,
 ): DrawBBox | null {
   if (spec.placements.length === 0) return null;
   let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-  for (const m of spec.placements) {
-    for (const [x, y] of [
-      [0, 0],
-      [spec.patternWidth, 0],
-      [spec.patternWidth, spec.patternHeight],
-      [0, spec.patternHeight],
-    ] as const) {
+  for (const pl of spec.placements) {
+    const pat = stampPatternOf(spec, pl.patternId) ?? spec.patterns[0];
+    const w = pat?.width ?? 256;
+    const h = pat?.height ?? 256;
+    const m = pl.matrix;
+    for (const [x, y] of [[0,0],[w,0],[w,h],[0,h]] as const) {
       const pt = affineApply(m, x, y);
       minX = Math.min(minX, pt.x); minY = Math.min(minY, pt.y);
       maxX = Math.max(maxX, pt.x); maxY = Math.max(maxY, pt.y);

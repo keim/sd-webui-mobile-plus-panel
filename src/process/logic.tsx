@@ -56,6 +56,9 @@ import {
   LAYER_HIT_TEST,
   drawLayerKindOf,
   stampPlacementsBBox,
+  stampPatternOf,
+  usableStampPatterns,
+  STAMP_RANDOM,
   DEFAULT_STAMP_SIZE,
   DEFAULT_STAMP_OUTLINE_WIDTH,
   type DrawStampSpec,
@@ -1085,11 +1088,11 @@ async function addStampDrawLayer() {
     : null;
   const rect = bb ?? { minX: 0, minY: 0, maxX: 800, maxY: 800 };
   const spec: DrawStampSpec = {
-    patternId: pattern.id,
-    patternFile: null,
-    patternUrl: pattern.imageUrl,
-    patternWidth: pattern.width,
-    patternHeight: pattern.height,
+    patterns: [{
+      id: pattern.id, file: null, url: pattern.imageUrl,
+      width: pattern.width, height: pattern.height,
+    }],
+    activePatternId: pattern.id,
     color: drawColor,
     outlineColor: "#ffffff",
     size: DEFAULT_STAMP_SIZE,
@@ -1137,20 +1140,22 @@ function updateActiveStampLayer(patch: Partial<DrawStampSpec>) {
     sel?.layerId === id &&
     spec.placements[sel.index]
   ) {
-    const m = spec.placements[sel.index] as AffineMatrix;
-    const curW = Math.hypot(m.a, m.b) * spec.patternWidth;
+    const pl = spec.placements[sel.index]!;
+    const pat = stampPatternOf(spec, pl.patternId) ?? spec.patterns[0];
+    const pw = pat?.width ?? 256;
+    const ph = pat?.height ?? 256;
+    const m = pl.matrix;
+    const curW = Math.hypot(m.a, m.b) * pw;
     if (curW > 0) {
       const f = patch.size / curW;
-      const center = affineApply(
-        m, spec.patternWidth / 2, spec.patternHeight / 2,
-      );
+      const center = affineApply(m, pw / 2, ph / 2);
       const scaled: AffineMatrix = {
         a: m.a * f, b: m.b * f, c: m.c * f, d: m.d * f,
-        e: center.x - (m.a * f * spec.patternWidth / 2 + m.c * f * spec.patternHeight / 2),
-        f: center.y - (m.b * f * spec.patternWidth / 2 + m.d * f * spec.patternHeight / 2),
+        e: center.x - (m.a * f * pw / 2 + m.c * f * ph / 2),
+        f: center.y - (m.b * f * pw / 2 + m.d * f * ph / 2),
       };
       spec.placements = spec.placements.map((p, i) =>
-        i === sel.index ? scaled : p,
+        i === sel.index ? { ...p, matrix: scaled } : p,
       );
     }
   }
@@ -1163,18 +1168,54 @@ function updateActiveStampLayer(patch: Partial<DrawStampSpec>) {
   rebuildDrawComposites();
 }
 
-async function selectStampPattern(pattern: StampPatternView) {
+// Layer-edit stamp list (keim 2026-12-28): the top-left
+// checkbox toggles whether a stamp is usable by this
+// layer. Checking adds the pattern to the layer's set
+// (archived copies keep their file); unchecking only
+// disables it — existing pastes keep their shape, and the
+// entry stays so archive save still copies it.
+async function toggleStampPattern(pattern: StampPatternView) {
   await ensureStampPatternImage(pattern.id, pattern.imageUrl);
-  updateActiveStampLayer({
-    patternId: pattern.id,
-    // Archived stamp (keim 2026-12-28): selecting the
-    // archive copy keeps the layer on that copy; a global
-    // pattern clears patternFile back to the global store.
-    patternFile: pattern.patternFile ?? null,
-    patternUrl: pattern.imageUrl,
-    patternWidth: pattern.width,
-    patternHeight: pattern.height,
-  });
+  const id = drawActiveLayerRef.current;
+  const data = drawLayerDataRef.current.get(id);
+  if (!data?.stamp || data.locked) return;
+  const spec = data.stamp;
+  const match = (pat: DrawStampSpec["patterns"][number]) =>
+    pattern.patternFile
+      ? pat.file === pattern.patternFile
+      : !pat.file && pat.id === pattern.id;
+  const existing = spec.patterns.find(match);
+  let patterns: DrawStampSpec["patterns"];
+  if (existing) {
+    patterns = spec.patterns.map((pat) =>
+      match(pat) ? { ...pat, enabled: pat.enabled === false } : pat,
+    );
+  } else {
+    patterns = [...spec.patterns, {
+      id: pattern.id,
+      file: pattern.patternFile ?? null,
+      url: pattern.imageUrl,
+      width: pattern.width,
+      height: pattern.height,
+    }];
+  }
+  const usable = usableStampPatterns({ patterns });
+  let activePatternId = spec.activePatternId;
+  if (
+    activePatternId !== STAMP_RANDOM &&
+    !usable.some((pat) => pat.id === activePatternId)
+  ) {
+    activePatternId = usable[0]?.id ?? STAMP_RANDOM;
+  }
+  updateActiveStampLayer({ patterns, activePatternId });
+}
+
+// Draw-type selection (keim 2026-12-28): one of the
+// layer's usable stamps, or "random" at the head of the
+// type list. New pastes adopt the selected stamp (a
+// random usable one when random is selected).
+function selectStampType(patternId: string) {
+  updateActiveStampLayer({ activePatternId: patternId });
 }
 
 // Paste one stamp centered at a canvas point. The matrix
@@ -1188,11 +1229,16 @@ function pasteStampAt(point: { x: number; y: number }) {
   const data = drawLayerDataRef.current.get(id);
   if (!data?.stamp || data.locked) return;
   const spec = data.stamp;
-  const s = spec.size / Math.max(1, spec.patternWidth);
+  const usable = usableStampPatterns(spec);
+  if (usable.length === 0) return;
+  const pat = spec.activePatternId === STAMP_RANDOM
+    ? usable[Math.floor(Math.random() * usable.length)]!
+    : usable.find((p) => p.id === spec.activePatternId) ?? usable[0]!;
+  const s = spec.size / Math.max(1, pat.width);
   const canvasM: AffineMatrix = {
     a: s, b: 0, c: 0, d: s,
     e: point.x - (spec.size / 2),
-    f: point.y - (spec.patternHeight * s) / 2,
+    f: point.y - (pat.height * s) / 2,
   };
   const affine = data.affine ?? {
     a: 1, b: 0, c: 0, d: 1, e: spec.rect.minX, f: spec.rect.minY,
@@ -1203,7 +1249,7 @@ function pasteStampAt(point: { x: number; y: number }) {
     { a: 1, b: 0, c: 0, d: 1, e: spec.rect.minX, f: spec.rect.minY },
     affineCompose(inv, canvasM),
   );
-  spec.placements = [...spec.placements, specM];
+  spec.placements = [...spec.placements, { patternId: pat.id, matrix: specM }];
   stampSelectedPlacementRef.current = {
     layerId: id, index: spec.placements.length - 1,
   };
@@ -1233,13 +1279,14 @@ function eraseStampsAt(point: { x: number; y: number }) {
     x: local.x + spec.rect.minX,
     y: local.y + spec.rect.minY,
   };
-  const kept = spec.placements.filter((m) => {
-    const minv = affineInvert(m);
+  const kept = spec.placements.filter((pl) => {
+    const pat = stampPatternOf(spec, pl.patternId) ?? spec.patterns[0];
+    const minv = affineInvert(pl.matrix);
     if (!minv) return true;
     const p = affineApply(minv, specPoint.x, specPoint.y);
     return !(
       p.x >= 0 && p.y >= 0 &&
-      p.x <= spec.patternWidth && p.y <= spec.patternHeight
+      p.x <= (pat?.width ?? 256) && p.y <= (pat?.height ?? 256)
     );
   });
   if (kept.length === spec.placements.length) return;
@@ -1272,12 +1319,14 @@ function stampPlacementAt(
     y: local.y + spec.rect.minY,
   };
   for (let i = spec.placements.length - 1; i >= 0; i--) {
-    const minv = affineInvert(spec.placements[i] as AffineMatrix);
+    const pl = spec.placements[i]!;
+    const pat = stampPatternOf(spec, pl.patternId) ?? spec.patterns[0];
+    const minv = affineInvert(pl.matrix);
     if (!minv) continue;
     const p = affineApply(minv, specPoint.x, specPoint.y);
     if (
       p.x >= 0 && p.y >= 0 &&
-      p.x <= spec.patternWidth && p.y <= spec.patternHeight
+      p.x <= (pat?.width ?? 256) && p.y <= (pat?.height ?? 256)
     )
       return i;
   }
@@ -1290,8 +1339,12 @@ function stampPlacementQuad(
   index: number,
 ): LayerQuad | null {
   const spec = data.stamp;
-  const m = spec?.placements[index];
-  if (!spec || !m) return null;
+  const pl = spec?.placements[index];
+  if (!spec || !pl) return null;
+  const m = pl.matrix;
+  const pat = stampPatternOf(spec, pl.patternId) ?? spec.patterns[0];
+  const pw = pat?.width ?? 256;
+  const ph = pat?.height ?? 256;
   const affine = data.affine ?? {
     a: 1, b: 0, c: 0, d: 1, e: spec.rect.minX, f: spec.rect.minY,
   };
@@ -1301,9 +1354,9 @@ function stampPlacementQuad(
   };
   return [
     toCanvas(0, 0),
-    toCanvas(spec.patternWidth, 0),
-    toCanvas(spec.patternWidth, spec.patternHeight),
-    toCanvas(0, spec.patternHeight),
+    toCanvas(pw, 0),
+    toCanvas(pw, ph),
+    toCanvas(0, ph),
   ];
 }
 
@@ -2155,10 +2208,13 @@ function applyCropDrag(
           if (inv) {
             spec.placements = spec.placements.map((pl, i) =>
               i === drag.stampPlacementIndex
-                ? affineCompose(
-                    { a: 1, b: 0, c: 0, d: 1, e: spec.rect.minX, f: spec.rect.minY },
-                    affineCompose(inv, live),
-                  )
+                ? {
+                    ...pl,
+                    matrix: affineCompose(
+                      { a: 1, b: 0, c: 0, d: 1, e: spec.rect.minX, f: spec.rect.minY },
+                      affineCompose(inv, live),
+                    ),
+                  }
                 : pl,
             );
           }
@@ -2487,7 +2543,7 @@ function onCropPointerDown(e: ReactPointerEvent<HTMLElement>) {
         );
         if (!data?.stamp) return false;
         const quad = stampPlacementQuad(data, index);
-        const m = data.stamp.placements[index];
+        const m = data.stamp.placements[index]?.matrix;
         if (!quad || !m) return false;
         const layerAffine = data.affine ?? {
           a: 1, b: 0, c: 0, d: 1,
@@ -5622,7 +5678,8 @@ const renderInpaintToolPanel = () => {
     addGradientDrawLayer,
     addStampDrawLayer,
     updateActiveStampLayer,
-    selectStampPattern,
+    toggleStampPattern,
+    selectStampType,
     addImageDrawLayer,
     updateActiveImageLayer,
     updateActiveGradientLayer,

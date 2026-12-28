@@ -42,6 +42,8 @@ import {
   type DrawEffectSpec,
   type DrawGradientSpec,
   type DrawStampSpec,
+  type StampPatternRef,
+  type StampPlacement,
   type FillType,
   type TextAlign,
   type DrawBBox,
@@ -601,49 +603,44 @@ export function withWhiteUnderlay(
 }
 
 // Stamp layer (keim 2026-12-28): parameters only, like
-// effect / fill. The pattern is a white single-color alpha
-// PNG kept on the server (files/stamps/<patternId>.png);
-// at archive save the pattern PNG is copied into the
-// archive panel folder and `patternFile` names that copy
-// (keim 2026-12-28), so deleting the global pattern no
-// longer breaks the archived page. `patternUrl` is the
-// display URL of the copy, supplied on load / save and
-// never stored.
-// each paste is an affine matrix in `placements` (pattern
-// pixels -> spec coordinates) carrying its own scale /
-// rotation. The stamp color multiplies over the pattern;
-// the outline is the layer outline fixed outside (width 0
-// = none). `rect` is the placements bbox; `affine` maps
-// rect-local to page coordinates.
+// effect / fill. One layer handles multiple stamps:
+// `patterns` is the layer's stamp set (enabled = usable
+// for new pastes, checkbox-selected in the layer-edit
+// stamp list) and each placement carries its stamp id
+// with its affine matrix. At archive save the whole set
+// is copied into the archive panel folder under separate
+// ids and placement / active ids are rewritten to the
+// copies, so deleting a global pattern no longer breaks
+// the archived page. A pattern entry's `file` names its
+// archive copy; `url` is the copy's display URL, supplied
+// on load / save and never stored in page.json.
+// `activePatternId` is the draw-type selection (a pattern
+// id or "random"). Color / size / outline are
+// layer-common. `rect` is the placements bbox; `affine`
+// maps rect-local to page coordinates.
 export type StampLayer = LayerBase & {
   kind: "stamp";
-  patternId: string;
-  patternFile?: string;
-  patternUrl?: string | null;
-  patternWidth: number;
-  patternHeight: number;
+  patterns: StampPatternRef[];
+  activePatternId: string;
   color: string;
   outlineColor: string;
   size: number;
   outlineWidth: number;
   rect: DrawBBox;
   affine: AffineMatrix;
-  placements: AffineMatrix[];
+  placements: StampPlacement[];
 };
 
 export function stampSpecOf(layer: StampLayer): DrawStampSpec {
   return {
-    patternId: layer.patternId,
-    patternFile: layer.patternFile ?? null,
-    patternUrl: layer.patternUrl ?? null,
-    patternWidth: layer.patternWidth,
-    patternHeight: layer.patternHeight,
+    patterns: layer.patterns ?? [],
+    activePatternId: layer.activePatternId ?? "random",
     color: layer.color,
     outlineColor: layer.outlineColor,
     size: layer.size,
     outlineWidth: layer.outlineWidth,
     rect: layer.rect,
-    placements: layer.placements,
+    placements: layer.placements ?? [],
   };
 }
 
@@ -652,8 +649,8 @@ export type Layer = ImageLayer | TextLayer | EffectLinesLayer | GradientLayer | 
 // Archived stamp patterns of a document (keim 2026-12-28):
 // the stamp copies materialized inside this archive page,
 // shown above the global files/stamps/ patterns in the
-// pattern selection popup. Deduplicated by pattern file;
-// layers not yet archived (no patternFile) do not appear.
+// layer-edit stamp list. Deduplicated by pattern file;
+// patterns not yet archived (no file) do not appear.
 export type ArchivedStampPattern = {
   id: string;
   name: string;
@@ -673,18 +670,20 @@ export function archivedStampPatternsOf(
     const groups = [...page.panels.map((p) => p.layers), page.pageLayers];
     for (const layers of groups) {
       for (const layer of layers) {
-        if (layer.kind !== "stamp" || !layer.patternFile) continue;
-        if (seen.has(layer.patternFile)) continue;
-        seen.add(layer.patternFile);
-        out.push({
-          id: layer.patternId,
-          name: layer.patternId,
-          imageUrl: layer.patternUrl ?? "",
-          width: layer.patternWidth,
-          height: layer.patternHeight,
-          patternFile: layer.patternFile,
-          archived: true,
-        });
+        if (layer.kind !== "stamp") continue;
+        for (const pat of layer.patterns ?? []) {
+          if (!pat.file || seen.has(pat.file)) continue;
+          seen.add(pat.file);
+          out.push({
+            id: pat.id,
+            name: pat.id,
+            imageUrl: pat.url ?? "",
+            width: pat.width,
+            height: pat.height,
+            patternFile: pat.file,
+            archived: true,
+          });
+        }
       }
     }
   }
@@ -1023,6 +1022,8 @@ export function expandStoredDocument(doc: MangaDocument): MangaDocument {
         Record<string, unknown>;
       return {
         ...rest,
+        patterns: filled.patterns ?? [],
+        activePatternId: filled.activePatternId ?? "random",
         placements: filled.placements ?? [],
         affine: filled.affine ?? defaultLayerAffine(filled.rect),
       } as Layer;
@@ -1207,12 +1208,21 @@ export function stripDerivableDocument(doc: MangaDocument): MangaDocument {
         delete l.fillType;
     } else if (layer.kind === "stamp") {
       delete l.outline;
-      // patternFile names the archive-materialized copy
-      // (keim 2026-12-28) and is stored. patternUrl is
+      if (Array.isArray(l.patterns)) {
+        l.patterns = (l.patterns as Record<string, unknown>[]).map((pat) => {
+          const q = { ...pat };
+          if (q.enabled === true) delete q.enabled;
+          if (q.file == null) delete q.file;
+          return q;
+        });
+      }
+      // Each pattern entry's `file` names its archive
+      // copy (keim 2026-12-28) and is stored. `url` is
       // kept like source.imageUrl: the local slot needs
       // it to paint (the mock serves blob URLs), and the
       // backend / mocks drop it from page.json, where
       // load re-supplies it from the folder layout.
+      // enabled=true is the default shorthand.
     }
   };
   for (const page of clone.pages) {

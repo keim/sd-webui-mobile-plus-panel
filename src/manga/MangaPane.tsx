@@ -91,7 +91,7 @@ import { outlineBandBitmap, renderTextBitmap } from "./textRender";
 import { paintEffectLines } from "./effectRender";
 import { paintGradient } from "./gradientRender";
 import { effectSpecOf, gradientSpecOf, stampSpecOf } from "./model";
-import { ensureStampPatternImage, paintStampLayer } from "./stampRender";
+import { ensureStampPatterns, paintStampLayer } from "./stampRender";
 import { importGenerationJson } from "./importJson";
 import { bytesToBase64 } from "../api";
 import { useImageZoom, type PageViewTransfer } from "../imageZoom";
@@ -312,7 +312,7 @@ async function renderPanelCanvas(
     } else if (layer.kind === "stamp") {
       // Stamp layer (keim 2026-12-28): pattern from the
       // server pattern store, pasted per placement matrix.
-      await ensureStampPatternImage(layer.patternId, layer.patternUrl);
+      await ensureStampPatterns(stampSpecOf(layer));
       paintStampLayer(ctx, stampSpecOf(layer), layer.affine);
     }
     ctx.restore();
@@ -412,7 +412,7 @@ async function renderPageExport(
     } else if (layer.kind === "gradient") {
       paintGradient(ctx, gradientSpecOf(layer), layer.affine);
     } else if (layer.kind === "stamp") {
-      await ensureStampPatternImage(layer.patternId, layer.patternUrl);
+      await ensureStampPatterns(stampSpecOf(layer));
       paintStampLayer(ctx, stampSpecOf(layer), layer.affine);
     } else if (layer.kind === "image") {
       const img = await layerBitmap(doc.id, "_page", layer);

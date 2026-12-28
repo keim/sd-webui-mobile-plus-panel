@@ -17,6 +17,8 @@ import {
   panelLogicalSize,
   panelMaskBBox,
   STAMP_SIZE_STOPS,
+  STAMP_RANDOM,
+  usableStampPatterns,
   fontSizeStopIndex as stampSizeStopIndex,
 } from "../geometry";
 import {
@@ -162,7 +164,8 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
     addGradientDrawLayer,
     addStampDrawLayer,
     updateActiveStampLayer,
-    selectStampPattern,
+    toggleStampPattern,
+    selectStampType,
     addImageDrawLayer,
     updateActiveImageLayer,
     updateActiveGradientLayer,
@@ -491,36 +494,55 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
     }
   }, [layerCellPopup, drawStampPatternOpen]);
 
-  // Stamp pattern selection (keim 2026-12-28): archived
-  // stamp copies of the current manga page on the upper
-  // row(s), separated from the global files/stamps/
-  // patterns below. Labels appear only when archived
-  // stamps exist, keeping the plain 2x5 grid otherwise.
-  const renderStampPatternPopup = (onPicked?: () => void) => {
+  // Stamp lists (keim 2026-12-28, multi-stamp): the
+  // layer-edit list checkbox-selects (top-left) which
+  // stamps this layer can use — archived copies of the
+  // current manga page above, global files/stamps/ below,
+  // upload at the end. The draw-type list selects among
+  // the layer's usable stamps, with ランダム at the head;
+  // new pastes adopt the selected (or a random usable)
+  // stamp.
+  const renderStampPatternPopup = (
+    mode: "layer" | "draw",
+    onPicked?: () => void,
+  ) => {
     if (!activeStamp) return null;
+    const entryOf = (pattern: StampPatternView) =>
+      activeStamp.patterns.find((pat) =>
+        pattern.patternFile
+          ? pat.file === pattern.patternFile
+          : !pat.file && pat.id === pattern.id,
+      );
     const cell = (pattern: StampPatternView, archived: boolean) => {
-      const selected = archived
-        ? activeStamp.patternFile === pattern.patternFile
-        : !activeStamp.patternFile &&
-          activeStamp.patternId === pattern.id;
+      const entry = entryOf(pattern);
+      const checked = !!entry && entry.enabled !== false;
       return (
         <button
           key={`${archived ? "archived" : "global"}-${pattern.patternFile ?? pattern.id}`}
           type="button"
           aria-label={`${archived ? "アーカイブスタンプ" : "スタンプパターン"} ${pattern.name}`}
-          aria-pressed={selected}
-          onClick={() => {
-            void selectStampPattern(pattern);
-            onPicked?.();
-          }}
-          className="flex items-center justify-center p-1"
+          aria-pressed={checked}
+          onClick={() => void toggleStampPattern(pattern)}
+          className="relative flex items-center justify-center p-1"
           style={{
             minHeight: "3.25rem",
             backgroundColor: "#000000",
-            outline: selected ? "3px solid var(--accent)" : undefined,
+            outline: checked ? "3px solid var(--accent)" : undefined,
             outlineOffset: "-3px",
           }}
         >
+          <span
+            aria-hidden="true"
+            data-stamp-check={checked ? "on" : "off"}
+            className="absolute left-0.5 top-0.5 flex items-center justify-center text-[10px] font-bold text-white"
+            style={{
+              width: "1rem", height: "1rem",
+              border: "2px solid #ffffff",
+              backgroundColor: checked ? "var(--accent)" : "transparent",
+            }}
+          >
+            {checked ? "✓" : ""}
+          </span>
           <img src={pattern.imageUrl} alt="" draggable={false} style={{ width: "2.5rem", height: "2.5rem", objectFit: "contain" }} />
         </button>
       );
@@ -530,6 +552,51 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
         {text}
       </div>
     );
+    if (mode === "draw") {
+      const usable = usableStampPatterns(activeStamp);
+      const typeCell = (
+        id: string,
+        label: string,
+        imageUrl: string | null,
+      ) => {
+        const selected = activeStamp.activePatternId === id;
+        return (
+          <button
+            key={`type-${id}`}
+            type="button"
+            aria-label={`スタンプタイプ ${label}`}
+            aria-pressed={selected}
+            onClick={() => {
+              selectStampType(id);
+              onPicked?.();
+            }}
+            className="flex flex-col items-center justify-center gap-0.5 p-1 text-[10px] font-semibold text-white"
+            style={{
+              minHeight: "3.25rem",
+              backgroundColor: "#000000",
+              outline: selected ? "3px solid var(--accent)" : undefined,
+              outlineOffset: "-3px",
+            }}
+          >
+            {imageUrl ? (
+              <img src={imageUrl} alt="" draggable={false} style={{ width: "2.5rem", height: "2.5rem", objectFit: "contain" }} />
+            ) : (
+              <span className="text-sm">ランダム</span>
+            )}
+          </button>
+        );
+      };
+      return (
+        <div style={{ maxHeight: "40vh", overflowY: "auto" }}>
+          <div className="grid grid-cols-5 gap-1">
+            {typeCell(STAMP_RANDOM, "ランダム", null)}
+            {usable.map((pat) =>
+              typeCell(pat.id, pat.id, pat.url ?? `files/stamps/${pat.id}.png`),
+            )}
+          </div>
+        </div>
+      );
+    }
     return (
       <div style={{ maxHeight: "40vh", overflowY: "auto" }}>
         {archivedStampPatterns.length > 0 && (
@@ -568,8 +635,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
               const pattern = await uploadStampPattern(dataBase64, file.name);
               if (pattern) {
                 setStampPatterns(await listStampPatterns(true));
-                await selectStampPattern(pattern);
-                onPicked?.();
+                await toggleStampPattern(pattern);
               }
             })();
           }}
@@ -1663,7 +1729,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                   aria-label="スタンプパターンの選択"
                   style={{ bottom: "8rem" }}
                 >
-                  {renderStampPatternPopup(() =>
+                  {renderStampPatternPopup("draw", () =>
                     setDrawStampPatternOpen(false),
                   )}
                 </div>
@@ -1786,7 +1852,9 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                     <span className="text-[0.625rem] font-semibold leading-none">タイプ</span>
                     <span className="text-[0.6rem] font-semibold leading-tight">
                       {activeStamp
-                        ? activeStamp.patternId
+                        ? activeStamp.activePatternId === STAMP_RANDOM
+                          ? "ランダム"
+                          : activeStamp.activePatternId
                         : drawTool !== "eraser"
                           ? drawPenType.name
                           : drawEraserType.name}
@@ -3097,7 +3165,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                 )}
                 {layerCellPopup === "stampPattern" && activeStamp && (
                   <div className="absolute z-30 border border-[var(--border)] bg-[var(--surface)] px-2 py-1" role="group" aria-label="スタンプパターンの選択" style={{ bottom: "11.25rem", left: 0, width: "calc(100% * 5 / 6)" }}>
-                    {renderStampPatternPopup()}
+                    {renderStampPatternPopup("layer")}
                   </div>
                 )}
                 {/* Row 3: five cells by layer type. */}
@@ -3287,7 +3355,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                       {layerCell("サイズ", `${activeStamp.size}px`, "スタンプのサイズ", () => toggleLayerCellPopup("stampSize"), {
                         pressed: layerCellPopup === "stampSize",
                       })}
-                      {layerCell("パターン", activeStamp.patternId, "スタンプのパターン", () => toggleLayerCellPopup("stampPattern"), {
+                      {layerCell("パターン", `${usableStampPatterns(activeStamp).length}種`, "スタンプのパターン", () => toggleLayerCellPopup("stampPattern"), {
                         pressed: layerCellPopup === "stampPattern",
                       })}
                     </>

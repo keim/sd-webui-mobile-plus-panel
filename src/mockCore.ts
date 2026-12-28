@@ -1139,7 +1139,7 @@ const ACTIONS: Record<string, (args: Rec) => Promise<unknown>> = {
     if (args.overwrite && !store.has(doc.id)) return { ok: false, error: "上書き先のアーカイブが見つかりません。" };
     if (!args.overwrite && store.has(doc.id)) return { ok: false, error: "同じIDのアーカイブが既にあります。" };
     const uploads = new Map();
-    for (const a of args.assets ?? []) uploads.set(`${a.panelId}:${a.layerId}`, a.dataBase64);
+    for (const a of args.assets ?? []) uploads.set(`${a.panelId}:${a.layerId}:${a.stampPatternId ?? ""}`, a.dataBase64);
     const struct = JSON.parse(JSON.stringify(doc));
     const copied: string[] = [], uploaded: string[] = [], missing: Rec[] = [], plan: [string, Uint8Array][] = [];
     const stampFiles: Rec[] = [];
@@ -1153,49 +1153,65 @@ const ACTIONS: Record<string, (args: Rec) => Promise<unknown>> = {
       referenced.set(group, referenced.get(group) ?? new Set());
       for (const layer of layers) {
         if (layer.kind === "stamp") {
-          // Stamp pattern copy (keim 2026-12-28): copy the
-          // pattern PNG into the archive panel folder as
-          // stamp-<layerId>.png; page.json records
-          // patternFile.
-          const blob = uploads.get(`${group}:${layer.id}`);
-          const name = `stamp-${layer.id}.png`;
+          // Multi-stamp archive copy (keim 2026-12-28):
+          // the layer's whole stamp set is copied into the
+          // archive panel folder under separate ids
+          // (stamp-<layerId>-<n>); placement / active ids
+          // are rewritten to the copies.
           const keyFor = (n: string) => `${prefix}/${doc.id}/${group}/${n}`;
-          if (blob) {
-            plan.push([keyFor(name), b64Decode(blob)]); uploaded.push(layer.id);
-          } else if (layer.patternFile) {
-            if (!/^stamp-[A-Za-z0-9][A-Za-z0-9_-]*\.png$/.test(layer.patternFile)) return { ok: false, error: "資産参照が不正です。" };
-            let bytes: Uint8Array | null = files.get(keyFor(layer.patternFile)) ?? null;
-            if (!bytes) {
-              for (const key of [...files.keys()].sort()) {
-                if (key.startsWith(`${prefix}/${doc.id}/`) && key.endsWith(`/${layer.patternFile}`)) {
-                  bytes = files.get(key) ?? null;
-                  if (bytes) break;
+          const idMap = new Map<string, string>();
+          let layerMissing = false;
+          const patterns = Array.isArray(layer.patterns) ? layer.patterns : [];
+          for (let idx = 0; idx < patterns.length; idx++) {
+            const pat = patterns[idx];
+            const patternId = pat.id;
+            const name = pat.file ?? `stamp-${layer.id}-${idx}.png`;
+            const newId = pat.file ? patternId : name.slice(0, -4);
+            const blob = uploads.get(`${group}:${layer.id}:${patternId}`);
+            if (blob) {
+              plan.push([keyFor(name), b64Decode(blob)]); uploaded.push(layer.id);
+            } else if (pat.file) {
+              if (!/^stamp-[A-Za-z0-9][A-Za-z0-9_-]*\.png$/.test(pat.file)) return { ok: false, error: "資産参照が不正です。" };
+              let bytes: Uint8Array | null = files.get(keyFor(pat.file)) ?? null;
+              if (!bytes) {
+                for (const key of [...files.keys()].sort()) {
+                  if (key.startsWith(`${prefix}/${doc.id}/`) && key.endsWith(`/${pat.file}`)) {
+                    bytes = files.get(key) ?? null;
+                    if (bytes) break;
+                  }
                 }
               }
-            }
-            if (bytes) { plan.push([keyFor(name), bytes]); copied.push(layer.id); }
-            else { missing.push({ panelId: group, layerId: layer.id, ref: layer.patternId }); continue; }
-          } else {
-            if (!state.stampSeeded) {
-              state.stampSeeded = true;
-              for (const name of STAMP_DEFAULTS) {
-                const key = `stamps/${name}.png`;
-                if (!files.has(key)) copyFixtureTo(key, key);
+              if (bytes) { plan.push([keyFor(name), bytes]); copied.push(layer.id); }
+              else { missing.push({ panelId: group, layerId: layer.id, ref: patternId }); layerMissing = true; continue; }
+            } else {
+              if (!state.stampSeeded) {
+                state.stampSeeded = true;
+                for (const dn of STAMP_DEFAULTS) {
+                  const key = `stamps/${dn}.png`;
+                  if (!files.has(key)) copyFixtureTo(key, key);
+                }
               }
+              const bytes = files.get(`stamps/${patternId}.png`) ?? null;
+              if (bytes) { plan.push([keyFor(name), bytes]); copied.push(layer.id); }
+              else { missing.push({ panelId: group, layerId: layer.id, ref: patternId }); layerMissing = true; continue; }
             }
-            const bytes = files.get(`stamps/${layer.patternId}.png`) ?? null;
-            if (bytes) { plan.push([keyFor(name), bytes]); copied.push(layer.id); }
-            else { missing.push({ panelId: group, layerId: layer.id, ref: layer.patternId }); continue; }
+            idMap.set(patternId, newId);
+            pat.id = newId;
+            pat.file = name;
+            delete pat.url;
+            referenced.get(group)?.add(name);
+            stampFiles.push({ panelId: group, layerId: layer.id, patternId, newPatternId: newId, file: name, url: fileUrl(keyFor(name)) });
           }
-          layer.patternFile = name;
-          delete layer.patternUrl;
-          referenced.get(group)?.add(name);
-          stampFiles.push({ panelId: group, layerId: layer.id, file: name, url: fileUrl(keyFor(name)) });
+          if (layerMissing) continue;
+          for (const pl of layer.placements ?? []) {
+            if (idMap.has(pl.patternId)) pl.patternId = idMap.get(pl.patternId);
+          }
+          if (idMap.has(layer.activePatternId)) layer.activePatternId = idMap.get(layer.activePatternId);
           continue;
         }
         if (layer.kind !== "image") continue;
         const src = layer.source ?? {};
-        const blob = uploads.get(`${group}:${layer.id}`);
+        const blob = uploads.get(`${group}:${layer.id}:`);
         const keyFor = (name: string) => `${prefix}/${doc.id}/${group}/${name}`;
         if (src.type === "server") {
           const table = ({ job: state.jobs, upload: state.uploads } as Rec)[src.ref?.kind];
@@ -1258,8 +1274,10 @@ const ACTIONS: Record<string, (args: Rec) => Promise<unknown>> = {
           if (layer.kind === "image" && layer.source?.type === "file") {
             layer.source.imageUrl = fileUrl(`${prefix}/${args.id}/${panel.id}/${layer.source.file}`);
           }
-          if (layer.kind === "stamp" && layer.patternFile) {
-            layer.patternUrl = fileUrl(`${prefix}/${args.id}/${panel.id}/${layer.patternFile}`);
+          if (layer.kind === "stamp") {
+            for (const pat of layer.patterns ?? []) {
+              if (pat.file) pat.url = fileUrl(`${prefix}/${args.id}/${panel.id}/${pat.file}`);
+            }
           }
         }
       }
@@ -1267,8 +1285,10 @@ const ACTIONS: Record<string, (args: Rec) => Promise<unknown>> = {
         if (layer.kind === "image" && layer.source?.type === "file") {
           layer.source.imageUrl = fileUrl(`${prefix}/${args.id}/_page/${layer.source.file}`);
         }
-        if (layer.kind === "stamp" && layer.patternFile) {
-          layer.patternUrl = fileUrl(`${prefix}/${args.id}/_page/${layer.patternFile}`);
+        if (layer.kind === "stamp") {
+          for (const pat of layer.patterns ?? []) {
+            if (pat.file) pat.url = fileUrl(`${prefix}/${args.id}/_page/${pat.file}`);
+          }
         }
       }
     }
