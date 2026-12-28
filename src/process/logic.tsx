@@ -2431,6 +2431,15 @@ function cancelCropRectDrag() {
     renderCropOverlay();
   }
 
+// Draw-mode text / balloon transform (keim 2026-12-28):
+// in the draw tool, a text or balloon layer's screen drag
+// is the layer tool's move / scale / rotate operation,
+// with the current layer FIXED — a press never picks
+// another layer. Tool and mode both read 伸縮回転.
+const drawTextTransformActive = () =>
+  drawOpen &&
+  !!drawLayerDataRef.current.get(drawActiveLayerRef.current)?.text;
+
 function onCropPointerDown(e: ReactPointerEvent<HTMLElement>) {
     // The selection gestures are shared: crop tool, layer
     // tool (transform branch), the filter tool while no
@@ -2439,7 +2448,7 @@ function onCropPointerDown(e: ReactPointerEvent<HTMLElement>) {
     // operations, same as crop/filter). During a filter
     // session the pointer belongs to the function (e.g.
     // focus depth's focal drag), never to the selection.
-    if (!cropOpen && !layerOpen && !inpaintOpen && !(filterOpen && !filterFunc)) return;
+    if (!cropOpen && !layerOpen && !inpaintOpen && !(filterOpen && !filterFunc) && !drawTextTransformActive()) return;
     cropPointersRef.current.add(e.pointerId);
     // A second finger is a pinch, never a tap — and it
     // cancels any drag in progress (restoring what it held).
@@ -2462,7 +2471,7 @@ function onCropPointerDown(e: ReactPointerEvent<HTMLElement>) {
     } catch {
       // Synthetic or already-released pointer: taps still work.
     }
-    if (layerOpen) {
+    if (layerOpen || drawTextTransformActive()) {
       // Layer tool: move / transform. A grab on the ACTIVE
       // layer's frame handle comes first: handles sit on the
       // frame outline, where the layer's own pixels are
@@ -2610,9 +2619,13 @@ function onCropPointerDown(e: ReactPointerEvent<HTMLElement>) {
       // Otherwise the press activates the topmost layer at
       // that pixel (the first layer, scanned from the top,
       // whose pixel there is not transparent).
-      const picked = pickTopDrawLayerAt(point);
-      if (picked != null && picked !== drawActiveLayerRef.current) {
-        selectDrawLayer(picked);
+      // Draw-mode text transform keeps the current layer
+      // fixed (keim 2026-12-28): no pixel pick.
+      if (!drawTextTransformActive()) {
+        const picked = pickTopDrawLayerAt(point);
+        if (picked != null && picked !== drawActiveLayerRef.current) {
+          selectDrawLayer(picked);
+        }
       }
       // The (possibly newly) active layer's handles and
       // interior drive the drag: a handle grab starts a scale
@@ -3045,7 +3058,7 @@ function onProcessAreaPointerDown(e: ReactPointerEvent<HTMLDivElement>) {
       onDofPointerDown(e);
       return;
     }
-    if (cropOpen || layerOpen || inpaintOpen || (filterOpen && !filterFunc)) onCropPointerDown(e);
+    if (cropOpen || layerOpen || inpaintOpen || (filterOpen && !filterFunc) || drawTextTransformActive()) onCropPointerDown(e);
     else onDrawPointerDown(e);
   }
 
@@ -3064,7 +3077,7 @@ function onProcessAreaPointerMove(e: ReactPointerEvent<HTMLDivElement>) {
       onDofPointerMove(e);
       return;
     }
-    if (cropOpen || layerOpen || inpaintOpen || (filterOpen && !filterFunc)) onCropPointerMove(e);
+    if (cropOpen || layerOpen || inpaintOpen || (filterOpen && !filterFunc) || drawTextTransformActive()) onCropPointerMove(e);
     else onDrawPointerMove(e);
   }
 
@@ -3095,7 +3108,7 @@ function onProcessAreaPointerUp(e: ReactPointerEvent<HTMLDivElement>) {
       onDofPointerUp(e);
       return;
     }
-    if (cropOpen || layerOpen || inpaintOpen || (filterOpen && !filterFunc)) onCropPointerUp(e);
+    if (cropOpen || layerOpen || inpaintOpen || (filterOpen && !filterFunc) || drawTextTransformActive()) onCropPointerUp(e);
     else onDrawPointerUp(e);
   }
 
@@ -3109,7 +3122,7 @@ function onProcessAreaPointerCancel(e: ReactPointerEvent<HTMLDivElement>) {
       onDofPointerCancel();
       return;
     }
-    if (cropOpen || layerOpen || inpaintOpen || (filterOpen && !filterFunc)) onCropPointerCancel(e);
+    if (cropOpen || layerOpen || inpaintOpen || (filterOpen && !filterFunc) || drawTextTransformActive()) onCropPointerCancel(e);
     else onDrawPointerCancel(e);
   }
 
@@ -4913,6 +4926,10 @@ function activateEyedropper(clientX: number, clientY: number) {
   }
 
 function onDrawPointerDown(e: ReactPointerEvent<HTMLElement>) {
+    if (drawTextTransformActive()) {
+      onCropPointerDown(e);
+      return;
+    }
     if (!drawOpen || activeLayerLocked()) return;
     // Stamp layer (keim 2026-12-28): the draw tool pastes
     // stamps instead of pen strokes — tap = one paste,
@@ -5032,6 +5049,10 @@ function onDrawPointerDown(e: ReactPointerEvent<HTMLElement>) {
   }
 
 function onDrawPointerMove(e: ReactPointerEvent<HTMLElement>) {
+    if (drawTextTransformActive()) {
+      onCropPointerMove(e);
+      return;
+    }
     const paste = stampPasteRef.current;
     if (paste && paste.pointerId === e.pointerId && e.isPrimary) {
       const point = drawPointFromEvent(e);
@@ -5123,6 +5144,10 @@ function onDrawPointerMove(e: ReactPointerEvent<HTMLElement>) {
   }
 
 function onDrawPointerUp(e: ReactPointerEvent<HTMLElement>) {
+    if (drawTextTransformActive()) {
+      onCropPointerUp(e);
+      return;
+    }
     if (stampPasteRef.current?.pointerId === e.pointerId) {
       stampPasteRef.current = null;
       const id = drawActiveLayerRef.current;
@@ -5156,6 +5181,10 @@ function onDrawPointerUp(e: ReactPointerEvent<HTMLElement>) {
   }
 
 function onDrawPointerCancel(e: ReactPointerEvent<HTMLElement>) {
+    if (drawTextTransformActive()) {
+      onCropPointerCancel(e);
+      return;
+    }
     if (stampPasteRef.current?.pointerId === e.pointerId) {
       stampPasteRef.current = null;
       syncDrawLayerUI();

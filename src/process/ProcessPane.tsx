@@ -1096,10 +1096,10 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                     width={outpaintPreview?.w ?? panelCapacity.w}
                     height={outpaintPreview?.h ?? panelCapacity.h}
                     data-outpaint-margin={outpaintMargin || undefined}
-                    onPointerDown={dofOpen ? onDofPointerDown : gradientActive ? onGradientPointerDown : cropOpen || layerOpen || inpaintOpen || (filterOpen && !filterFunc) ? onCropPointerDown : onDrawPointerDown}
-                    onPointerMove={dofOpen ? onDofPointerMove : gradientActive ? onGradientPointerMove : cropOpen || layerOpen || inpaintOpen || (filterOpen && !filterFunc) ? onCropPointerMove : onDrawPointerMove}
-                    onPointerUp={dofOpen ? onDofPointerUp : gradientActive ? onGradientPointerUp : cropOpen || layerOpen || inpaintOpen || (filterOpen && !filterFunc) ? onCropPointerUp : onDrawPointerUp}
-                    onPointerCancel={dofOpen ? onDofPointerCancel : gradientActive ? onGradientPointerCancel : cropOpen || layerOpen || inpaintOpen || (filterOpen && !filterFunc) ? onCropPointerCancel : onDrawPointerCancel}
+                    onPointerDown={dofOpen ? onDofPointerDown : gradientActive ? onGradientPointerDown : cropOpen || layerOpen || inpaintOpen || (filterOpen && !filterFunc) || (drawOpen && activeText) ? onCropPointerDown : onDrawPointerDown}
+                    onPointerMove={dofOpen ? onDofPointerMove : gradientActive ? onGradientPointerMove : cropOpen || layerOpen || inpaintOpen || (filterOpen && !filterFunc) || (drawOpen && activeText) ? onCropPointerMove : onDrawPointerMove}
+                    onPointerUp={dofOpen ? onDofPointerUp : gradientActive ? onGradientPointerUp : cropOpen || layerOpen || inpaintOpen || (filterOpen && !filterFunc) || (drawOpen && activeText) ? onCropPointerUp : onDrawPointerUp}
+                    onPointerCancel={dofOpen ? onDofPointerCancel : gradientActive ? onGradientPointerCancel : cropOpen || layerOpen || inpaintOpen || (filterOpen && !filterFunc) || (drawOpen && activeText) ? onCropPointerCancel : onDrawPointerCancel}
                     className="absolute"
                     style={{
                       left: outpaintMargin
@@ -1847,7 +1847,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                   )}
                 </div>
               )}
-              {drawOpen && drawTypeOpen && !activeStamp && (
+              {drawOpen && drawTypeOpen && !activeStamp && !activeText && (
                 <div
                   className="absolute inset-x-2 z-40 grid grid-cols-4 border border-[var(--border)] bg-[var(--surface)] py-1"
                   role="group"
@@ -1930,8 +1930,8 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                   <button
                     type="button"
                     aria-label="ツール"
-                    aria-pressed={activeStamp ? true : drawPenTool === "line"}
-                    disabled={!!activeStamp}
+                    aria-pressed={activeStamp || activeText ? true : drawPenTool === "line"}
+                    disabled={!!activeStamp || !!activeText}
                     onClick={() =>
                       switchDrawTool(drawPenTool === "pen" ? "line" : "pen")
                     }
@@ -1940,17 +1940,20 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                   >
                     <span className="text-[0.625rem] font-semibold leading-none">ツール</span>
                     <span className="text-[0.6rem] font-semibold leading-tight">
-                      {activeStamp
-                        ? "スタンプ"
-                        : drawPenTool === "line"
-                          ? "直線"
-                          : "ペン"}
+                      {activeText
+                        ? "伸縮回転"
+                        : activeStamp
+                          ? "スタンプ"
+                          : drawPenTool === "line"
+                            ? "直線"
+                            : "ペン"}
                     </span>
                   </button>
                   <button
                     type="button"
                     aria-label="タイプ"
                     aria-pressed={activeStamp ? drawStampPatternOpen : drawTypeOpen}
+                    disabled={!!activeText}
                     onClick={() => {
                       setColorPickerOpen(false);
                       if (activeStamp) {
@@ -1959,7 +1962,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                         setDrawTypeOpen((v) => !v);
                       }
                     }}
-                    className="flex flex-col items-center justify-center gap-0.5 px-1 py-0"
+                    className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 disabled:opacity-50"
                     style={{ minHeight: "3.25rem" }}
                   >
                     <span className="text-[0.625rem] font-semibold leading-none">タイプ</span>
@@ -1978,21 +1981,30 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                     style={{ minHeight: "3.25rem" }}
                   >
                     <span className="text-[0.625rem] font-semibold leading-none">
-                      太さ {activeStamp ? activeStamp.size : drawBrush}
+                      {activeText
+                        ? `サイズ ${activeText.params.fontSize}`
+                        : `太さ ${activeStamp ? activeStamp.size : drawBrush}`}
                     </span>
                     <input
                       type="range"
                       min={0}
-                      max={(activeStamp ? STAMP_SIZE_STOPS : DRAW_BRUSH_SIZES).length - 1}
+                      max={(activeText ? fontSizeStopsOf(activeText.variant) : activeStamp ? STAMP_SIZE_STOPS : DRAW_BRUSH_SIZES).length - 1}
                       step={1}
-                      aria-label={activeStamp ? "スタンプサイズ" : "ブラシの太さ"}
+                      aria-label={activeText ? "フォントサイズ" : activeStamp ? "スタンプサイズ" : "ブラシの太さ"}
+                      disabled={!!activeText && activeLocked}
                       value={
-                        activeStamp
-                          ? stampSizeStopIndex(STAMP_SIZE_STOPS, activeStamp.size)
-                          : Math.max(0, DRAW_BRUSH_SIZES.indexOf(drawBrush))
+                        activeText
+                          ? fontSizeStopIndex(fontSizeStopsOf(activeText.variant), activeText.params.fontSize)
+                          : activeStamp
+                            ? stampSizeStopIndex(STAMP_SIZE_STOPS, activeStamp.size)
+                            : Math.max(0, DRAW_BRUSH_SIZES.indexOf(drawBrush))
                       }
                       onChange={(e) => {
-                        if (activeStamp) {
+                        if (activeText) {
+                          const stops = fontSizeStopsOf(activeText.variant);
+                          const s = stops[Number(e.target.value)];
+                          if (s != null) updateActiveTextLayer({ params: { ...activeText.params, fontSize: s } });
+                        } else if (activeStamp) {
                           const s = STAMP_SIZE_STOPS[Number(e.target.value)];
                           if (s != null) updateActiveStampLayer({ size: s });
                         } else {
@@ -2012,24 +2024,27 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                   <button
                     type="button"
                     aria-label="モード"
-                    aria-pressed={drawTool === "eraser"}
+                    aria-pressed={!activeText && drawTool === "eraser"}
+                    disabled={!!activeText}
                     onClick={() =>
                       switchDrawTool(
                         drawTool === "eraser" ? drawPenTool : "eraser",
                       )
                     }
-                    className="flex flex-col items-center justify-center gap-0.5 px-1 py-0"
+                    className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 disabled:opacity-50"
                     style={{ minHeight: "3.25rem" }}
                   >
                     <span className="text-[0.625rem] font-semibold leading-none">モード</span>
                     <span className="text-[0.6rem] font-semibold leading-tight">
-                      {drawTool === "eraser"
-                        ? "消しゴム"
-                        : activeStamp
-                          ? "スタンプ"
-                          : drawPenTool === "line"
-                            ? "直線"
-                            : "ペン"}
+                      {activeText
+                        ? "伸縮回転"
+                        : drawTool === "eraser"
+                          ? "消しゴム"
+                          : activeStamp
+                            ? "スタンプ"
+                            : drawPenTool === "line"
+                              ? "直線"
+                              : "ペン"}
                     </span>
                   </button>
                 </div>

@@ -2959,6 +2959,7 @@ export function App() {
   const setNewLayerPopupOpen = useProcessStore((s) => s.setNewLayerPopupOpen);
   const layerOpen = useProcessStore((s) => s.layerOpen);
   const setLayerOpen = useProcessStore((s) => s.setLayerOpen);
+  const drawOpen = useProcessStore((s) => s.drawOpen);
   const cropOpen = useProcessStore((s) => s.cropOpen);
   const setCropOpen = useProcessStore((s) => s.setCropOpen);
   const setDownloadOpen = useProcessStore((s) => s.setDownloadOpen);
@@ -3596,7 +3597,7 @@ export function App() {
   useEffect(() => {
     if (tab === "process") renderDrawBBoxOverlay();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [processZoom.transform, processBox, drawLayers, activeDrawLayerId, tab, cropOpen, layerOpen, inpaintFunc, outpaintPreview, panelMask]);
+  }, [processZoom.transform, processBox, drawLayers, activeDrawLayerId, tab, cropOpen, layerOpen, drawOpen, inpaintFunc, outpaintPreview, panelMask]);
   useEffect(() => {
     if (drawNatural) ensurePanelCapacity(panelMask, false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -6002,7 +6003,12 @@ export function App() {
       ctx.strokeRect(x, y, 5, 5);
     };
     for (const pt of pts) drawHandle(pt.x, pt.y);
-    if (layerOpen) {
+    // Handles show in the layer tool and in draw-mode
+    // text / balloon transform (keim 2026-12-28).
+    const drawTextTransform =
+      drawOpen &&
+      !!drawLayers.find((l) => l.id === activeDrawLayerId)?.text;
+    if (layerOpen || drawTextTransform) {
       // Rotation distance in natural px: display distance
       // divided by the display scale (kx = display/natural).
       const handles = layerFrameHandles(
