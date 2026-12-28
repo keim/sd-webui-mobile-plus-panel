@@ -469,6 +469,7 @@ export type EffectLinesLayer = LayerBase & {
   rect: DrawBBox;
   affine: AffineMatrix;
   density?: number;
+  variance?: number;
   innerRadius?: number;
   lineWidth?: number;
   color?: string;
@@ -478,6 +479,7 @@ export const DEFAULT_EFFECT_SPEC: Omit<DrawEffectSpec, "rect"> = {
   effect: "concentration",
   center: null,
   density: 60,
+  variance: 5,
   innerRadius: 120,
   lineWidth: 3,
   color: "#000000",
@@ -489,6 +491,7 @@ export function effectSpecOf(layer: EffectLinesLayer): DrawEffectSpec {
     rect: layer.rect,
     center: layer.center ?? null,
     density: layer.density ?? DEFAULT_EFFECT_SPEC.density,
+    variance: layer.variance ?? DEFAULT_EFFECT_SPEC.variance,
     innerRadius: layer.innerRadius ?? DEFAULT_EFFECT_SPEC.innerRadius,
     lineWidth: layer.lineWidth ?? DEFAULT_EFFECT_SPEC.lineWidth,
     color: layer.color ?? DEFAULT_EFFECT_SPEC.color,
@@ -508,6 +511,7 @@ export function createEffectLinesLayer(
     rect: spec.rect,
     affine: defaultLayerAffine(spec.rect),
     density: spec.density,
+    variance: spec.variance,
     innerRadius: spec.innerRadius,
     lineWidth: spec.lineWidth,
     color: spec.color,
@@ -1239,6 +1243,8 @@ export function stripDerivableDocument(doc: MangaDocument): MangaDocument {
     } else if (layer.kind === "effect_lines") {
       delete l.outline;
       if (layer.density === DEFAULT_EFFECT_SPEC.density) delete l.density;
+      if (layer.variance === DEFAULT_EFFECT_SPEC.variance)
+        delete l.variance;
       if (layer.innerRadius === DEFAULT_EFFECT_SPEC.innerRadius)
         delete l.innerRadius;
       if (layer.lineWidth === DEFAULT_EFFECT_SPEC.lineWidth)

@@ -94,6 +94,11 @@ export type DrawEffectSpec = {
   // range / angle are edited by transforming the layer.
   // Line count across the rect (concentration: around circle).
   density: number;
+  // Spacing variance 0-10 (keim 2026-12-29): how far each
+  // line's position jitters from the equal-spacing grid.
+  // 0 = perfectly equal spacing, 5 = the former fixed
+  // jitter (default), 10 = up to half a spacing either way.
+  variance: number;
   // Concentration: blank radius around the center (page px).
   innerRadius: number;
   lineWidth: number;

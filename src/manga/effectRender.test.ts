@@ -168,3 +168,50 @@ describe("transformed-rect density / width (keim 2026-12-25)", () => {
       .toBeCloseTo(2800 / 1800);
   });
 });
+
+describe("effect spacing variance (keim 2026-12-29)", () => {
+  const gaps = (ys: number[]) =>
+    ys.slice(1).map((y, i) => y - ys[i]!);
+  const spread = (xs: number[]) =>
+    Math.max(...xs) - Math.min(...xs);
+
+  it("speed: variance 0 is equal spacing, 10 disperses the gaps, deterministic", () => {
+    const base = {
+      ...DEFAULT_EFFECT_SPEC,
+      effect: "speed" as const,
+      rect,
+      density: 30,
+    };
+    const equal = effectLineSegments({ ...base, variance: 0 });
+    const ys = equal.map((s) => s.y1);
+    expect(spread(gaps(ys))).toBeCloseTo(0);
+    const varied = effectLineSegments({ ...base, variance: 10 });
+    const vy = varied.map((s) => s.y1);
+    // Gaps disperse well beyond the equal spacing (800/30).
+    expect(spread(gaps(vy))).toBeGreaterThan(800 / 30 / 2);
+    // Same spec renders identically (fixed seeds).
+    expect(effectLineSegments({ ...base, variance: 10 })).toEqual(varied);
+    // Default (5) is between: some dispersion, less than 10.
+    const mid = effectLineSegments(base).map((s) => s.y1);
+    expect(spread(gaps(mid))).toBeGreaterThan(0);
+    expect(spread(gaps(mid))).toBeLessThan(spread(gaps(vy)));
+  });
+
+  it("concentration: variance 0 is equal angular spacing, 10 disperses it", () => {
+    const base = {
+      ...DEFAULT_EFFECT_SPEC,
+      rect,
+      center: { x: 500, y: 400 },
+      density: 40,
+      innerRadius: 100,
+    };
+    const angles = (segs: ReturnType<typeof effectLineSegments>) =>
+      segs
+        .map((s) => Math.atan2(s.y1 - 400, s.x1 - 500))
+        .sort((a, b) => a - b);
+    const equal = angles(effectLineSegments({ ...base, variance: 0 }));
+    expect(spread(gaps(equal))).toBeCloseTo(0);
+    const varied = angles(effectLineSegments({ ...base, variance: 10 }));
+    expect(spread(gaps(varied))).toBeGreaterThan((Math.PI * 2) / 40 / 2);
+  });
+});

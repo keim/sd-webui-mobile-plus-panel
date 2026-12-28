@@ -3425,6 +3425,10 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                         <input type="range" min={10} max={200} step={2} aria-label="効果線の密度" value={activeEffect.density} onChange={(e) => updateActiveEffectLayer({ density: Number(e.target.value) })} className="w-full" style={{ height: "1.25rem", minHeight: "1.25rem", padding: 0, margin: 0 }} />
                       </div>
                       <div className="grid items-center gap-1" style={{ gridTemplateColumns: "5.5rem 1fr" }}>
+                        <span className="text-xs font-semibold">ばらつき {activeEffect.variance}</span>
+                        <input type="range" min={0} max={10} step={1} aria-label="効果線のばらつき" value={activeEffect.variance} onChange={(e) => updateActiveEffectLayer({ variance: Number(e.target.value) })} className="w-full" style={{ height: "1.25rem", minHeight: "1.25rem", padding: 0, margin: 0 }} />
+                      </div>
+                      <div className="grid items-center gap-1" style={{ gridTemplateColumns: "5.5rem 1fr" }}>
                         <span className="text-xs font-semibold">太さ {activeEffect.lineWidth}px</span>
                         <input type="range" min={1} max={10} step={0.5} aria-label="効果線の太さ" value={activeEffect.lineWidth} onChange={(e) => updateActiveEffectLayer({ lineWidth: Number(e.target.value) })} className="w-full" style={{ height: "1.25rem", minHeight: "1.25rem", padding: 0, margin: 0 }} />
                       </div>

@@ -135,6 +135,14 @@ function effectSegmentsTransformed(
   const w = w0 * scale.x;
   const h = h0 * scale.y;
   const density = Math.max(4, Math.min(400, Math.round(spec.density)));
+  // Spacing variance 0-10 (keim 2026-12-29): positional
+  // jitter around the equal-spacing grid, as a fraction of
+  // one spacing. 0 = equal spacing; 5 = the former fixed
+  // jitter (±1/4 spacing); 10 = ±1/2 spacing. The rand()
+  // seeds are fixed per line index, so the pattern is
+  // deterministic across re-renders.
+  const variance = Math.max(0, Math.min(10, spec.variance ?? 5));
+  const jitter = variance / 10;
   const count = clampEffectCount(density * effectDensityFactor(spec, {
     a: scale.x, b: 0, c: 0, d: scale.y, e: 0, f: 0,
   }));
@@ -153,7 +161,9 @@ function effectSegmentsTransformed(
     const longEnd =
       w >= h ? Math.max(cx, w - cx) : Math.max(cy, h - cy);
     for (let i = 0; i < count; i++) {
-      const angle = (i / count) * Math.PI * 2 + (rand(i + 1) - 0.5) * (Math.PI / count);
+      const angle =
+        (i / count) * Math.PI * 2 +
+        (rand(i + 1) - 0.5) * ((Math.PI * 2) / count) * jitter;
       const inner = Math.max(0, spec.innerRadius) * (0.75 + rand(i + 1000) * 0.5);
       const cos = Math.cos(angle);
       const sin = Math.sin(angle);
@@ -181,7 +191,8 @@ function effectSegmentsTransformed(
   // keeps existing lines in place and adds lines below.
   const spacing = h0 / density;
   for (let i = 0; i < count; i++) {
-    const across = (i + 0.5) * spacing + (rand(i + 1) - 0.5) * spacing * 0.5;
+    const across =
+      (i + 0.5) * spacing + (rand(i + 1) - 0.5) * spacing * jitter;
     const tip = w * (0.5 + rand(i + 1000) * 0.5);
     const width = Math.max(0.5, spec.lineWidth * (0.6 + rand(i + 3000) * 0.9));
     segments.push({
