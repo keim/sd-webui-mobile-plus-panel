@@ -24,6 +24,8 @@ import {
 } from "../geometry";
 import {
   addPanel,
+  applyPageSettings,
+  defaultPageSettings,
   computePageSize,
   MANGA_ASPECT_OPTIONS,
   MANGA_DEFAULT_ASPECT_LABEL,
@@ -496,10 +498,6 @@ export function MangaPane(props: {
   // after the document loads, then consumed.
   initialView?: PageViewTransfer | null;
   onInitialConsumed?: () => void;
-  // Capsule サーバ保存 (keim 2026-12-27): after the save
-  // lands, go to the archive list (same route as the
-  // process pane's server save).
-  onSavedToArchiveList?: () => void;
   // Save-index numbering (keim 2026-12-27): a NEW manga
   // archive page takes the next save index as its title /
   // folder name / archive counter, same numbering route as
@@ -544,6 +542,13 @@ export function MangaPane(props: {
   // 1700x2400, long side 2400, aspect 1:sqrt(2), template
   // none (judgment).
   const [newPageOpen, setNewPageOpen] = useState(false);
+  // Page-settings modal (keim 2026-12-28): the new-page
+  // modal fields minus the template row, editing the
+  // current page. Opened by the capsule ページ設定
+  // (page + gear) button that replaced 保存.
+  const [pageSettingsOpen, setPageSettingsOpen] = useState(false);
+  const [pageSettingsForm, setPageSettingsForm] =
+    useState<Omit<NewPageSettings, "template"> | null>(null);
   const [newPageSettings, setNewPageSettings] = useState<NewPageSettings>(
     loadNewPageSettings,
   );
@@ -796,6 +801,13 @@ export function MangaPane(props: {
     }
     persistedJsonRef.current = JSON.stringify(doc);
     pendingSaveRef.current = doc;
+    // Edit flag (keim 2026-12-28): any document change —
+    // a panel layer edit written back, a split operation /
+    // split-line move, image insertion, new page, JSON
+    // import — raises it immediately; the red dot on the
+    // サーバ保存 button shows it, and a server save
+    // clears it. Opening an archive page loads dirty=false.
+    setDirty(true);
     const timer = window.setTimeout(flushPendingSave, 300);
     return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1035,12 +1047,70 @@ export function MangaPane(props: {
     setTool(null);
     // New page resets the overwrite binding (keim
     // 2026-12-27): the fresh document has no archive
-    // folder, so the capsule サーバ保存 loses its red
-    // dot and writes a new page instead.
+    // folder, so 上書き保存 is disabled in the save
+    // popup; the edit flag rises (keim 2026-12-28), so
+    // the red dot shows until a server save.
     setObjectText(null);
     setObjectMessage(null);
     setOverwriteConfirm(false);
     setNewPageOpen(false);
+  };
+
+  // Page settings (keim 2026-12-28): open the modal with
+  // the current page's size / margin / gaps / frame width
+  // (margin and gaps back-converted to % of the long side,
+  // the modal's input unit). Long-side / aspect selection
+  // is derived when the size matches an option pair.
+  const openPageSettings = () => {
+    if (!page) return;
+    const settings = pageSettingsOf(page);
+    const longSide = Math.max(page.width, page.height);
+    const pct = (px: number) =>
+      String(Math.round((px / longSide) * 1000) / 10);
+    const matchedLong = (MANGA_LONG_SIDE_OPTIONS as readonly number[])
+      .includes(longSide) ? longSide : null;
+    const matchedAspect = MANGA_ASPECT_OPTIONS.find((a) => {
+      const size = computePageSize(longSide, a);
+      return size.width === page.width && size.height === page.height;
+    })?.label ?? null;
+    setPageSettingsForm({
+      width: String(page.width),
+      height: String(page.height),
+      longSide: matchedLong,
+      aspectLabel: matchedAspect,
+      marginPercent: pct(settings.marginPx),
+      gapVerticalPercent: pct(settings.gapVerticalPx),
+      gapHorizontalPercent: pct(settings.gapHorizontalPx),
+      frameWidthPx: String(settings.frameWidthPx),
+    });
+    setTool(null);
+    setOverwriteConfirm(false);
+    setPageSettingsOpen(true);
+  };
+  const updatePageSettingsForm = (
+    patch: Partial<Omit<NewPageSettings, "template">>,
+  ) => setPageSettingsForm((prev) => (prev ? { ...prev, ...patch } : prev));
+  const applyPageSettingsForm = () => {
+    if (!page || !pageSettingsForm) return;
+    const width = Math.round(Number(pageSettingsForm.width));
+    const height = Math.round(Number(pageSettingsForm.height));
+    const marginPercent = Number(pageSettingsForm.marginPercent);
+    const gapVerticalPercent = Number(pageSettingsForm.gapVerticalPercent);
+    const gapHorizontalPercent = Number(pageSettingsForm.gapHorizontalPercent);
+    const frameWidthPx = Number(pageSettingsForm.frameWidthPx);
+    if (!Number.isFinite(width) || !Number.isFinite(height) || width < 20 || height < 20) return;
+    if (!(marginPercent >= 0 && marginPercent <= 40)) return;
+    if (!(gapVerticalPercent >= 0 && gapVerticalPercent <= 40)) return;
+    if (!(gapHorizontalPercent >= 0 && gapHorizontalPercent <= 40)) return;
+    if (!(frameWidthPx >= 0 && frameWidthPx <= 64)) return;
+    // Tree panels keep ratios, free panels scale by the
+    // page change rates (keim 2026-12-28; model.ts).
+    updatePage(applyPageSettings(
+      page, width, height,
+      defaultPageSettings(width, height, marginPercent,
+        gapVerticalPercent, gapHorizontalPercent, frameWidthPx),
+    ));
+    setPageSettingsOpen(false);
   };
 
   const addNewPanel = () => {
@@ -1775,16 +1845,17 @@ export function MangaPane(props: {
     }
   };
 
-  // Archive save, two routes (keim 2026-12-27): the save
-  // panel's サーバ保存 always writes a NEW archive page
-  // and stays in the pane with a notice. The capsule's
-  // サーバ保存 is always enabled: bound to an archive page
-  // (opened from the archive list pencil, or the page a
-  // new save just created) it shows a red dot on the icon,
-  // asks for confirmation, overwrites, then goes to the
-  // archive list; unbound (new page / JSON import) it
-  // writes a new numbered archive page without
-  // confirmation and likewise goes to the archive list.
+  // Archive save (keim 2026-12-28): the capsule サーバ保存
+  // button (save icon; red dot = unsaved edits) opens a
+  // two-row popup — 上書き保存 / 別名で保存 on top,
+  // download name / jpg / png below. 上書き保存 is
+  // enabled only for a page bound to an archive folder
+  // (opened from the archive list, or the page a save-as
+  // just created); a new page / JSON import disables it.
+  // 別名で保存 writes a new numbered archive page. Both
+  // stay in the pane with a notice (judgment: the popup
+  // also carries the download, so it is a checkpoint hub,
+  // not a leave-the-pane action) and clear the edit flag.
   // Multi-page documents (JSON import) archive the current
   // page as a new page only and stay unbound.
   // A new manga archive page (keim 2026-12-27) takes the
@@ -1796,10 +1867,7 @@ export function MangaPane(props: {
     doc && doc.pages.length === 1 && doc.storage === "page"
       ? doc.id
       : null;
-  const saveToArchive = async (
-    mode: "new" | "overwrite",
-    goToArchiveList = false,
-  ) => {
+  const saveToArchive = async (mode: "new" | "overwrite") => {
     if (!doc || !page || saveState === "saving") return;
     if (mode === "overwrite" && !boundArchiveId) return;
     saveModeRef.current = mode;
@@ -1880,7 +1948,6 @@ export function MangaPane(props: {
       // manga pane did not, so a manga archive only appeared
       // after some other archive invalidated the query.
       void queryClient.invalidateQueries({ queryKey: ["archivePages"] });
-      if (goToArchiveList) props.onSavedToArchiveList?.();
     } catch (e) {
       setSaveState("error");
       setSaveError(e instanceof Error ? e.message : String(e));
@@ -2513,14 +2580,14 @@ export function MangaPane(props: {
       </div>
 
       {/* Bottom capsule (keim 2026-12-22, reordered
-          2026-12-27): 1 row x 7 columns, no blanks — 分割 /
-          画像挿入 / オブジェクト挿入 / json読込 / 保存 /
-          コマ編集 / サーバ保存 (always enabled; red dot
-          when bound = overwrite after confirmation, plain
-          = new numbered page; either way it lands on the
-          archive list). Same
-          floating-pill format as the process pane; popups
-          above it in the process popup format. */}
+          2026-12-27, save rework 2026-12-28): 1 row x 7
+          columns, no blanks — 分割 / 画像挿入 /
+          オブジェクト挿入 / json読込 / ページ設定
+          (page + gear; replaced the 保存 button) /
+          コマ編集 / サーバ保存 (save icon; opens the
+          two-row save popup; red dot = unsaved edits).
+          Same floating-pill format as the process pane;
+          popups above it in the process popup format. */}
       <div className="relative" style={{ height: "4.25rem" }}>
         {tool === "split" && (
           <div
@@ -2961,30 +3028,46 @@ export function MangaPane(props: {
             aria-label="保存パネル"
             style={{ bottom: "4.25rem" }}
           >
-            {/* Save panel (keim 2026-12-27): two rows, same
-                form as the process pane. Top: サーバ保存
-                (archive the layer structure). Bottom: name
-                input / jpg / png downloads. The name input
-                applies to jpg/png only. Unlike the process
-                pane, server save stays in the manga pane
-                (judgment): manga editing is ongoing work
-                and the archive save is a checkpoint. */}
-            <div className="grid" style={{ gridTemplateColumns: "1fr" }}>
+            {/* Save popup (keim 2026-12-28), opened by the
+                capsule サーバ保存 button: two rows. Top:
+                上書き保存 (enabled only when bound to an
+                archive page; confirmation first) / 別名で
+                保存 (new numbered archive page). Bottom:
+                download name / jpg / png (the download
+                moved here from the deleted 保存 button).
+                The name input applies to jpg/png only.
+                Both saves stay in the pane with a notice
+                and clear the edit flag (judgment). */}
+            <div className="grid" style={{ gridTemplateColumns: "1fr 1fr" }}>
               <button
                 type="button"
-                aria-label="新規サーバ保存"
+                aria-label="上書き保存"
+                disabled={!boundArchiveId || saveState === "saving"}
+                onClick={() => setOverwriteConfirm(true)}
+                className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 text-[10px] font-semibold whitespace-nowrap disabled:opacity-50"
+                style={{ minHeight: "3.25rem" }}
+              >
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M5 3h11l3 3v15H5z" />
+                  <path d="M8 3v5h7V3" />
+                  <path d="M8 21v-7h8v7" />
+                </svg>
+                {saveState === "saving" ? "保存中…" : "上書き保存"}
+              </button>
+              <button
+                type="button"
+                aria-label="別名で保存"
                 disabled={!doc || saveState === "saving"}
                 onClick={() => void saveToArchive("new")}
                 className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 text-[10px] font-semibold whitespace-nowrap disabled:opacity-50"
                 style={{ minHeight: "3.25rem" }}
               >
                 <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <rect x="2" y="2" width="20" height="8" rx="2" />
-                  <rect x="2" y="14" width="20" height="8" rx="2" />
-                  <path d="M6 6h.01" />
-                  <path d="M6 18h.01" />
+                  <path d="M5 3h11l3 3v15H5z" />
+                  <path d="M8 3v5h7V3" />
+                  <path d="M12 13v6M9 16h6" />
                 </svg>
-                {saveState === "saving" ? "保存中…" : "サーバ保存"}
+                {saveState === "saving" ? "保存中…" : "別名で保存"}
               </button>
             </div>
             <div
@@ -3058,7 +3141,7 @@ export function MangaPane(props: {
                 type="button"
                 aria-label="上書き保存実行"
                 disabled={saveState === "saving"}
-                onClick={() => void saveToArchive("overwrite", true)}
+                onClick={() => void saveToArchive("overwrite")}
                 className="rounded-full border border-[var(--border)] px-3 py-3 text-sm font-semibold disabled:opacity-50"
                 style={{
                   backgroundColor: "var(--accent)",
@@ -3085,7 +3168,6 @@ export function MangaPane(props: {
               ["image", "画像挿入", "M4 5h16v14H4zM4 16l5-5 3 3 3-3 5 5M9 9h.01"],
               ["object", "オブジェクト挿入", "M4 4h16v12H9l-5 4z"],
               ["json", "json読込", "M8 4c-2 0-3 1-3 3v3c0 1-1 2-2 2 1 0 2 1 2 2v3c0 2 1 3 3 3M16 4c2 0 3 1 3 3v3c0 1 1 2 2 2-1 0-2 1-2 2v3c0 2-1 3-3 3"],
-              ["save", "保存", "M5 3h11l3 3v15H5zM8 3v5h7V3M8 21v-7h8v7"],
             ] as const
           ).map(([key, label, d]) => (
             <button
@@ -3110,6 +3192,28 @@ export function MangaPane(props: {
           ))}
           <button
             type="button"
+            aria-label="ページ設定"
+            aria-pressed={pageSettingsOpen}
+            disabled={!page}
+            onClick={openPageSettings}
+            className="flex items-center justify-center rounded-full disabled:opacity-50"
+            style={{
+              width: "3rem",
+              height: "3rem",
+              ...(pageSettingsOpen
+                ? { backgroundColor: "var(--accent)", color: "var(--accent-text)" }
+                : {}),
+            }}
+          >
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M6 3h9l4 4v14H6z" />
+              <path d="M15 3v4h4" />
+              <circle cx="12.5" cy="14.5" r="2.2" />
+              <path d="M12.5 9.8v1.6M12.5 17.6v1.6M7.8 14.5h1.6M15.6 14.5h1.6M9.2 11.2l1.1 1.1M14.7 16.7l1.1 1.1M15.8 11.2l-1.1 1.1M10.3 16.7l-1.1 1.1" />
+            </svg>
+          </button>
+          <button
+            type="button"
             aria-label="コマ編集"
             aria-pressed={false}
             disabled={!selectedPanel || !doc}
@@ -3130,31 +3234,26 @@ export function MangaPane(props: {
           <button
             type="button"
             aria-label="サーバ保存"
-            aria-pressed={overwriteConfirm}
+            aria-pressed={tool === "save"}
             disabled={!doc || saveState === "saving"}
-            onClick={() =>
-              boundArchiveId
-                ? setOverwriteConfirm((o) => !o)
-                : void saveToArchive("new", true)
-            }
+            onClick={() => selectTool("save")}
             className="relative flex items-center justify-center rounded-full disabled:opacity-50"
             style={{
               width: "3rem",
               height: "3rem",
-              ...(overwriteConfirm
+              ...(tool === "save"
                 ? { backgroundColor: "var(--accent)", color: "var(--accent-text)" }
                 : {}),
             }}
           >
             <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <rect x="2" y="2" width="20" height="8" rx="2" />
-              <rect x="2" y="14" width="20" height="8" rx="2" />
-              <path d="M6 6h.01" />
-              <path d="M6 18h.01" />
+              <path d="M5 3h11l3 3v15H5z" />
+              <path d="M8 3v5h7V3" />
+              <path d="M8 21v-7h8v7" />
             </svg>
-            {boundArchiveId && (
+            {doc && currentDirty && (
               <span
-                data-server-save-overwrite-dot="true"
+                data-manga-edit-dot="true"
                 aria-hidden="true"
                 className="absolute rounded-full"
                 style={{
@@ -3169,6 +3268,148 @@ export function MangaPane(props: {
           </button>
         </div>
       </div>
+
+      {pageSettingsOpen && pageSettingsForm && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center px-4"
+          style={{ background: "rgba(0,0,0,0.45)" }}
+          onClick={() => setPageSettingsOpen(false)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="ページ設定モーダル"
+            className="grid w-full max-w-md gap-3 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 shadow-lg"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Page settings (keim 2026-12-28): the new-page
+                modal fields minus the template row, editing
+                the current page. Size change keeps tree
+                ratios and scales free panels by the page
+                change rates (model applyPageSettings). */}
+            <div className="flex items-center justify-center gap-2">
+              <input
+                type="number"
+                inputMode="numeric"
+                aria-label="ページ横ピクセル数"
+                value={pageSettingsForm.width}
+                onChange={(e) => updatePageSettingsForm({
+                  width: e.target.value, longSide: null, aspectLabel: null })}
+                className="w-24 border border-[var(--border)] bg-[var(--surface)] px-2 py-2 text-center text-base text-[var(--text)] rounded-[var(--radius)]"
+              />
+              <span aria-hidden="true" className="text-[var(--dim)]">×</span>
+              <input
+                type="number"
+                inputMode="numeric"
+                aria-label="ページ縦ピクセル数"
+                value={pageSettingsForm.height}
+                onChange={(e) => updatePageSettingsForm({
+                  height: e.target.value, longSide: null, aspectLabel: null })}
+                className="w-24 border border-[var(--border)] bg-[var(--surface)] px-2 py-2 text-center text-base text-[var(--text)] rounded-[var(--radius)]"
+              />
+            </div>
+            <div className="grid grid-cols-5 gap-1" role="group" aria-label="ページ長辺ピクセル数">
+              {MANGA_LONG_SIDE_OPTIONS.map((v) => (
+                <button
+                  key={v}
+                  type="button"
+                  aria-label={`ページ長辺${v}px`}
+                  aria-pressed={pageSettingsForm.longSide === v}
+                  onClick={() => {
+                    const aspectLabel = pageSettingsForm.aspectLabel ?? MANGA_DEFAULT_ASPECT_LABEL;
+                    const aspect = MANGA_ASPECT_OPTIONS.find((a) => a.label === aspectLabel)
+                      ?? MANGA_ASPECT_OPTIONS[MANGA_ASPECT_OPTIONS.length - 1]!;
+                    const size = computePageSize(v, aspect);
+                    updatePageSettingsForm({
+                      longSide: v, aspectLabel,
+                      width: String(size.width), height: String(size.height) });
+                  }}
+                  className="rounded-full border border-[var(--border)] px-1 py-2 text-sm font-semibold text-[var(--text)]"
+                  style={pageSettingsForm.longSide === v ? { backgroundColor: "var(--accent)", color: "var(--accent-text)" } : {}}
+                >
+                  {v}
+                </button>
+              ))}
+            </div>
+            <div className="grid grid-cols-5 gap-1" role="group" aria-label="ページアスペクト比">
+              {MANGA_ASPECT_OPTIONS.map((a) => (
+                <button
+                  key={a.label}
+                  type="button"
+                  aria-label={`ページアスペクト比${a.label}`}
+                  aria-pressed={pageSettingsForm.aspectLabel === a.label}
+                  onClick={() => {
+                    const longSide = pageSettingsForm.longSide ?? MANGA_DEFAULT_LONG_SIDE;
+                    const size = computePageSize(longSide, a);
+                    updatePageSettingsForm({
+                      aspectLabel: a.label, longSide,
+                      width: String(size.width), height: String(size.height) });
+                  }}
+                  className="rounded-full border border-[var(--border)] px-1 py-2 text-sm font-semibold text-[var(--text)]"
+                  style={pageSettingsForm.aspectLabel === a.label ? { backgroundColor: "var(--accent)", color: "var(--accent-text)" } : {}}
+                >
+                  {a.label}
+                </button>
+              ))}
+            </div>
+            <div className="grid grid-cols-4 gap-1">
+              {(
+                [
+                  ["余白", "ページ余白パーセント", pageSettingsForm.marginPercent,
+                    (v: string) => updatePageSettingsForm({ marginPercent: v }), "%", "decimal"],
+                  ["コマ間縦", "ページコマ間縦パーセント", pageSettingsForm.gapVerticalPercent,
+                    (v: string) => updatePageSettingsForm({ gapVerticalPercent: v }), "%", "decimal"],
+                  ["コマ間横", "ページコマ間横パーセント", pageSettingsForm.gapHorizontalPercent,
+                    (v: string) => updatePageSettingsForm({ gapHorizontalPercent: v }), "%", "decimal"],
+                  ["枠線幅", "ページ枠線幅ピクセル", pageSettingsForm.frameWidthPx,
+                    (v: string) => updatePageSettingsForm({ frameWidthPx: v }), "px", "numeric"],
+                ] as [string, string, string, (v: string) => void, string, string][]
+              ).map(([label, ariaLabel, value, setter, unit, inputMode]) => (
+                <label key={ariaLabel} className="flex flex-col items-start gap-0.5 text-[var(--text)]">
+                  <span className="text-[10px] leading-none">{label}</span>
+                  <span className="flex items-center gap-1 text-sm">
+                    <input
+                      type="number"
+                      inputMode={inputMode as "decimal" | "numeric"}
+                      aria-label={ariaLabel}
+                      value={value}
+                      onChange={(e) => setter(e.target.value)}
+                      className="h-7 w-full min-w-0 border border-[var(--border)] bg-[var(--surface)] px-1 py-0 text-center text-base leading-none text-[var(--text)] rounded-[var(--radius)]"
+                    />
+                    {unit}
+                  </span>
+                </label>
+              ))}
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                aria-label="ページ設定キャンセル"
+                onClick={() => setPageSettingsOpen(false)}
+                className="rounded-full border border-[var(--border)] px-3 py-3 text-sm font-semibold text-[var(--text)]"
+              >
+                キャンセル
+              </button>
+              <button
+                type="button"
+                aria-label="ページ設定適用"
+                disabled={
+                  !(Number(pageSettingsForm.width) >= 20) || !(Number(pageSettingsForm.height) >= 20) ||
+                  !(Number(pageSettingsForm.marginPercent) >= 0 && Number(pageSettingsForm.marginPercent) <= 40) ||
+                  !(Number(pageSettingsForm.gapVerticalPercent) >= 0 && Number(pageSettingsForm.gapVerticalPercent) <= 40) ||
+                  !(Number(pageSettingsForm.gapHorizontalPercent) >= 0 && Number(pageSettingsForm.gapHorizontalPercent) <= 40) ||
+                  !(Number(pageSettingsForm.frameWidthPx) >= 0 && Number(pageSettingsForm.frameWidthPx) <= 64)
+                }
+                onClick={applyPageSettingsForm}
+                className="rounded-full border border-[var(--border)] px-3 py-3 text-sm font-semibold disabled:opacity-40"
+                style={{ backgroundColor: "var(--accent)", color: "var(--accent-text)" }}
+              >
+                適用
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {newPageOpen && (
         <div

@@ -13391,11 +13391,6 @@ export function App() {
             initialPanelId={mangaReturn?.panelId ?? null}
             initialView={mangaReturn?.view ?? null}
             onInitialConsumed={() => setMangaReturn(null)}
-            onSavedToArchiveList={() => {
-              setListGroup(null);
-              setHistoryTab("archive");
-              switchTab("history");
-            }}
             nextSaveIndex={nextSaveIndex}
             editThumbUrl={editThumbUrl}
             onPickEditLayers={buildEditLayers}
@@ -14673,28 +14668,6 @@ export function App() {
                             ))}
                           </span>
                         </span>
-                      </button>
-                      <button
-                        type="button"
-                        aria-label={`アーカイブページ ${s.name} を漫画で開く`}
-                        onClick={() => void openArchivePage(s.id)}
-                        className="flex shrink-0 items-center justify-center border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] rounded-[var(--radius)]"
-                        style={{ width: "2.25rem", height: "2.25rem", minHeight: "2.25rem" }}
-                      >
-                        <svg
-                          width="18"
-                          height="18"
-                          viewBox="0 0 24 24"
-                          fill="none"
-                          stroke="currentColor"
-                          strokeWidth="2"
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
-                          aria-hidden="true"
-                        >
-                          <path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z" />
-                          <path d="m15 5 4 4" />
-                        </svg>
                       </button>
                       {s.displayUrl && (
                         <DownloadButton

@@ -2209,6 +2209,65 @@ export function syncSplitTree(page: MangaPage): MangaPage {
   return { ...page, panels: [...leafPanels, ...free] };
 }
 
+// Page-settings edit (keim 2026-12-28): apply new page
+// size + margin / gaps / frame width to the current page.
+// Split-tree panels keep their ratios — frames are
+// re-materialized from the tree at the new size/settings.
+// Independent (free) panels scale their frame coordinates
+// by the page width/height change rates. Layer placement
+// (every panel, and pageLayers) scales by the same rates
+// via the affine, so relative position/size survive; spec
+// coordinates (rect / center / placements) are untouched.
+export function applyPageSettings(
+  page: MangaPage,
+  width: number,
+  height: number,
+  settings: MangaPageSettings,
+): MangaPage {
+  const sx = page.width > 0 ? width / page.width : 1;
+  const sy = page.height > 0 ? height / page.height : 1;
+  const scaled = sx !== 1 || sy !== 1;
+  const scaleAffine = (m: AffineMatrix): AffineMatrix => ({
+    a: m.a * sx, b: m.b * sy, c: m.c * sx, d: m.d * sy,
+    e: m.e * sx, f: m.f * sy,
+  });
+  const scaleLayer = (layer: Layer): Layer =>
+    scaled
+      ? { ...layer, affine: scaleAffine(layer.affine),
+          contentVersion: layer.contentVersion + 1 }
+      : layer;
+  const leafIds = treePanelIds(page);
+  const panels = page.panels.map((panel) => {
+    const layers = panel.layers.map(scaleLayer);
+    if (leafIds.has(panel.id)) {
+      // Frame follows the tree via syncSplitTree below.
+      return scaled
+        ? { ...panel, layers, contentVersion: panel.contentVersion + 1 }
+        : panel;
+    }
+    if (!scaled) return panel;
+    return {
+      ...panel,
+      frame: {
+        ...panel.frame,
+        points: panel.frame.points.map((pt) => ({
+          x: pt.x * sx, y: pt.y * sy,
+        })) as LayerQuad,
+      },
+      layers,
+      contentVersion: panel.contentVersion + 1,
+    };
+  });
+  return syncSplitTree({
+    ...page,
+    width,
+    height,
+    settings,
+    panels,
+    pageLayers: page.pageLayers.map(scaleLayer),
+  });
+}
+
 function mapTree(
   tree: SplitTree,
   fn: (node: SplitTree) => SplitTree | null,

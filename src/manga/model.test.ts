@@ -55,6 +55,7 @@ import {
   splitLeafInPage,
   splitLineGeometry,
   syncSplitTree,
+  applyPageSettings,
   updateSplitNode,
   MANGA_ASPECT_OPTIONS,
   removePanel,
@@ -401,7 +402,7 @@ describe("stamp layer (keim 2026-12-28)", () => {
       patternId: "star", patternWidth: 256, patternHeight: 256,
       color: "#ff0000", outlineColor: "#ffffff",
       size: 60, outlineWidth: 4,
-      rect: { x: 100, y: 120, width: 64, height: 64 },
+      rect: { minX: 100, minY: 120, maxX: 164, maxY: 184 },
       affine: { a: 1, b: 0, c: 0, d: 1, e: 100, f: 120 },
       placements: [placement],
     };
@@ -1604,5 +1605,53 @@ describe("object insertion balloon placement (keim 2026-12-27)", () => {
         createTextLayer({ ...DEFAULT_BALLOON_PARAMS }, { minX: 0, minY: 0, maxX: 10, maxY: 10 }, null, seqIds())),
     };
     expect(placeBalloonLayerInPanel(full, 100, 100, seqIds())).toBeNull();
+  });
+});
+
+describe("page settings edit / resize (keim 2026-12-28)", () => {
+  it("tree panels keep ratios, free panels and layers scale by page rates", () => {
+    const doc = createDocument("t", seqIds(), 0, {
+      width: 1000, height: 2000, template: "split22",
+      marginPercent: 10, gapVerticalPercent: 0, gapHorizontalPercent: 0,
+      frameWidthPx: 10,
+    });
+    const page0 = doc.pages[0]!;
+    const free = createPanel({ minX: 100, minY: 200, maxX: 500, maxY: 600 }, seqIds());
+    const freeWithLayer = { ...free, layers: [
+      createGradientLayer({ minX: 100, minY: 200, maxX: 500, maxY: 600 }, "#000000", "#ffffff", seqIds()),
+    ]};
+    const page = { ...page0, panels: [...page0.panels, freeWithLayer] };
+    const next = applyPageSettings(page, 500, 1000,
+      defaultPageSettings(500, 1000, 10, 0, 0, 10));
+    expect(next.width).toBe(500);
+    expect(next.height).toBe(1000);
+    // Tree leaves: margin 10% of long side 1000 = 100px inset,
+    // split 1:1 with no gap -> halves of 800px inner height.
+    const treePanels = next.panels.filter((pn) => isTreePanel(next, pn.id));
+    expect(treePanels).toHaveLength(2);
+    const boxes = treePanels.map((pn) => frameBBox(pn.frame))
+      .sort((a, b) => a.minY - b.minY);
+    expect(boxes[0]).toEqual({ minX: 100, minY: 100, maxX: 400, maxY: 500 });
+    expect(boxes[1]).toEqual({ minX: 100, minY: 500, maxX: 400, maxY: 900 });
+    // Free panel frame + layer affine scale by 0.5 / 0.5.
+    const freeNext = next.panels.find((pn) => pn.id === free.id)!;
+    expect(frameBBox(freeNext.frame))
+      .toEqual({ minX: 50, minY: 100, maxX: 250, maxY: 300 });
+    expect(freeNext.layers[0]!.affine)
+      .toEqual({ a: 0.5, b: 0, c: 0, d: 0.5, e: 50, f: 100 });
+    expect(pageSettingsOf(next).marginPx).toBe(100);
+  });
+  it("settings-only change re-materializes tree frames, free panels untouched", () => {
+    const doc = createDocument("t", seqIds(), 0, {
+      width: 1000, height: 2000, template: "one",
+      marginPercent: 10, gapVerticalPercent: 0, gapHorizontalPercent: 0,
+      frameWidthPx: 10,
+    });
+    const page = doc.pages[0]!;
+    const next = applyPageSettings(page, 1000, 2000,
+      defaultPageSettings(1000, 2000, 5, 0, 0, 20));
+    expect(frameBBox(next.panels[0]!.frame))
+      .toEqual({ minX: 100, minY: 100, maxX: 900, maxY: 1900 });
+    expect(pageSettingsOf(next).frameWidthPx).toBe(20);
   });
 });
