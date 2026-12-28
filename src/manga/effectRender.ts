@@ -121,21 +121,37 @@ function clampEffectCount(n: number): number {
   return Math.max(EFFECT_COUNT_MIN, Math.min(EFFECT_COUNT_MAX, Math.round(n)));
 }
 
-// Clustering (まとまり, keim 2026-12-29): one period is
-// `density` lines; density * (cluster * 0.05) consecutive
-// lines at the end of each period are thinned, the rest
-// are drawn. Cluster 10 thins half (density 60: 30 drawn,
-// 30 thinned); 0 thins none. Deterministic by line index.
+// Clustering (まとまり, keim 2026-12-29): `density` lines
+// make 8 periods; density * (cluster * 0.05 / 8)
+// consecutive lines at the end of each period are thinned,
+// the rest are drawn, so the overall thinning rate stays
+// cluster * 0.05 (10 thins half: density 60 draws 30 of
+// 60, in 8 short runs). 0 thins none. Period boundaries
+// and per-period thinned counts use cumulative rounding
+// (floor(k*density/8) / round(k*total/8)) so the total
+// thinned per density block is exact even when density is
+// not divisible by 8, and small densities still thin
+// proportionally. Deterministic by line index.
 export function effectClusterKept(
   index: number,
   density: number,
   cluster: number,
 ): boolean {
-  const period = Math.max(1, Math.round(density));
+  const block = Math.max(1, Math.round(density));
   const value = Math.max(0, Math.min(10, cluster));
-  const thinned = Math.round(period * value * 0.05);
-  if (thinned <= 0) return true;
-  return index % period < period - thinned;
+  const totalThinned = Math.round(block * value * 0.05);
+  if (totalThinned <= 0) return true;
+  const pos = ((index % block) + block) % block;
+  for (let k = 0; k < 8; k++) {
+    const start = Math.floor((k * block) / 8);
+    const end = Math.floor(((k + 1) * block) / 8);
+    if (pos >= end) continue;
+    const thinned =
+      Math.round(((k + 1) * totalThinned) / 8) -
+      Math.round((k * totalThinned) / 8);
+    return pos - start < end - start - thinned;
+  }
+  return true;
 }
 
 // Segments in transformed-rect coordinates: origin at the

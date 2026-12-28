@@ -101,9 +101,10 @@ export type DrawEffectSpec = {
   // (perfectly equal spacing).
   variance: boolean;
   // Clustering 0-10 (keim 2026-12-29): consecutive lines
-  // are thinned in runs. One period is `density` lines;
-  // density * (cluster * 0.05) of them are dropped, so 10
-  // drops half (density 60: 30 drawn, 30 thinned).
+  // are thinned in runs. `density` lines make 8 periods;
+  // density * (cluster * 0.05 / 8) lines at the end of
+  // each period are dropped, so 10 drops half overall
+  // (density 60: 30 drawn of 60, in 8 short runs).
   // 0 = no thinning (default).
   cluster: number;
   // Concentration: blank radius around the center (page px).
