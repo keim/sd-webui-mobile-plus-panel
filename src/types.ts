@@ -281,6 +281,15 @@ export type StampPatternView = {
   archived?: boolean;
 };
 
+export type FontView = {
+  id: string;
+  // Family name from the font's name table.
+  name: string;
+  fileName: string;
+  size: number;
+  fontUrl: string;
+};
+
 export interface Actions {
   getWordDictionary: {
     request: Record<string, never>;
@@ -650,6 +659,24 @@ export interface Actions {
   deleteStampPatterns: {
     request: { ids: string[] };
     response: { ok: boolean; deleted: number };
+  };
+  // Fonts (keim 2026-12-28): server-kept font files under
+  // files/fonts/, managed in the settings フォント tab.
+  listFonts: {
+    request: Record<string, never>;
+    response: { fonts: FontView[] };
+  };
+  uploadFont: {
+    request: { dataBase64: string; fileName?: string };
+    response: { ok: boolean; error: string | null; font: FontView | null };
+  };
+  importFontUrl: {
+    request: { url: string };
+    response: { ok: boolean; error: string | null; font: FontView | null };
+  };
+  deleteFont: {
+    request: { fileName: string };
+    response: { ok: boolean; error: string | null };
   };
   startCivitaiImport: {
     request: { versionId: number };

@@ -675,6 +675,85 @@ export const SD_SCHEDULERS = [
 ];
 
 // --- actions (port of the server mock's ACTIONS) ------------------------------
+// Fonts (keim 2026-12-28), mirroring the backend:
+// files/fonts/ storage, family name from the name table
+// (TTF/OTF/TTC; WOFF/WOFF2 fall back to file/CSS name).
+function fontExt(bytes: Uint8Array) {
+  const m = (arr: number[]) => arr.every((v, i) => bytes[i] === v);
+  if (m([0, 1, 0, 0]) || m([0x74, 0x72, 0x75, 0x65])) return "ttf";
+  if (m([0x4f, 0x54, 0x54, 0x4f])) return "otf";
+  if (m([0x77, 0x4f, 0x46, 0x46])) return "woff";
+  if (m([0x77, 0x4f, 0x46, 0x32])) return "woff2";
+  if (m([0x74, 0x74, 0x63, 0x66])) return "ttc";
+  return null;
+}
+function fontFamilyName(bytes: Uint8Array, fallback?: string | null) {
+  try {
+    const u16 = (o: number) => ((bytes[o] ?? 0) << 8) | (bytes[o + 1] ?? 0);
+    const u32 = (o: number) => (((bytes[o] ?? 0) << 24) | ((bytes[o + 1] ?? 0) << 16) |
+      ((bytes[o + 2] ?? 0) << 8) | (bytes[o + 3] ?? 0)) >>> 0;
+    let base = 0;
+    if (fontExt(bytes) === "ttc") base = u32(12);
+    if (fontExt(bytes) === "woff" || fontExt(bytes) === "woff2") return fallback ?? null;
+    const num = u16(base + 4);
+    let table: Uint8Array | null = null;
+    for (let i = 0; i < num; i++) {
+      const off = base + 12 + i * 16;
+      const tag = String.fromCharCode(...bytes.slice(off, off + 4));
+      if (tag === "name") table = bytes.slice(u32(off + 8), u32(off + 8) + u32(off + 12));
+    }
+    if (!table) return fallback ?? null;
+    const t16 = (o: number) => ((table?.[o] ?? 0) << 8) | (table?.[o + 1] ?? 0);
+    const count = t16(2), storage = t16(4);
+    let best: [number, string] | null = null;
+    for (let i = 0; i < count; i++) {
+      const off = 6 + i * 12;
+      const platform = t16(off), lang = t16(off + 4), nid = t16(off + 6);
+      const len = t16(off + 8), noff = t16(off + 10);
+      if (nid !== 1 && nid !== 16) continue;
+      const raw = table.slice(storage + noff, storage + noff + len);
+      let text = "";
+      if (platform === 0 || platform === 3) {
+        for (let j = 0; j + 1 < raw.length; j += 2)
+          text += String.fromCharCode(((raw[j] ?? 0) << 8) | (raw[j + 1] ?? 0));
+      } else {
+        text = String.fromCharCode(...raw);
+      }
+      text = text.trim();
+      if (!text) continue;
+      const score = (nid === 16 ? 0 : 2) +
+        (lang === 0x411 ? 0 : lang === 0x409 || lang === 0 ? 1 : 3);
+      if (!best || score < best[0]) best = [score, text];
+    }
+    return best ? best[1] : (fallback ?? null);
+  } catch { return fallback ?? null; }
+}
+function fontView(fileName: string, bytes: Uint8Array) {
+  const stem = fileName.replace(/\.[^.]+$/, "");
+  return {
+    id: stem,
+    name: fontFamilyName(bytes, stem) ?? stem,
+    fileName, size: bytes.length,
+    fontUrl: fileUrl(`fonts/${fileName}`),
+  };
+}
+function storeFont(bytes: Uint8Array, fallback?: string | null) {
+  const ext = fontExt(bytes);
+  if (!ext) return { font: null, error: "フォントファイル（TTF/OTF/WOFF/WOFF2）ではありません。" };
+  if (bytes.length > 50 * 1024 * 1024)
+    return { font: null, error: "フォントが大きすぎます（50 MB まで）。" };
+  const family = fontFamilyName(bytes, fallback);
+  const slug = (family ?? "").replace(/[^A-Za-z0-9]+/g, "-")
+    .replace(/^-|-$/g, "").toLowerCase() || "font";
+  let hash = 0;
+  for (const b of bytes) hash = ((hash * 31) + b) >>> 0;
+  const fileName = `${slug}-${hash.toString(16).slice(0, 6)}.${ext}`;
+  putFile(`fonts/${fileName}`, bytes);
+  const view = fontView(fileName, bytes);
+  if (family) view.name = family;
+  return { font: view, error: null };
+}
+
 const ACTIONS: Record<string, (args: Rec) => Promise<unknown>> = {
   getWordDictionary: async () => ({
     dictionary: JSON.stringify(state.dictionary),
@@ -1435,7 +1514,59 @@ const ACTIONS: Record<string, (args: Rec) => Promise<unknown>> = {
       deleted++;
     }
     return { ok: true, deleted };
+  },  listFonts: async () => {
+    const fonts = [...files.keys()]
+      .filter((k) => k.startsWith("fonts/") &&
+        /\.(ttf|otf|woff|woff2|ttc)$/i.test(k))
+      .map((k) => fontView(k.slice(6), files.get(k) as Uint8Array))
+      .sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()));
+    return { fonts };
   },
+  uploadFont: async (args) => {
+    const bytes = b64Decode(String(args.dataBase64 ?? ""));
+    const fallback = (String(args.fileName ?? "").split("/").pop() ?? "")
+      .replace(/\.[^.]+$/, "") || null;
+    const { font, error } = storeFont(bytes, fallback);
+    return { ok: !!font, error, font };
+  },
+  importFontUrl: async (args) => {
+    const fail = (error: string) => ({ ok: false, error, font: null });
+    const url = String(args.url ?? "").trim();
+    if (!/^https?:\/\//.test(url)) return fail("フォントのURLを指定してください。");
+    let data;
+    try {
+      const res = await fetch(url);
+      if (!res.ok) return fail(`ダウンロードに失敗しました: HTTP ${res.status}`);
+      data = new Uint8Array(await res.arrayBuffer());
+    } catch (e) { return fail(`ダウンロードに失敗しました: ${e}`); }
+    if (fontExt(data)) {
+      const fallback = (url.split("?")[0]?.split("/").pop() ?? "")
+        .replace(/\.[^.]+$/, "") || null;
+      const { font, error } = storeFont(data, fallback);
+      return { ok: !!font, error, font };
+    }
+    const css = new TextDecoder().decode(data);
+    const family = css.match(/font-family:\s*'([^']+)'/)?.[1] ?? null;
+    const src = css.match(/url\((https?:\/\/[^)]+)\)/)?.[1];
+    if (!src) return fail("URLからフォントを取得できませんでした。");
+    try {
+      const res = await fetch(src);
+      if (!res.ok) return fail(`ダウンロードに失敗しました: HTTP ${res.status}`);
+      data = new Uint8Array(await res.arrayBuffer());
+    } catch (e) { return fail(`ダウンロードに失敗しました: ${e}`); }
+    const { font, error } = storeFont(data, family);
+    return { ok: !!font, error, font };
+  },
+  deleteFont: async (args) => {
+    const fileName = String(args.fileName ?? "").split("/").pop() ?? "";
+    if (!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,191}$/.test(fileName))
+      return { ok: false, error: "フォント名が不正です。" };
+    const key = `fonts/${fileName}`;
+    if (!files.has(key)) return { ok: false, error: "フォントが見つかりません。" };
+    deleteFile(key);
+    return { ok: true, error: null };
+  },
+
 };
 
 // The backend.mock.ts entry point: same contract as the real

@@ -80,6 +80,8 @@ import {
   archivedStampPatternsOf,
 } from "./manga/model";
 import { renderTextBitmap, textBitmapBBox } from "./manga/textRender";
+import { loadInstalledFonts } from "./fonts";
+import type { FontView } from "./types";
 import { paintEffectLines } from "./manga/effectRender";
 import { paintGradient } from "./manga/gradientRender";
 import {
@@ -2818,7 +2820,7 @@ export function App() {
   // output history ("output") and the archive page list.
   // Pane-local state only — not part of the hub navigation.
   const [historyTab, setHistoryTab] = useState<"output" | "archive" | "uploads" | "stamps" | "downloaded" | "prompt" | "trash">("output");
-  const [paramTab, setParamTab] = useState<"template" | "model" | "global">("template");
+  const [paramTab, setParamTab] = useState<"template" | "model" | "font" | "global">("template");
   // Model tab (keim 2026-12-18): checkpoint / LoRA file lists,
   // Civitai URL import (latest version), API key entry.
   const [modelFiles, setModelFiles] = useState<{
@@ -2853,6 +2855,29 @@ export function App() {
     kind: "checkpoint" | "lora";
     name: string;
   } | null>(null);
+  // Font tab (keim 2026-12-28): server-kept fonts under
+  // files/fonts/, listed in the model-tab format with the
+  // name shown in its own font.
+  const [fontFiles, setFontFiles] = useState<FontView[] | null>(null);
+  const [fontUrl, setFontUrl] = useState("");
+  const [fontBusy, setFontBusy] = useState(false);
+  const [fontTabMsg, setFontTabMsg] = useState<string | null>(null);
+  const [fontDeleteTarget, setFontDeleteTarget] =
+    useState<FontView | null>(null);
+  const reloadFonts = () => {
+    void loadInstalledFonts(true)
+      .then((fonts) => setFontFiles(fonts))
+      .catch(() => {});
+  };
+  useEffect(() => {
+    // Register installed fonts at startup so text layers
+    // render with them from the first bitmap.
+    void loadInstalledFonts();
+  }, []);
+  useEffect(() => {
+    if (tab === "parameters" && paramTab === "font") reloadFonts();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab, paramTab]);
   const refreshModelLists = () => {
     void refreshSdLists().then(() => {
       void queryClient.invalidateQueries({ queryKey: ["modelList"] });
@@ -14041,6 +14066,56 @@ export function App() {
               ))}
             </div>
             )}
+            {paramTab === "font" && (
+            <div className="mb-2">
+              {fontTabMsg && (
+                <p className="mt-1 text-xs" role="status">{fontTabMsg}</p>
+              )}
+              <div className="mt-3">
+                <span className={labelCls}>フォント</span>
+                <div className="grid gap-1">
+                  {(fontFiles ?? []).length === 0 && (
+                    <p className="text-xs text-[var(--dim)]">なし</p>
+                  )}
+                  {(fontFiles ?? []).map((item) => (
+                    <div
+                      key={item.fileName}
+                      className="grid items-center gap-2 border border-[var(--border)] px-2 py-1.5 rounded-[var(--radius)]"
+                      style={{
+                        backgroundColor: "var(--surface)",
+                        gridTemplateColumns: "10fr 3fr 2fr",
+                      }}
+                    >
+                      <span
+                        className="min-w-0 truncate text-sm"
+                        style={{ fontFamily: `"${item.name}"` }}
+                      >
+                        {item.name}
+                      </span>
+                      <span className={`min-w-0 truncate text-right text-xs text-[var(--dim)] ${MONO}`}>
+                        {item.size >= 1024 ** 2
+                          ? `${(item.size / 1024 ** 2).toFixed(1)}MB`
+                          : `${Math.max(1, Math.round(item.size / 1024))}KB`}
+                      </span>
+                      <button
+                        type="button"
+                        aria-label={`${item.name}をアンインストール`}
+                        onClick={() => setFontDeleteTarget(item)}
+                        className="flex items-center justify-center justify-self-center"
+                        style={{ color: "var(--err)", width: "2rem", height: "2rem" }}
+                      >
+                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                          <path d="M3 6h18" />
+                          <path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2" />
+                          <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+                        </svg>
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+            )}
             <div className="grid gap-2">
               {paramTab === "template" && (
               <div>
@@ -14375,15 +14450,108 @@ export function App() {
                 </button>
               </div>
             )}
+            {paramTab === "font" && (
+              <div
+                className="grid gap-2 border-t border-[var(--border)] bg-[var(--surface)] px-3 py-2"
+                style={{ gridTemplateColumns: "2fr 1fr 1fr" }}
+              >
+                <input
+                  aria-label="フォントURL"
+                  placeholder="フォントURL"
+                  value={fontUrl}
+                  onChange={(e) => setFontUrl(e.target.value)}
+                  className={`${inputCls} text-xs`}
+                />
+                <button
+                  type="button"
+                  disabled={fontBusy || !fontUrl.trim()}
+                  onClick={() => {
+                    setFontBusy(true);
+                    setFontTabMsg(null);
+                    void api
+                      .importFontUrl({ url: fontUrl.trim() })
+                      .then((r) => {
+                        setFontTabMsg(
+                          r.ok && r.font
+                            ? `インストールしました: ${r.font.name}`
+                            : (r.error ?? "インポートに失敗しました。"),
+                        );
+                        if (r.ok) setFontUrl("");
+                        reloadFonts();
+                      })
+                      .catch((e) =>
+                        setFontTabMsg(`インポートに失敗しました: ${String(e)}`),
+                      )
+                      .finally(() => setFontBusy(false));
+                  }}
+                  className="whitespace-nowrap border px-2 py-1.5 text-xs font-medium rounded-[var(--radius)] disabled:opacity-40"
+                  style={{
+                    color: "var(--accent-text)",
+                    backgroundColor: "var(--accent)",
+                    borderColor: "var(--accent)",
+                  }}
+                >
+                  {fontBusy ? "取得中…" : "インポート"}
+                </button>
+                <label
+                  className="flex cursor-pointer items-center justify-center whitespace-nowrap border px-2 py-1.5 text-xs font-medium rounded-[var(--radius)]"
+                  style={{ borderColor: "var(--border)", backgroundColor: "var(--surface)" }}
+                >
+                  アップロード
+                  <input
+                    type="file"
+                    aria-label="フォントをアップロード"
+                    className="hidden"
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      e.target.value = "";
+                      if (!file) return;
+                      setFontBusy(true);
+                      setFontTabMsg(null);
+                      void file
+                        .arrayBuffer()
+                        .then((buf) => {
+                          const bytes = new Uint8Array(buf);
+                          let binary = "";
+                          for (let i = 0; i < bytes.length; i += 0x8000) {
+                            binary += String.fromCharCode(
+                              ...bytes.subarray(i, i + 0x8000),
+                            );
+                          }
+                          return api.uploadFont({
+                            dataBase64: btoa(binary),
+                            fileName: file.name,
+                          });
+                        })
+                        .then((r) => {
+                          setFontTabMsg(
+                            r.ok && r.font
+                              ? `インストールしました: ${r.font.name}`
+                              : (r.error ?? "アップロードに失敗しました。"),
+                          );
+                          reloadFonts();
+                        })
+                        .catch((err) =>
+                          setFontTabMsg(
+                            `アップロードに失敗しました: ${String(err)}`,
+                          ),
+                        )
+                        .finally(() => setFontBusy(false));
+                    }}
+                  />
+                </label>
+              </div>
+            )}
             <div
               role="tablist"
               aria-label="設定タブ"
-              className="grid grid-cols-3 border-t border-[var(--border)] bg-[var(--surface)]"
+              className="grid grid-cols-4 border-t border-[var(--border)] bg-[var(--surface)]"
             >
               {(
                 [
                   ["template", "テンプレート"],
                   ["model", "モデル"],
+                  ["font", "フォント"],
                   ["global", "全体設定"],
                 ] as const
               ).map(([id, label]) => (
@@ -14571,6 +14739,61 @@ export function App() {
                   >
                     キャンセル
                   </button>
+                </div>
+              </div>
+            )}
+            {fontDeleteTarget && (
+              <div
+                className="fixed inset-0 z-50 flex items-center justify-center px-4"
+                style={{ background: "rgba(0, 0, 0, 0.45)" }}
+                role="dialog"
+                aria-modal="true"
+                aria-label="フォント削除確認"
+              >
+                <div className="w-full max-w-sm border border-[var(--border)] bg-[var(--surface)] p-5 rounded-[var(--radius)]">
+                  <h3 className="text-base font-semibold">フォントをアンインストールしますか？</h3>
+                  <p
+                    className="mt-2 break-all text-sm text-[var(--text)]"
+                    style={{ fontFamily: `"${fontDeleteTarget.name}"` }}
+                  >
+                    {fontDeleteTarget.name}
+                  </p>
+                  <div className="mt-4 flex flex-col gap-2">
+                    <button
+                      type="button"
+                      aria-label="フォント削除を実行"
+                      onClick={() => {
+                        const target = fontDeleteTarget;
+                        setFontDeleteTarget(null);
+                        void api
+                          .deleteFont({ fileName: target.fileName })
+                          .then((r) => {
+                            setFontTabMsg(
+                              r.ok
+                                ? `アンインストールしました: ${target.name}`
+                                : (r.error ?? "削除に失敗しました。"),
+                            );
+                            reloadFonts();
+                          })
+                          .catch((e) =>
+                            setFontTabMsg(`削除に失敗しました: ${String(e)}`),
+                          );
+                      }}
+                      className="border px-3 py-2 text-sm font-medium rounded-[var(--radius)]"
+                      style={{ color: "var(--err)", borderColor: "var(--err)", backgroundColor: "var(--surface)" }}
+                    >
+                      アンインストールする
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="フォント削除をキャンセル"
+                      onClick={() => setFontDeleteTarget(null)}
+                      className="border px-3 py-2 text-sm font-medium rounded-[var(--radius)]"
+                      style={{ borderColor: "var(--border)", backgroundColor: "var(--surface)" }}
+                    >
+                      キャンセル
+                    </button>
+                  </div>
                 </div>
               </div>
             )}

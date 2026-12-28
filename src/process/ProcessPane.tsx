@@ -26,7 +26,8 @@ import {
   uploadStampPattern,
 } from "../manga/stampRender";
 import { fileToBase64 } from "../api";
-import type { StampPatternView } from "../types";
+import type { FontView, StampPatternView } from "../types";
+import { loadInstalledFonts } from "../fonts";
 import {
   BLUR_PX_LIST,
   DRAW_BRUSH_SIZES,
@@ -128,6 +129,15 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
     "stamp" | "outline"
   >("stamp");
   const [stampPatterns, setStampPatterns] = useState<StampPatternView[]>([]);
+  // Installed fonts (keim 2026-12-28) for the text /
+  // balloon font-family select; loaded when a text popup
+  // opens so a just-installed font appears.
+  const [installedFonts, setInstalledFonts] = useState<FontView[]>([]);
+  useEffect(() => {
+    if (layerCellPopup === "textSettings" || layerCellPopup === "balloonText") {
+      void loadInstalledFonts(true).then(setInstalledFonts);
+    }
+  }, [layerCellPopup]);
   // Draw panel on a stamp layer (keim 2026-12-28): the type
   // cell opens the stamp pattern popup instead of pen types.
   const [drawStampPatternOpen, setDrawStampPatternOpen] = useState(false);
@@ -467,6 +477,36 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
   const activeLocked = activeLayerEntry?.locked ?? false;
   const belowLocked = (() => { const i = drawLayers.findIndex((l) => l.id === activeDrawLayerId); return i > 0 ? (drawLayers[i - 1]?.locked ?? false) : false; })();
   const activeText = activeLayerEntry?.text ?? null;
+  const fontSelect = activeText ? (
+    <select
+      aria-label="フォント"
+      value={activeText.params.fontFamily}
+      onChange={(e) =>
+        updateActiveTextLayer({
+          params: { ...activeText.params, fontFamily: e.target.value },
+        })
+      }
+      className="w-full border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-sm text-[var(--text)]"
+      style={{ fontFamily: `"${activeText.params.fontFamily}"`, minHeight: "2.25rem" }}
+    >
+      <option value="sans-serif">sans-serif（標準）</option>
+      {installedFonts.map((f) => (
+        <option
+          key={f.fileName}
+          value={f.name}
+          style={{ fontFamily: `"${f.name}"` }}
+        >
+          {f.name}
+        </option>
+      ))}
+      {activeText.params.fontFamily !== "sans-serif" &&
+        !installedFonts.some((f) => f.name === activeText.params.fontFamily) && (
+          <option value={activeText.params.fontFamily}>
+            {activeText.params.fontFamily}
+          </option>
+        )}
+    </select>
+  ) : null;
   const activeEffect = activeLayerEntry?.effect ?? null;
   const activeGradient = activeLayerEntry?.gradient ?? null;
   const activeImage = activeLayerEntry?.image ?? null;
@@ -3087,6 +3127,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                         onChange={(e) => updateActiveTextLayer({ params: { ...activeText.params, text: e.target.value } })}
                         className="w-full border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-sm text-[var(--text)]"
                       />
+                      {fontSelect}
                       <button
                         type="button"
                         aria-label="縦書き横書き切替"
@@ -3142,6 +3183,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                         onChange={(e) => updateActiveTextLayer({ params: { ...activeText.params, text: e.target.value } })}
                         className="w-full border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-sm text-[var(--text)]"
                       />
+                      {fontSelect}
                       {/* Balloon color (keim 2026-12-27), default
                           white; disabled with no balloon. */}
                       <button type="button" aria-label="吹き出し色" aria-expanded={textColorTarget === "balloon"} disabled={!activeText.balloon} onClick={() => setTextColorTarget((v) => (v === "balloon" ? null : "balloon"))} className="flex items-center justify-center gap-1 border border-[var(--border)] px-1 text-xs font-semibold disabled:opacity-50" style={{ minHeight: "2.25rem" }}>
