@@ -122,6 +122,9 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
     "stamp" | "outline"
   >("stamp");
   const [stampPatterns, setStampPatterns] = useState<StampPatternView[]>([]);
+  // Draw panel on a stamp layer (keim 2026-12-28): the type
+  // cell opens the stamp pattern popup instead of pen types.
+  const [drawStampPatternOpen, setDrawStampPatternOpen] = useState(false);
   const stampUploadRef = useRef<HTMLInputElement | null>(null);
   const {
     createEditedJob,
@@ -478,10 +481,10 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
           ? "fill"
           : "normal";
   useEffect(() => {
-    if (layerCellPopup === "stampPattern") {
+    if (layerCellPopup === "stampPattern" || drawStampPatternOpen) {
       void listStampPatterns().then(setStampPatterns);
     }
-  }, [layerCellPopup]);
+  }, [layerCellPopup, drawStampPatternOpen]);
   const closeLayerPopups = () => {
     setBlendPopupOpen(false);
     setAlphaPopupOpen(false);
@@ -1550,14 +1553,81 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                     style={{ bottom: "8rem" }}
                   >
                     <HexColorPicker
-                      color={drawColor}
-                      onChange={setDrawColor}
+                      color={activeStamp ? activeStamp.color : drawColor}
+                      onChange={(color) => {
+                        setDrawColor(color);
+                        if (activeStamp)
+                          updateActiveStampLayer({ color });
+                      }}
                       style={{ width: "100%", height: 180 }}
                     />
                   </div>
                 </>
               )}
-              {drawOpen && drawTypeOpen && (
+              {drawOpen && drawStampPatternOpen && activeStamp && (
+                <div
+                  className="absolute inset-x-2 z-40 border border-[var(--border)] bg-[var(--surface)] px-2 py-1"
+                  role="group"
+                  aria-label="スタンプパターンの選択"
+                  style={{ bottom: "8rem" }}
+                >
+                  <div className="grid grid-cols-5 gap-1" style={{ maxHeight: "40vh", overflowY: "auto" }}>
+                    {stampPatterns.map((pattern) => (
+                      <button
+                        key={pattern.id}
+                        type="button"
+                        aria-label={`スタンプパターン ${pattern.name}`}
+                        aria-pressed={activeStamp.patternId === pattern.id}
+                        onClick={() => {
+                          void selectStampPattern(pattern);
+                          setDrawStampPatternOpen(false);
+                        }}
+                        className="flex items-center justify-center p-1"
+                        style={{
+                          minHeight: "3.25rem",
+                          backgroundColor: "#000000",
+                          outline: activeStamp.patternId === pattern.id ? "3px solid var(--accent)" : undefined,
+                          outlineOffset: "-3px",
+                        }}
+                      >
+                        <img src={pattern.imageUrl} alt="" draggable={false} style={{ width: "2.5rem", height: "2.5rem", objectFit: "contain" }} />
+                      </button>
+                    ))}
+                    <button
+                      type="button"
+                      aria-label="スタンプパターンをアップロード"
+                      onClick={() => stampUploadRef.current?.click()}
+                      className="flex flex-col items-center justify-center gap-0.5 p-1 text-[10px] font-semibold text-white"
+                      style={{ minHeight: "3.25rem", backgroundColor: "#000000" }}
+                    >
+                      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 16V4M6 10l6-6 6 6M4 20h16" /></svg>
+                      upload
+                    </button>
+                  </div>
+                  <input
+                    ref={stampUploadRef}
+                    type="file"
+                    accept="image/png"
+                    aria-label="スタンプパターンのPNG"
+                    className="hidden"
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      e.target.value = "";
+                      if (!file) return;
+                      void (async () => {
+                        const { dataBase64 } = await fileToBase64(file);
+                        const pattern = await uploadStampPattern(dataBase64, file.name);
+                        if (pattern) {
+                          setStampPatterns(await listStampPatterns(true));
+                          await selectStampPattern(pattern);
+                          setDrawStampPatternOpen(false);
+                        }
+                      })();
+                    }}
+                  />
+                </div>
+              )}
+              {drawOpen && drawTypeOpen && !activeStamp && (
                 <div
                   className="absolute inset-x-2 z-40 grid grid-cols-4 border border-[var(--border)] bg-[var(--surface)] py-1"
                   role="group"
@@ -1623,6 +1693,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                     aria-pressed={colorPickerOpen}
                     onClick={() => {
                       setDrawTypeOpen(false);
+                      setDrawStampPatternOpen(false);
                       setColorPickerOpen((v) => !v);
                     }}
                     className="flex flex-col items-center justify-center gap-0.5 px-1 py-0"
@@ -1633,40 +1704,51 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                       aria-hidden="true"
                       data-draw-swatch="true"
                       className="block h-6 w-10 border border-[var(--border)]"
-                      style={{ backgroundColor: drawColor }}
+                      style={{ backgroundColor: activeStamp ? activeStamp.color : drawColor }}
                     />
                   </button>
                   <button
                     type="button"
                     aria-label="ツール"
-                    aria-pressed={drawPenTool === "line"}
+                    aria-pressed={activeStamp ? true : drawPenTool === "line"}
+                    disabled={!!activeStamp}
                     onClick={() =>
                       switchDrawTool(drawPenTool === "pen" ? "line" : "pen")
                     }
-                    className="flex flex-col items-center justify-center gap-0.5 px-1 py-0"
+                    className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 disabled:opacity-50"
                     style={{ minHeight: "3.25rem" }}
                   >
                     <span className="text-[0.625rem] font-semibold leading-none">ツール</span>
-                    <span className="text-[0.625rem] font-semibold leading-tight">
-                      {drawPenTool === "line" ? "直線" : "ペン"}
+                    <span className="text-[0.6rem] font-semibold leading-tight">
+                      {activeStamp
+                        ? "スタンプ"
+                        : drawPenTool === "line"
+                          ? "直線"
+                          : "ペン"}
                     </span>
                   </button>
                   <button
                     type="button"
                     aria-label="タイプ"
-                    aria-pressed={drawTypeOpen}
+                    aria-pressed={activeStamp ? drawStampPatternOpen : drawTypeOpen}
                     onClick={() => {
                       setColorPickerOpen(false);
-                      setDrawTypeOpen((v) => !v);
+                      if (activeStamp) {
+                        setDrawStampPatternOpen((v) => !v);
+                      } else {
+                        setDrawTypeOpen((v) => !v);
+                      }
                     }}
                     className="flex flex-col items-center justify-center gap-0.5 px-1 py-0"
                     style={{ minHeight: "3.25rem" }}
                   >
                     <span className="text-[0.625rem] font-semibold leading-none">タイプ</span>
-                    <span className="text-[0.625rem] font-semibold leading-tight">
-                      {drawTool !== "eraser"
-                        ? drawPenType.name
-                        : drawEraserType.name}
+                    <span className="text-[0.6rem] font-semibold leading-tight">
+                      {activeStamp
+                        ? activeStamp.patternId
+                        : drawTool !== "eraser"
+                          ? drawPenType.name
+                          : drawEraserType.name}
                     </span>
                   </button>
                   <label
@@ -1674,18 +1756,27 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                     style={{ minHeight: "3.25rem" }}
                   >
                     <span className="text-[0.625rem] font-semibold leading-none">
-                      太さ {drawBrush}
+                      太さ {activeStamp ? activeStamp.size : drawBrush}
                     </span>
                     <input
                       type="range"
                       min={0}
-                      max={DRAW_BRUSH_SIZES.length - 1}
+                      max={(activeStamp ? STAMP_SIZE_STOPS : DRAW_BRUSH_SIZES).length - 1}
                       step={1}
-                      aria-label="ブラシの太さ"
-                      value={Math.max(0, DRAW_BRUSH_SIZES.indexOf(drawBrush))}
+                      aria-label={activeStamp ? "スタンプサイズ" : "ブラシの太さ"}
+                      value={
+                        activeStamp
+                          ? stampSizeStopIndex(STAMP_SIZE_STOPS, activeStamp.size)
+                          : Math.max(0, DRAW_BRUSH_SIZES.indexOf(drawBrush))
+                      }
                       onChange={(e) => {
-                        const s = DRAW_BRUSH_SIZES[Number(e.target.value)];
-                        if (s != null) setDrawBrush(s);
+                        if (activeStamp) {
+                          const s = STAMP_SIZE_STOPS[Number(e.target.value)];
+                          if (s != null) updateActiveStampLayer({ size: s });
+                        } else {
+                          const s = DRAW_BRUSH_SIZES[Number(e.target.value)];
+                          if (s != null) setDrawBrush(s);
+                        }
                       }}
                       onPointerDown={() => setDrawBrushChanging(true)}
                       onPointerUp={() => setDrawBrushChanging(false)}
@@ -1698,7 +1789,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                   </label>
                   <button
                     type="button"
-                    aria-label="モード切替"
+                    aria-label="モード"
                     aria-pressed={drawTool === "eraser"}
                     onClick={() =>
                       switchDrawTool(
@@ -1708,13 +1799,15 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                     className="flex flex-col items-center justify-center gap-0.5 px-1 py-0"
                     style={{ minHeight: "3.25rem" }}
                   >
-                    <span className="text-[0.625rem] font-semibold leading-none">モード切替</span>
-                    <span className="text-xs font-semibold leading-tight">
+                    <span className="text-[0.625rem] font-semibold leading-none">モード</span>
+                    <span className="text-[0.6rem] font-semibold leading-tight">
                       {drawTool === "eraser"
                         ? "消しゴム"
-                        : drawPenTool === "line"
-                          ? "直線"
-                          : "ペン"}
+                        : activeStamp
+                          ? "スタンプ"
+                          : drawPenTool === "line"
+                            ? "直線"
+                            : "ペン"}
                     </span>
                   </button>
                 </div>
