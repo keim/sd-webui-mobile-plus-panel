@@ -310,7 +310,13 @@ export function importGenerationJson(
               rect: rect ?? (panel ? frameBBox(panel.frame) : { minX: 0, minY: 0, maxX: page.width, maxY: page.height }),
               center,
               density: asNumber(el.density) ?? DEFAULT_EFFECT_SPEC.density,
-              variance: asNumber(el.variance) ?? DEFAULT_EFFECT_SPEC.variance,
+              variance:
+                typeof el.variance === "boolean"
+                  ? el.variance
+                  : asNumber(el.variance) != null
+                    ? (asNumber(el.variance) as number) > 0
+                    : DEFAULT_EFFECT_SPEC.variance,
+              cluster: asNumber(el.cluster) ?? DEFAULT_EFFECT_SPEC.cluster,
               innerRadius: asNumber(el.innerRadius) ?? DEFAULT_EFFECT_SPEC.innerRadius,
             },
             idGen,

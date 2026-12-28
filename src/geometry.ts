@@ -94,11 +94,18 @@ export type DrawEffectSpec = {
   // range / angle are edited by transforming the layer.
   // Line count across the rect (concentration: around circle).
   density: number;
-  // Spacing variance 0-10 (keim 2026-12-29): how far each
+  // Spacing variance toggle (keim 2026-12-29): whether each
   // line's position jitters from the equal-spacing grid.
-  // 0 = perfectly equal spacing, 5 = the former fixed
-  // jitter (default), 10 = up to half a spacing either way.
-  variance: number;
+  // true = the former variance-10 amount (up to half a
+  // spacing either way, default), false = the former 0
+  // (perfectly equal spacing).
+  variance: boolean;
+  // Clustering 0-10 (keim 2026-12-29): consecutive lines
+  // are thinned in runs. One period is `density` lines;
+  // density * (cluster * 0.05) of them are dropped, so 10
+  // drops half (density 60: 30 drawn, 30 thinned).
+  // 0 = no thinning (default).
+  cluster: number;
   // Concentration: blank radius around the center (page px).
   innerRadius: number;
   lineWidth: number;

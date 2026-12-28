@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  effectClusterKept,
   effectDensityFactor,
   effectLinePolygon,
   effectLineSegments,
@@ -169,35 +170,33 @@ describe("transformed-rect density / width (keim 2026-12-25)", () => {
   });
 });
 
-describe("effect spacing variance (keim 2026-12-29)", () => {
+describe("effect spacing variance toggle + clustering (keim 2026-12-29)", () => {
   const gaps = (ys: number[]) =>
     ys.slice(1).map((y, i) => y - ys[i]!);
   const spread = (xs: number[]) =>
     Math.max(...xs) - Math.min(...xs);
 
-  it("speed: variance 0 is equal spacing, 10 disperses the gaps, deterministic", () => {
+  it("speed: variance なし is equal spacing, あり disperses the gaps, deterministic", () => {
     const base = {
       ...DEFAULT_EFFECT_SPEC,
       effect: "speed" as const,
       rect,
       density: 30,
     };
-    const equal = effectLineSegments({ ...base, variance: 0 });
+    const equal = effectLineSegments({ ...base, variance: false });
     const ys = equal.map((s) => s.y1);
     expect(spread(gaps(ys))).toBeCloseTo(0);
-    const varied = effectLineSegments({ ...base, variance: 10 });
+    const varied = effectLineSegments({ ...base, variance: true });
     const vy = varied.map((s) => s.y1);
     // Gaps disperse well beyond the equal spacing (800/30).
     expect(spread(gaps(vy))).toBeGreaterThan(800 / 30 / 2);
     // Same spec renders identically (fixed seeds).
-    expect(effectLineSegments({ ...base, variance: 10 })).toEqual(varied);
-    // Default (5) is between: some dispersion, less than 10.
-    const mid = effectLineSegments(base).map((s) => s.y1);
-    expect(spread(gaps(mid))).toBeGreaterThan(0);
-    expect(spread(gaps(mid))).toBeLessThan(spread(gaps(vy)));
+    expect(effectLineSegments({ ...base, variance: true })).toEqual(varied);
+    // Default is あり.
+    expect(effectLineSegments(base)).toEqual(varied);
   });
 
-  it("concentration: variance 0 is equal angular spacing, 10 disperses it", () => {
+  it("concentration: variance なし is equal angular spacing, あり disperses it", () => {
     const base = {
       ...DEFAULT_EFFECT_SPEC,
       rect,
@@ -209,9 +208,49 @@ describe("effect spacing variance (keim 2026-12-29)", () => {
       segs
         .map((s) => Math.atan2(s.y1 - 400, s.x1 - 500))
         .sort((a, b) => a - b);
-    const equal = angles(effectLineSegments({ ...base, variance: 0 }));
+    const equal = angles(effectLineSegments({ ...base, variance: false }));
     expect(spread(gaps(equal))).toBeCloseTo(0);
-    const varied = angles(effectLineSegments({ ...base, variance: 10 }));
+    const varied = angles(effectLineSegments({ ...base, variance: true }));
     expect(spread(gaps(varied))).toBeGreaterThan((Math.PI * 2) / 40 / 2);
+  });
+
+  it("clustering thins consecutive runs: density is one period", () => {
+    // まとまり10, density 60: 30 drawn, 30 thinned.
+    const kept10 = Array.from({ length: 60 }, (_, i) =>
+      effectClusterKept(i, 60, 10));
+    expect(kept10.filter(Boolean)).toHaveLength(30);
+    expect(kept10.slice(0, 30).every(Boolean)).toBe(true);
+    expect(kept10.slice(30).some(Boolean)).toBe(false);
+    // まとまり2, density 60: thinned = 60 * 0.1 = 6.
+    const kept2 = Array.from({ length: 60 }, (_, i) =>
+      effectClusterKept(i, 60, 2));
+    expect(kept2.filter(Boolean)).toHaveLength(54);
+    // 0 thins none; the pattern repeats every density lines.
+    expect(Array.from({ length: 120 }, (_, i) =>
+      effectClusterKept(i, 60, 0)).every(Boolean)).toBe(true);
+    expect(effectClusterKept(60, 60, 10)).toBe(true);
+    expect(effectClusterKept(90, 60, 10)).toBe(false);
+  });
+
+  it("clustering applies to both speed and concentration segments", () => {
+    const speed = {
+      ...DEFAULT_EFFECT_SPEC,
+      effect: "speed" as const,
+      rect,
+      density: 60,
+      variance: false,
+    };
+    expect(effectLineSegments({ ...speed, cluster: 0 })).toHaveLength(60);
+    expect(effectLineSegments({ ...speed, cluster: 10 })).toHaveLength(30);
+    expect(effectLineSegments({ ...speed, cluster: 2 })).toHaveLength(54);
+    const conc = {
+      ...DEFAULT_EFFECT_SPEC,
+      rect,
+      center: { x: 500, y: 400 },
+      density: 60,
+      innerRadius: 100,
+      variance: false,
+    };
+    expect(effectLineSegments({ ...conc, cluster: 10 })).toHaveLength(30);
   });
 });

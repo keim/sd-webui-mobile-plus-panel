@@ -121,6 +121,23 @@ function clampEffectCount(n: number): number {
   return Math.max(EFFECT_COUNT_MIN, Math.min(EFFECT_COUNT_MAX, Math.round(n)));
 }
 
+// Clustering (まとまり, keim 2026-12-29): one period is
+// `density` lines; density * (cluster * 0.05) consecutive
+// lines at the end of each period are thinned, the rest
+// are drawn. Cluster 10 thins half (density 60: 30 drawn,
+// 30 thinned); 0 thins none. Deterministic by line index.
+export function effectClusterKept(
+  index: number,
+  density: number,
+  cluster: number,
+): boolean {
+  const period = Math.max(1, Math.round(density));
+  const value = Math.max(0, Math.min(10, cluster));
+  const thinned = Math.round(period * value * 0.05);
+  if (thinned <= 0) return true;
+  return index % period < period - thinned;
+}
+
 // Segments in transformed-rect coordinates: origin at the
 // rect's top-left, size = rect size times the affine axis
 // lengths. Widths, spacing and the inner radius are
@@ -135,14 +152,19 @@ function effectSegmentsTransformed(
   const w = w0 * scale.x;
   const h = h0 * scale.y;
   const density = Math.max(4, Math.min(400, Math.round(spec.density)));
-  // Spacing variance 0-10 (keim 2026-12-29): positional
+  // Spacing variance toggle (keim 2026-12-29): positional
   // jitter around the equal-spacing grid, as a fraction of
-  // one spacing. 0 = equal spacing; 5 = the former fixed
-  // jitter (±1/4 spacing); 10 = ±1/2 spacing. The rand()
+  // one spacing. あり = the former variance-10 amount
+  // (±1/2 spacing); なし = the former 0 (equal spacing).
+  // A legacy numeric value reads as >0 = あり. The rand()
   // seeds are fixed per line index, so the pattern is
   // deterministic across re-renders.
-  const variance = Math.max(0, Math.min(10, spec.variance ?? 5));
-  const jitter = variance / 10;
+  const jitter =
+    spec.variance === true ||
+    (typeof spec.variance === "number" && (spec.variance as number) > 0)
+      ? 1
+      : 0;
+  const cluster = Math.max(0, Math.min(10, spec.cluster ?? 0));
   const count = clampEffectCount(density * effectDensityFactor(spec, {
     a: scale.x, b: 0, c: 0, d: scale.y, e: 0, f: 0,
   }));
@@ -161,6 +183,7 @@ function effectSegmentsTransformed(
     const longEnd =
       w >= h ? Math.max(cx, w - cx) : Math.max(cy, h - cy);
     for (let i = 0; i < count; i++) {
+      if (!effectClusterKept(i, density, cluster)) continue;
       const angle =
         (i / count) * Math.PI * 2 +
         (rand(i + 1) - 0.5) * ((Math.PI * 2) / count) * jitter;
@@ -191,6 +214,7 @@ function effectSegmentsTransformed(
   // keeps existing lines in place and adds lines below.
   const spacing = h0 / density;
   for (let i = 0; i < count; i++) {
+    if (!effectClusterKept(i, density, cluster)) continue;
     const across =
       (i + 0.5) * spacing + (rand(i + 1) - 0.5) * spacing * jitter;
     const tip = w * (0.5 + rand(i + 1000) * 0.5);

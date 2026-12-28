@@ -3425,8 +3425,12 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                         <input type="range" min={10} max={200} step={2} aria-label="効果線の密度" value={activeEffect.density} onChange={(e) => updateActiveEffectLayer({ density: Number(e.target.value) })} className="w-full" style={{ height: "1.25rem", minHeight: "1.25rem", padding: 0, margin: 0 }} />
                       </div>
                       <div className="grid items-center gap-1" style={{ gridTemplateColumns: "5.5rem 1fr" }}>
-                        <span className="text-xs font-semibold">ばらつき {activeEffect.variance}</span>
-                        <input type="range" min={0} max={10} step={1} aria-label="効果線のばらつき" value={activeEffect.variance} onChange={(e) => updateActiveEffectLayer({ variance: Number(e.target.value) })} className="w-full" style={{ height: "1.25rem", minHeight: "1.25rem", padding: 0, margin: 0 }} />
+                        <span className="text-xs font-semibold">ばらつき {activeEffect.variance ? "あり" : "なし"}</span>
+                        <button type="button" aria-label="効果線のばらつき" aria-pressed={activeEffect.variance} onClick={() => updateActiveEffectLayer({ variance: !activeEffect.variance })} className="flex items-center justify-center border border-[var(--border)] px-1 text-xs font-semibold" style={{ minHeight: "1.5rem", backgroundColor: activeEffect.variance ? "var(--surface-alt)" : undefined }}>{activeEffect.variance ? "あり" : "なし"}</button>
+                      </div>
+                      <div className="grid items-center gap-1" style={{ gridTemplateColumns: "5.5rem 1fr" }}>
+                        <span className="text-xs font-semibold">まとまり {activeEffect.cluster}</span>
+                        <input type="range" min={0} max={10} step={1} aria-label="効果線のまとまり" value={activeEffect.cluster} onChange={(e) => updateActiveEffectLayer({ cluster: Number(e.target.value) })} className="w-full" style={{ height: "1.25rem", minHeight: "1.25rem", padding: 0, margin: 0 }} />
                       </div>
                       <div className="grid items-center gap-1" style={{ gridTemplateColumns: "5.5rem 1fr" }}>
                         <span className="text-xs font-semibold">太さ {activeEffect.lineWidth}px</span>

@@ -469,7 +469,10 @@ export type EffectLinesLayer = LayerBase & {
   rect: DrawBBox;
   affine: AffineMatrix;
   density?: number;
-  variance?: number;
+  // Stored as a boolean; a legacy numeric value (the
+  // short-lived 0-10 slider) reads as 0 = false, >0 = true.
+  variance?: boolean;
+  cluster?: number;
   innerRadius?: number;
   lineWidth?: number;
   color?: string;
@@ -479,7 +482,8 @@ export const DEFAULT_EFFECT_SPEC: Omit<DrawEffectSpec, "rect"> = {
   effect: "concentration",
   center: null,
   density: 60,
-  variance: 5,
+  variance: true,
+  cluster: 0,
   innerRadius: 120,
   lineWidth: 3,
   color: "#000000",
@@ -491,7 +495,13 @@ export function effectSpecOf(layer: EffectLinesLayer): DrawEffectSpec {
     rect: layer.rect,
     center: layer.center ?? null,
     density: layer.density ?? DEFAULT_EFFECT_SPEC.density,
-    variance: layer.variance ?? DEFAULT_EFFECT_SPEC.variance,
+    // Legacy numeric variance (0-10 slider) migrates to the
+    // toggle: 0 = なし, anything above = あり.
+    variance:
+      typeof layer.variance === "number"
+        ? (layer.variance as number) > 0
+        : layer.variance ?? DEFAULT_EFFECT_SPEC.variance,
+    cluster: layer.cluster ?? DEFAULT_EFFECT_SPEC.cluster,
     innerRadius: layer.innerRadius ?? DEFAULT_EFFECT_SPEC.innerRadius,
     lineWidth: layer.lineWidth ?? DEFAULT_EFFECT_SPEC.lineWidth,
     color: layer.color ?? DEFAULT_EFFECT_SPEC.color,
@@ -512,6 +522,7 @@ export function createEffectLinesLayer(
     affine: defaultLayerAffine(spec.rect),
     density: spec.density,
     variance: spec.variance,
+    cluster: spec.cluster,
     innerRadius: spec.innerRadius,
     lineWidth: spec.lineWidth,
     color: spec.color,
@@ -1245,6 +1256,8 @@ export function stripDerivableDocument(doc: MangaDocument): MangaDocument {
       if (layer.density === DEFAULT_EFFECT_SPEC.density) delete l.density;
       if (layer.variance === DEFAULT_EFFECT_SPEC.variance)
         delete l.variance;
+      if ((layer.cluster ?? DEFAULT_EFFECT_SPEC.cluster) === DEFAULT_EFFECT_SPEC.cluster)
+        delete l.cluster;
       if (layer.innerRadius === DEFAULT_EFFECT_SPEC.innerRadius)
         delete l.innerRadius;
       if (layer.lineWidth === DEFAULT_EFFECT_SPEC.lineWidth)
