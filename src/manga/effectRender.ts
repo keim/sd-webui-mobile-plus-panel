@@ -123,15 +123,22 @@ function clampEffectCount(n: number): number {
 
 // Clustering (まとまり, keim 2026-12-29): `density` lines
 // make 8 periods; density * (cluster * 0.05 / 8)
-// consecutive lines at the end of each period are thinned,
-// the rest are drawn, so the overall thinning rate stays
-// cluster * 0.05 (10 thins half: density 60 draws 30 of
-// 60, in 8 short runs). 0 thins none. Period boundaries
-// and per-period thinned counts use cumulative rounding
-// (floor(k*density/8) / round(k*total/8)) so the total
-// thinned per density block is exact even when density is
-// not divisible by 8, and small densities still thin
-// proportionally. Deterministic by line index.
+// consecutive lines per period are thinned on average, so
+// the overall thinning rate stays cluster * 0.05 (10
+// thins half: density 60 draws 30 of 60, in 8 short
+// runs). 0 thins none. The periodicity is kept, but how
+// each period clusters is blurred randomly (keim
+// 2026-12-29): per-period thinned counts vary by a
+// deterministic weight of 0.55-1.45 (allocated so the
+// block total stays exact), and the thinned run sits at
+// a random offset inside its period instead of always
+// trailing it, so kept runs merge across period
+// boundaries unevenly. Seeds include the density-block
+// index, so repetitions under an affine do not repeat
+// the same pattern. This blur is always on; the ばらつき
+// toggle only governs line-position jitter. Period
+// boundaries use cumulative flooring (floor(k*density/8))
+// so small densities still thin proportionally.
 export function effectClusterKept(
   index: number,
   density: number,
@@ -141,15 +148,69 @@ export function effectClusterKept(
   const value = Math.max(0, Math.min(10, cluster));
   const totalThinned = Math.round(block * value * 0.05);
   if (totalThinned <= 0) return true;
-  const pos = ((index % block) + block) % block;
+  const blockIndex = Math.floor(index / block);
+  const pos = index - blockIndex * block;
+  const starts: number[] = [];
+  const sizes: number[] = [];
   for (let k = 0; k < 8; k++) {
     const start = Math.floor((k * block) / 8);
-    const end = Math.floor(((k + 1) * block) / 8);
-    if (pos >= end) continue;
-    const thinned =
-      Math.round(((k + 1) * totalThinned) / 8) -
-      Math.round((k * totalThinned) / 8);
-    return pos - start < end - start - thinned;
+    starts.push(start);
+    sizes.push(Math.floor(((k + 1) * block) / 8) - start);
+  }
+  // Weighted allocation of the exact block total.
+  const weights = sizes.map((_, k) =>
+    0.55 + rand(91000 + blockIndex * 977 + k * 131) * 0.9);
+  const weightSum = weights.reduce((a, b) => a + b, 0);
+  const raw = weights.map((w) => (totalThinned * w) / weightSum);
+  const thinned = raw.map((r) => Math.floor(r));
+  let remainder = totalThinned - thinned.reduce((a, b) => a + b, 0);
+  const byFraction = raw
+    .map((r, k) => ({ k, frac: r - Math.floor(r) }))
+    .sort((a, b) => b.frac - a.frac || a.k - b.k);
+  for (const { k } of byFraction) {
+    if (remainder <= 0) break;
+    thinned[k]! += 1;
+    remainder -= 1;
+  }
+  // Keep at least one drawn line per period when the
+  // block is large enough; redistribute any excess to
+  // periods with room, heaviest weight first.
+  const caps = sizes.map((size) =>
+    Math.max(0, size - (block >= 16 ? 1 : 0)));
+  let excess = 0;
+  for (let k = 0; k < 8; k++) {
+    if (thinned[k]! > caps[k]!) {
+      excess += thinned[k]! - caps[k]!;
+      thinned[k] = caps[k]!;
+    }
+  }
+  const byWeight = weights
+    .map((w, k) => ({ k, w }))
+    .sort((a, b) => b.w - a.w || a.k - b.k);
+  while (excess > 0) {
+    let placed = false;
+    for (const { k } of byWeight) {
+      if (excess <= 0) break;
+      if (thinned[k]! < caps[k]!) {
+        thinned[k]! += 1;
+        excess -= 1;
+        placed = true;
+      }
+    }
+    if (!placed) break;
+  }
+  for (let k = 0; k < 8; k++) {
+    const start = starts[k]!;
+    const size = sizes[k]!;
+    if (pos >= start + size) continue;
+    const kept = size - thinned[k]!;
+    // Random offset of the thinned run inside the period.
+    const offset = Math.min(
+      kept,
+      Math.floor(rand(92000 + blockIndex * 977 + k * 131) * (kept + 1)),
+    );
+    const inPeriod = pos - start;
+    return inPeriod < offset || inPeriod >= offset + thinned[k]!;
   }
   return true;
 }

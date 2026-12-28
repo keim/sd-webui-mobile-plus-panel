@@ -214,31 +214,41 @@ describe("effect spacing variance toggle + clustering (keim 2026-12-29)", () => 
     expect(spread(gaps(varied))).toBeGreaterThan((Math.PI * 2) / 40 / 2);
   });
 
-  it("clustering thins consecutive runs: density is 8 periods", () => {
+  it("clustering thins consecutive runs: density is 8 periods, blurred randomly", () => {
     // まとまり10, density 60: half thinned overall (30 of
-    // 60), split into 8 short runs — each period of
-    // 60/8 lines thins its tail of 60 * (10 * 0.05 / 8).
+    // 60), split into 8 short runs. The per-period counts
+    // and run offsets blur randomly (keim 2026-12-29), so
+    // runs are uneven but the block total stays exact.
     const kept10 = Array.from({ length: 60 }, (_, i) =>
       effectClusterKept(i, 60, 10));
     expect(kept10.filter(Boolean)).toHaveLength(30);
     // Not one long run: kept and thinned alternate in
-    // every eighth of the block.
+    // every eighth of the block, and the thinned counts
+    // per period are not all equal (the blur).
+    const thinnedPerPeriod: number[] = [];
     for (let k = 0; k < 8; k++) {
       const slice = kept10.slice(
         Math.floor((k * 60) / 8), Math.floor(((k + 1) * 60) / 8));
       expect(slice.some(Boolean)).toBe(true);
       expect(slice.some((v) => !v)).toBe(true);
-      // Kept lines lead each period, thinned lines trail.
+      // Thinned lines form one consecutive run per period.
       const firstThinned = slice.indexOf(false);
-      expect(slice.slice(firstThinned).every((v) => !v)).toBe(true);
+      const lastThinned = slice.lastIndexOf(false);
+      expect(
+        slice.slice(firstThinned, lastThinned + 1).every((v) => !v),
+      ).toBe(true);
+      thinnedPerPeriod.push(slice.filter((v) => !v).length);
     }
-    // Density divisible by 8: exact per-period counts
-    // (density 64, まとまり10: period 8, 4 drawn 4 thinned).
+    expect(spread(thinnedPerPeriod)).toBeGreaterThan(0);
+    // Density divisible by 8 (density 64, まとまり10):
+    // still half overall, but periods differ from the
+    // regular 4 drawn / 4 thinned.
     const kept64 = Array.from({ length: 64 }, (_, i) =>
       effectClusterKept(i, 64, 10));
     expect(kept64.filter(Boolean)).toHaveLength(32);
-    expect(kept64.slice(0, 8)).toEqual(
-      [true, true, true, true, false, false, false, false]);
+    const thinned64 = Array.from({ length: 8 }, (_, k) =>
+      kept64.slice(k * 8, k * 8 + 8).filter((v) => !v).length);
+    expect(spread(thinned64)).toBeGreaterThan(0);
     // まとまり2, density 60: thinned = 60 * 0.1 = 6 total.
     const kept2 = Array.from({ length: 60 }, (_, i) =>
       effectClusterKept(i, 60, 2));
@@ -247,11 +257,17 @@ describe("effect spacing variance toggle + clustering (keim 2026-12-29)", () => 
     const kept8 = Array.from({ length: 8 }, (_, i) =>
       effectClusterKept(i, 8, 10));
     expect(kept8.filter(Boolean)).toHaveLength(4);
-    // 0 thins none; the pattern repeats every density lines.
+    // 0 thins none. Deterministic for the same index, but
+    // the next density block blurs differently (no exact
+    // repetition under an affine).
     expect(Array.from({ length: 120 }, (_, i) =>
       effectClusterKept(i, 60, 0)).every(Boolean)).toBe(true);
-    expect(effectClusterKept(60, 60, 10)).toBe(kept10[0]);
-    expect(effectClusterKept(119, 60, 10)).toBe(kept10[59]);
+    expect(Array.from({ length: 60 }, (_, i) =>
+      effectClusterKept(i, 60, 10))).toEqual(kept10);
+    const nextBlock = Array.from({ length: 60 }, (_, i) =>
+      effectClusterKept(60 + i, 60, 10));
+    expect(nextBlock.filter(Boolean)).toHaveLength(30);
+    expect(nextBlock).not.toEqual(kept10);
   });
 
   it("clustering applies to both speed and concentration segments", () => {
