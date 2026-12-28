@@ -1170,6 +1170,12 @@ export function stripDerivableDocument(doc: MangaDocument): MangaDocument {
       // align is fixed left and not a parameter (keim
       // 2026-12-28); never store a legacy value.
       delete (layer.params as Record<string, unknown>).align;
+      // 文字位置 offset 0 = default position (keim
+      // 2026-12-28); omitted stored.
+      if (!layer.params.offsetX)
+        delete (layer.params as Record<string, unknown>).offsetX;
+      if (!layer.params.offsetY)
+        delete (layer.params as Record<string, unknown>).offsetY;
       if (layer.balloon == null) delete l.balloon;
       else {
         if (layer.balloon.tail == null)

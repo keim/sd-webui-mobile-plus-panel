@@ -50,12 +50,18 @@ export function textBitmapBBox(spec: DrawTextSpec): DrawBBox {
     params.writingMode === "vertical-rl"
       ? Math.max(0, ...lines.map((l) => [...l].length)) * params.fontSize
       : lines.length * advance;
-  const cx = (r.minX + r.maxX) / 2;
-  const cy = (r.minY + r.maxY) / 2;
+  const cx = (r.minX + r.maxX) / 2 + (params.offsetX ?? 0);
+  const cy = (r.minY + r.maxY) / 2 + (params.offsetY ?? 0);
   minX = Math.min(minX, cx - blockW / 2 - 2);
   maxX = Math.max(maxX, cx + blockW / 2 + 2);
   minY = Math.min(minY, cy - blockH / 2 - 2);
   maxY = Math.max(maxY, cy + blockH / 2 + 2);
+  // The lettering start edge also rides on the offset
+  // (left/top fixed): cover the shifted block fully.
+  minX = Math.min(minX, r.minX + (params.offsetX ?? 0) - 2);
+  minY = Math.min(minY, r.minY + (params.offsetY ?? 0) - 2);
+  maxX = Math.max(maxX, r.minX + (params.offsetX ?? 0) + blockW + 2);
+  maxY = Math.max(maxY, r.minY + (params.offsetY ?? 0) + blockH + 2);
   // Outline band extent (keim 2026-12-27): outside extends
   // the full width past the shape, center half of it.
   const outline = spec.outline;
@@ -257,15 +263,17 @@ function drawText(ctx: CanvasRenderingContext2D, spec: DrawTextSpec): void {
   // lines start at the rect's left edge; vertical columns
   // start at the top. The block itself stays centered in
   // the rect on the cross axis.
+  const ox = params.offsetX ?? 0;
+  const oy = params.offsetY ?? 0;
   if (params.writingMode === "vertical-rl") {
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     const blockW = lines.length * advance;
-    let colX = (rect.minX + rect.maxX) / 2 + blockW / 2 - advance / 2;
+    let colX = (rect.minX + rect.maxX) / 2 + blockW / 2 - advance / 2 + ox;
     for (const line of lines) {
       const chars = [...line];
       chars.forEach((ch, i) => {
-        const y = rect.minY + params.fontSize / 2 + i * params.fontSize;
+        const y = rect.minY + params.fontSize / 2 + i * params.fontSize + oy;
         ctx.fillText(ch, colX, y);
       });
       colX -= advance;
@@ -274,9 +282,9 @@ function drawText(ctx: CanvasRenderingContext2D, spec: DrawTextSpec): void {
     ctx.textBaseline = "middle";
     ctx.textAlign = "left";
     const blockH = lines.length * advance;
-    let y = (rect.minY + rect.maxY) / 2 - blockH / 2 + advance / 2;
+    let y = (rect.minY + rect.maxY) / 2 - blockH / 2 + advance / 2 + oy;
     for (const line of lines) {
-      ctx.fillText(line, rect.minX, y);
+      ctx.fillText(line, rect.minX + ox, y);
       y += advance;
     }
   }

@@ -50,6 +50,18 @@ describe("textBitmapBBox", () => {
   });
 });
 
+describe("text offset (keim 2026-12-28)", () => {
+  it("bitmap bbox covers lettering shifted from the balloon", () => {
+    const spec: DrawTextSpec = {
+      ...base,
+      params: { ...base.params, offsetX: 300, offsetY: -200 },
+    };
+    const bb = textBitmapBBox(spec);
+    expect(bb.maxX).toBeGreaterThan(700);
+    expect(bb.minY).toBeLessThan(100);
+  });
+});
+
 describe("expandStoredDocument", () => {
   it("stored layer without variant reads as balloon; text variant drops background", () => {
     const ids = (p: string) => `${p}-x`;

@@ -121,7 +121,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
   const [imageGridOpen, setImageGridOpen] = useState(false);
   const [serverSaving, setServerSaving] = useState(false);
   const [textColorTarget, setTextColorTarget] = useState<
-    "text" | "stroke" | "balloon" | null
+    "text" | "stroke" | "balloon" | "balloonLine" | null
   >(null);
   // Stamp layer (keim 2026-12-28): color popup target and
   // the pattern list for the 2x5 pattern popup.
@@ -790,7 +790,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
       className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 disabled:opacity-50"
       style={{ minHeight: "3.25rem" }}
     >
-      <span className="text-xs font-semibold leading-none">{label}</span>
+      <span className="whitespace-nowrap font-semibold leading-none" style={{ fontSize: label.length > 5 ? "0.65rem" : "0.75rem" }}>{label}</span>
       {opts?.swatch ? (
         <span
           aria-hidden="true"
@@ -850,9 +850,9 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
     );
   const sizeCell = () =>
     layerCell(
-      "サイズ",
+      "フォントサイズ",
       `${activeText?.params.fontSize ?? 0}px`,
-      "テキストのサイズ",
+      "フォントサイズ",
       () => toggleLayerCellPopup("size"),
       { pressed: layerCellPopup === "size" },
     );
@@ -3109,17 +3109,35 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                   </div>
                 )}
                 {layerCellPopup === "size" && activeText && (
-                  <div className="absolute z-30 border border-[var(--border)] bg-[var(--surface)] px-2 py-1" role="group" aria-label="サイズの調整" style={{ bottom: "11.25rem", left: 0, width: "calc(100% * 5 / 6)" }}>
-                    <div className="grid items-center gap-1" style={{ gridTemplateColumns: "5.5rem 1fr" }}>
-                      <span className="text-xs font-semibold">サイズ {activeText.params.fontSize}px</span>
-                      <input
-                        type="range" min={0} max={fontSizeStopsOf(activeText.variant).length - 1} step={1}
-                        aria-label="テキストの文字サイズ"
-                        value={fontSizeStopIndex(fontSizeStopsOf(activeText.variant), activeText.params.fontSize)}
-                        onChange={(e) => updateActiveTextLayer({ params: { ...activeText.params, fontSize: fontSizeStopsOf(activeText.variant)[Number(e.target.value)] as number } })}
-                        className="w-full"
-                        style={{ height: "1.25rem", minHeight: "1.25rem", padding: 0, margin: 0 }}
-                      />
+                  <div className="absolute z-30 border border-[var(--border)] bg-[var(--surface)] px-2 py-1" role="group" aria-label="フォントサイズの調整" style={{ bottom: "11.25rem", left: 0, width: "calc(100% * 5 / 6)" }}>
+                    <div className="grid gap-1">
+                      <div className="grid items-center gap-1" style={{ gridTemplateColumns: "7rem 1fr" }}>
+                        <span className="text-xs font-semibold">フォントサイズ {activeText.params.fontSize}px</span>
+                        <input
+                          type="range" min={0} max={fontSizeStopsOf(activeText.variant).length - 1} step={1}
+                          aria-label="テキストの文字サイズ"
+                          value={fontSizeStopIndex(fontSizeStopsOf(activeText.variant), activeText.params.fontSize)}
+                          onChange={(e) => updateActiveTextLayer({ params: { ...activeText.params, fontSize: fontSizeStopsOf(activeText.variant)[Number(e.target.value)] as number } })}
+                          className="w-full"
+                          style={{ height: "1.25rem", minHeight: "1.25rem", padding: 0, margin: 0 }}
+                        />
+                      </div>
+                      {/* フキダシ太さ (keim 2026-12-28): balloon
+                          outline width 0-20px; 0 = no outline. */}
+                      {activeText.variant !== "text" && (
+                        <div className="grid items-center gap-1" style={{ gridTemplateColumns: "7rem 1fr" }}>
+                          <span className="text-xs font-semibold">フキダシ太さ {activeText.outline?.width ?? 0}px</span>
+                          <input
+                            type="range" min={0} max={20} step={1}
+                            aria-label="フキダシ太さ"
+                            disabled={!activeText.balloon}
+                            value={activeText.outline?.width ?? 0}
+                            onChange={(e) => { const w = Number(e.target.value); updateActiveTextLayer({ outline: w > 0 ? { ...(activeText.outline ?? DEFAULT_BALLOON_OUTLINE_EFFECT), enabled: true, width: w } : null }); }}
+                            className="w-full"
+                            style={{ height: "1.25rem", minHeight: "1.25rem", padding: 0, margin: 0 }}
+                          />
+                        </div>
+                      )}
                     </div>
                   </div>
                 )}
@@ -3198,19 +3216,63 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                         onChange={(e) => updateActiveTextLayer({ params: { ...activeText.params, text: e.target.value } })}
                         className="w-full border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-sm text-[var(--text)]"
                       />
-                      {/* Balloon color (keim 2026-12-27), default
-                          white; disabled with no balloon. */}
-                      <button type="button" aria-label="吹き出し色" aria-expanded={textColorTarget === "balloon"} disabled={!activeText.balloon} onClick={() => setTextColorTarget((v) => (v === "balloon" ? null : "balloon"))} className="flex items-center justify-center gap-1 border border-[var(--border)] px-1 text-xs font-semibold disabled:opacity-50" style={{ minHeight: "2.25rem" }}>
-                        吹き出し色
-                        <span aria-hidden="true" className="block h-5 w-8 border border-[var(--border)]" style={{ backgroundColor: activeText.balloon?.fill ?? "#ffffff" }} />
-                      </button>
-                      {textColorTarget === "balloon" && activeText.balloon && (
+                      {/* 文字色 / フキダシ色 / フキダシ線色
+                          (keim 2026-12-28): three columns under
+                          the text input. */}
+                      <div className="grid grid-cols-3 gap-1">
+                        <button type="button" aria-label="文字色" aria-expanded={textColorTarget === "text"} onClick={() => setTextColorTarget((v) => (v === "text" ? null : "text"))} className="flex items-center justify-center gap-1 whitespace-nowrap border border-[var(--border)] px-1 text-[11px] font-semibold" style={{ minHeight: "2.25rem" }}>
+                          文字色
+                          <span aria-hidden="true" className="block h-5 w-6 border border-[var(--border)]" style={{ backgroundColor: activeText.params.color }} />
+                        </button>
+                        <button type="button" aria-label="フキダシ色" aria-expanded={textColorTarget === "balloon"} disabled={!activeText.balloon} onClick={() => setTextColorTarget((v) => (v === "balloon" ? null : "balloon"))} className="flex items-center justify-center gap-1 whitespace-nowrap border border-[var(--border)] px-1 text-[11px] font-semibold disabled:opacity-50" style={{ minHeight: "2.25rem" }}>
+                          フキダシ色
+                          <span aria-hidden="true" className="block h-5 w-6 border border-[var(--border)]" style={{ backgroundColor: activeText.balloon?.fill ?? "#ffffff" }} />
+                        </button>
+                        <button type="button" aria-label="フキダシ線色" aria-expanded={textColorTarget === "balloonLine"} disabled={!activeText.balloon} onClick={() => setTextColorTarget((v) => (v === "balloonLine" ? null : "balloonLine"))} className="flex items-center justify-center gap-1 whitespace-nowrap border border-[var(--border)] px-1 text-[11px] font-semibold disabled:opacity-50" style={{ minHeight: "2.25rem" }}>
+                          フキダシ線色
+                          <span aria-hidden="true" className="block h-5 w-6 border border-[var(--border)]" style={{ backgroundColor: activeText.outline?.color ?? DEFAULT_BALLOON_OUTLINE_EFFECT.color }} />
+                        </button>
+                      </div>
+                      {(textColorTarget === "text" || textColorTarget === "balloon" || textColorTarget === "balloonLine") && (
                         <HexColorPicker
-                          color={activeText.balloon.fill}
-                          onChange={(color) => { const b = activeText.balloon; if (b) updateActiveTextLayer({ balloon: { shape: b.shape, tail: b.tail, fill: color } }); }}
+                          color={textColorTarget === "text" ? activeText.params.color : textColorTarget === "balloon" ? (activeText.balloon?.fill ?? "#ffffff") : (activeText.outline?.color ?? DEFAULT_BALLOON_OUTLINE_EFFECT.color)}
+                          onChange={(color) => {
+                            if (textColorTarget === "text") {
+                              updateActiveTextLayer({ params: { ...activeText.params, color } });
+                            } else if (textColorTarget === "balloon") {
+                              const b = activeText.balloon;
+                              if (b) updateActiveTextLayer({ balloon: { shape: b.shape, tail: b.tail, fill: color } });
+                            } else {
+                              updateActiveTextLayer({ outline: { ...(activeText.outline ?? DEFAULT_BALLOON_OUTLINE_EFFECT), color } });
+                            }
+                          }}
                           style={{ width: "100%", height: 140 }}
                         />
                       )}
+                      {/* 文字位置 (keim 2026-12-28): lettering
+                          offset relative to the balloon. */}
+                      <div className="grid items-center gap-1" style={{ gridTemplateColumns: "7rem 1fr" }}>
+                        <span className="text-xs font-semibold">文字位置X {activeText.params.offsetX ?? 0}px</span>
+                        <input
+                          type="range" min={-200} max={200} step={2}
+                          aria-label="文字位置X"
+                          value={activeText.params.offsetX ?? 0}
+                          onChange={(e) => updateActiveTextLayer({ params: { ...activeText.params, offsetX: Number(e.target.value) } })}
+                          className="w-full"
+                          style={{ height: "1.25rem", minHeight: "1.25rem", padding: 0, margin: 0 }}
+                        />
+                      </div>
+                      <div className="grid items-center gap-1" style={{ gridTemplateColumns: "7rem 1fr" }}>
+                        <span className="text-xs font-semibold">文字位置Y {activeText.params.offsetY ?? 0}px</span>
+                        <input
+                          type="range" min={-200} max={200} step={2}
+                          aria-label="文字位置Y"
+                          value={activeText.params.offsetY ?? 0}
+                          onChange={(e) => updateActiveTextLayer({ params: { ...activeText.params, offsetY: Number(e.target.value) } })}
+                          className="w-full"
+                          style={{ height: "1.25rem", minHeight: "1.25rem", padding: 0, margin: 0 }}
+                        />
+                      </div>
                     </div>
                   </div>
                 )}

@@ -51,6 +51,11 @@ export type TextLayerParams = {
   // parameter; rendering is always left (vertical: top).
   color: string;
   fontFamily: string;
+  // 文字位置 (keim 2026-12-28): lettering offset in page px
+  // relative to its default position inside the balloon
+  // rect. Absent / 0 = default position (omitted stored).
+  offsetX?: number;
+  offsetY?: number;
   lineHeight: number;
   fontWeight: number;
 };
