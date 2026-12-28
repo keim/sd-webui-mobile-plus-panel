@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { balloonItemFromPress, balloonLobes, lobeIndexAt, lobeParams, tailFromDrag, textBitmapBBox, textBlockBBox, textScaleDrag } from "./textRender";
+import { balloonItemFromPress, balloonLobeMoved, balloonLobeResized, balloonLobes, lobeIndexAt, lobeParams, tailFromDrag, textBitmapBBox, textBlockBBox, textScaleDrag } from "./textRender";
 import {
   affineApply,
   affineCompose,
@@ -302,5 +302,50 @@ describe("per-lobe lettering + add balloon (keim 2026-12-28)", () => {
     expect(sl.extraBalloons![0]!.params?.offsetX).toBe(10);
     const back = expandStoredDocument(stripped).pages[0]!.panels[0]!.layers[0] as typeof layer;
     expect(back.extraBalloons![0]!.params?.text).toBe("追加");
+  });
+});
+
+describe("independent lobe move / resize (keim 2026-12-28)", () => {
+  const multi: DrawTextSpec = {
+    ...base,
+    balloon: { shape: "normal", fill: "#ffffff",
+      tail: { x: 700, y: 650, base: { x: 500, y: 350 }, baseWidth: 24 } },
+    extraBalloons: [
+      { shape: "normal", tail: null, fill: "#ffffff",
+        rect: { minX: 550, minY: 400, maxX: 750, maxY: 650 },
+        params: { ...DEFAULT_BALLOON_PARAMS, text: "追加" } },
+    ],
+  };
+  it("move translates only that lobe, tail follows", () => {
+    const moved = balloonLobeMoved(multi, 0, 30, -20);
+    expect(moved.rect).toEqual(multi.rect);
+    expect(moved.extraBalloons![0]!.rect).toEqual(
+      { minX: 580, minY: 380, maxX: 780, maxY: 630 });
+    const movedPrimary = balloonLobeMoved(multi, -1, 10, 20);
+    expect(movedPrimary.rect).toEqual(
+      { minX: 410, minY: 220, maxX: 610, maxY: 520 });
+    expect(movedPrimary.balloon?.tail).toEqual(
+      { x: 710, y: 670, base: { x: 510, y: 370 }, baseWidth: 24 });
+    expect(movedPrimary.extraBalloons![0]!.rect).toEqual(multi.extraBalloons![0]!.rect);
+  });
+  it("vertex resize keeps opposite vertex fixed, no rotation", () => {
+    // SE vertex of primary 200x300 -> point (700,650):
+    // rect 300x450, NW fixed.
+    const resized = balloonLobeResized(multi, -1, 2, { x: 700, y: 650 });
+    expect(resized.rect).toEqual(
+      { minX: 400, minY: 200, maxX: 700, maxY: 650 });
+    // Tail maps proportionally: tip (700,650) is at
+    // (1.5, 1.5) of the old rect -> (850, 875); base center
+    // stays center; baseWidth scales by mean axis scale.
+    expect(resized.balloon?.tail?.x).toBeCloseTo(850);
+    expect(resized.balloon?.tail?.y).toBeCloseTo(875);
+    expect(resized.balloon?.tail?.base).toEqual({ x: 550, y: 425 });
+    expect(resized.balloon?.tail?.baseWidth).toBeCloseTo(36);
+    expect(resized.extraBalloons![0]!.rect).toEqual(multi.extraBalloons![0]!.rect);
+  });
+  it("resize clamps at 40px per side", () => {
+    const shrunk = balloonLobeResized(multi, 0, 0, { x: 900, y: 900 });
+    expect(shrunk.extraBalloons![0]!.rect).toEqual(
+      { minX: 710, minY: 610, maxX: 750, maxY: 650 });
   });
 });

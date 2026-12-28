@@ -99,7 +99,8 @@ export type ProcessState = {
   drawTextEditOpen: boolean;
   setDrawTextEditOpen: Setter<boolean>;
   // Balloon-layer draw tool (keim 2026-12-28): フキダシ
-  // (move / scale / rotate + tap text edit) / テキスト
+  // (per-balloon move / bbox-vertex resize, no rotation)
+  // / テキスト
   // (drag moves the lettering inside the balloon) /
   // しっぽ (drag from inside the balloon adds a tail).
   drawBalloonTool: "balloon" | "text" | "tail";

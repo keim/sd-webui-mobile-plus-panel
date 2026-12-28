@@ -460,6 +460,99 @@ export function balloonItemFromPress(
   };
 }
 
+// Independent lobe move / resize (keim 2026-12-28): the
+// フキダシ draw tool drags each balloon on its own —
+// inside drag moves that lobe, a bbox-vertex drag resizes
+// it with the opposite vertex fixed. No rotation: rects
+// stay axis-aligned in spec coordinates (an existing layer
+// rotation rides on the cutout affine and is preserved).
+// The tail follows its lobe: translated on move, mapped
+// proportionally through the rect change on resize.
+function withLobe(
+  spec: DrawTextSpec,
+  lobeIndex: number,
+  lobe: BalloonItem,
+): DrawTextSpec {
+  if (lobeIndex < 0) {
+    const { rect, params: _params, ...balloon } = lobe;
+    return { ...spec, rect, balloon };
+  }
+  return {
+    ...spec,
+    extraBalloons: (spec.extraBalloons ?? []).map((b, i) =>
+      i === lobeIndex ? lobe : b,
+    ),
+  };
+}
+
+export function balloonLobeMoved(
+  spec: DrawTextSpec,
+  lobeIndex: number,
+  dx: number,
+  dy: number,
+): DrawTextSpec {
+  const lobe = balloonLobes(spec)[lobeIndex + 1];
+  if (!lobe) return spec;
+  const tail = lobe.tail
+    ? {
+        ...lobe.tail,
+        x: lobe.tail.x + dx,
+        y: lobe.tail.y + dy,
+        base: lobe.tail.base
+          ? { x: lobe.tail.base.x + dx, y: lobe.tail.base.y + dy }
+          : undefined,
+      }
+    : null;
+  return withLobe(spec, lobeIndex, {
+    ...lobe,
+    rect: {
+      minX: lobe.rect.minX + dx,
+      minY: lobe.rect.minY + dy,
+      maxX: lobe.rect.maxX + dx,
+      maxY: lobe.rect.maxY + dy,
+    },
+    tail,
+  });
+}
+
+// corner: 0 = NW, 1 = NE, 2 = SE, 3 = SW (bbox vertices).
+// The dragged vertex follows `point`, the opposite vertex
+// stays fixed, and neither side goes under 40px.
+export function balloonLobeResized(
+  spec: DrawTextSpec,
+  lobeIndex: number,
+  corner: number,
+  point: { x: number; y: number },
+): DrawTextSpec {
+  const lobe = balloonLobes(spec)[lobeIndex + 1];
+  if (!lobe) return spec;
+  const r = lobe.rect;
+  const rect: DrawBBox = { ...r };
+  if (corner === 0 || corner === 3)
+    rect.minX = Math.min(point.x, r.maxX - 40);
+  else rect.maxX = Math.max(point.x, r.minX + 40);
+  if (corner === 0 || corner === 1)
+    rect.minY = Math.min(point.y, r.maxY - 40);
+  else rect.maxY = Math.max(point.y, r.minY + 40);
+  const sx = (rect.maxX - rect.minX) / Math.max(1, r.maxX - r.minX);
+  const sy = (rect.maxY - rect.minY) / Math.max(1, r.maxY - r.minY);
+  const map = (p: { x: number; y: number }) => ({
+    x: rect.minX + (p.x - r.minX) * sx,
+    y: rect.minY + (p.y - r.minY) * sy,
+  });
+  const tail = lobe.tail
+    ? {
+        ...map(lobe.tail),
+        base: lobe.tail.base ? map(lobe.tail.base) : undefined,
+        baseWidth:
+          lobe.tail.baseWidth != null
+            ? lobe.tail.baseWidth * ((sx + sy) / 2)
+            : undefined,
+      }
+    : null;
+  return withLobe(spec, lobeIndex, { ...lobe, rect, tail });
+}
+
 // One lobe's tail path: a triangle from inside the balloon
 // toward the tip. Filled as its own path (see above).
 function balloonTailPath(

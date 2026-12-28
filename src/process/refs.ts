@@ -169,6 +169,24 @@ export const balloonTailDragRef: { current: {
   } | null } = {
   current: null,
 };
+// Balloon draw フキダシ tool lobe drag (keim 2026-12-28):
+// inside a lobe moves that lobe alone; a bbox-vertex grab
+// resizes it (opposite vertex fixed, no rotation). spec0
+// restores on cancel / pinch. A tap (never armed) on a
+// move drag opens that lobe's text edit.
+export const balloonLobeDragRef: { current: {
+    pointerId: number;
+    startCanvas: { x: number; y: number };
+    startSpec: { x: number; y: number };
+    lobeIndex: number;
+    mode: "move" | "resize";
+    // Bbox vertex for resize: 0 NW, 1 NE, 2 SE, 3 SW.
+    corner: number;
+    spec0: import("../geometry").DrawTextSpec;
+    active: boolean;
+  } | null } = {
+  current: null,
+};
 export const cropPointDragRef: { current: {
     pointerId: number;
     index: number;
