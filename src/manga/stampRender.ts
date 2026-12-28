@@ -29,8 +29,15 @@ import { outlineBandRGBA, signedDistanceField } from "../outline";
 // ensureStampPattern first; a paint that finds the pattern
 // unloaded kicks the load off and draws nothing this time.
 const patternViews = new Map<string, StampPatternView>();
+// Image caches key by resolved URL, not patternId: an
+// archive-materialized copy shares the patternId with the
+// global pattern but is a different file (keim 2026-12-28).
 const patternImages = new Map<string, HTMLImageElement>();
 const patternLoading = new Map<string, Promise<HTMLImageElement | null>>();
+
+function patternKey(patternId: string, patternUrl?: string | null): string {
+  return patternUrl ?? stampPatternUrlOf(patternId);
+}
 let patternListPromise: Promise<StampPatternView[]> | null = null;
 
 export function stampPatternUrlOf(patternId: string): string {
@@ -74,14 +81,17 @@ export async function deleteStampPatterns(
   const res = await api.deleteStampPatterns({ ids });
   if (res.ok) {
     for (const id of ids) {
+      const url = stampPatternUrlOf(id);
       patternViews.delete(id);
-      patternImages.delete(id);
-      patternLoading.delete(id);
+      // Only the global copy's caches go; archive copies
+      // (different URL) stay paintable (keim 2026-12-28).
+      patternImages.delete(url);
+      patternLoading.delete(url);
       for (const key of [...tintCache.keys()]) {
-        if (key.startsWith(`${id}|`)) tintCache.delete(key);
+        if (key.startsWith(`${url}|`)) tintCache.delete(key);
       }
       for (const key of [...renderCache.keys()]) {
-        if (key.startsWith(`["${id}",`)) renderCache.delete(key);
+        if (key.startsWith(`["${url}",`)) renderCache.delete(key);
       }
     }
     patternListPromise = null;
@@ -91,37 +101,44 @@ export async function deleteStampPatterns(
 
 export function ensureStampPatternImage(
   patternId: string,
+  patternUrl?: string | null,
 ): Promise<HTMLImageElement | null> {
-  const loaded = patternImages.get(patternId);
+  const key = patternKey(patternId, patternUrl);
+  const loaded = patternImages.get(key);
   if (loaded) return Promise.resolve(loaded);
-  const pending = patternLoading.get(patternId);
+  const pending = patternLoading.get(key);
   if (pending) return pending;
   const promise = (async () => {
     // Resolve the URL through the registry first (the mock
     // serves blob URLs; the real backend files/stamps/).
-    if (!patternViews.has(patternId)) await listStampPatterns();
-    const url = stampPatternUrlOf(patternId);
+    // An explicit patternUrl is an archive copy and needs
+    // no registry lookup.
+    if (!patternUrl && !patternViews.has(patternId)) {
+      await listStampPatterns();
+    }
+    const url = patternKey(patternId, patternUrl);
     const img = new Image();
     img.src = url;
     try {
       await img.decode();
     } catch {
-      patternLoading.delete(patternId);
+      patternLoading.delete(url);
       return null;
     }
-    patternImages.set(patternId, img);
-    patternLoading.delete(patternId);
+    patternImages.set(url, img);
+    patternLoading.delete(url);
     return img;
   })();
-  patternLoading.set(patternId, promise);
+  patternLoading.set(key, promise);
   return promise;
 }
 
 export function stampPatternImage(
   patternId: string,
+  patternUrl?: string | null,
 ): HTMLImageElement | null {
-  const img = patternImages.get(patternId);
-  if (!img) void ensureStampPatternImage(patternId);
+  const img = patternImages.get(patternKey(patternId, patternUrl));
+  if (!img) void ensureStampPatternImage(patternId, patternUrl);
   return img ?? null;
 }
 
@@ -133,10 +150,10 @@ const tintCache = new Map<string, HTMLCanvasElement>();
 
 function tintedPattern(
   img: HTMLImageElement,
-  patternId: string,
+  patternKeyValue: string,
   color: string,
 ): HTMLCanvasElement {
-  const key = `${patternId}|${color}`;
+  const key = `${patternKeyValue}|${color}`;
   const cached = tintCache.get(key);
   if (cached) return cached;
   const c = document.createElement("canvas");
@@ -171,10 +188,11 @@ type StampRender = {
 const renderCache = new Map<string, StampRender>();
 
 function renderStamp(spec: DrawStampSpec): StampRender | null {
-  const img = stampPatternImage(spec.patternId);
+  const img = stampPatternImage(spec.patternId, spec.patternUrl);
   if (!img || spec.placements.length === 0) return null;
   const key = JSON.stringify([
-    spec.patternId, spec.color, spec.outlineColor,
+    patternKey(spec.patternId, spec.patternUrl),
+    spec.color, spec.outlineColor,
     spec.outlineWidth, spec.placements,
   ]);
   const cached = renderCache.get(key);
@@ -191,7 +209,8 @@ function renderStamp(spec: DrawStampSpec): StampRender | null {
   subject.height = h;
   const sctx = subject.getContext("2d");
   if (!sctx) return null;
-  const tinted = tintedPattern(img, spec.patternId, spec.color);
+  const tinted = tintedPattern(
+    img, patternKey(spec.patternId, spec.patternUrl), spec.color);
   for (const m of spec.placements) {
     sctx.save();
     sctx.transform(m.a, m.b, m.c, m.d, m.e - x, m.f - y);

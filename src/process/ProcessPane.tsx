@@ -75,6 +75,10 @@ export type ProcessPaneCtx = {
   // frame. The quadrilateral frame model itself (vertices,
   // bbox, clip, logical size, capacity, write-back) stays.
   mangaEdit: object | null;
+  // Archived stamp patterns of the manga page being
+  // edited (keim 2026-12-28), shown above the global
+  // patterns in the stamp selection popup.
+  archivedStampPatterns: StampPatternView[];
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   editorSource: any;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -130,6 +134,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
     createEditedJob,
     editorCanSaveEdited,
     mangaEdit,
+    archivedStampPatterns,
     editorSource,
     estimateDepth,
     imageNamePlate,
@@ -485,6 +490,93 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
       void listStampPatterns().then(setStampPatterns);
     }
   }, [layerCellPopup, drawStampPatternOpen]);
+
+  // Stamp pattern selection (keim 2026-12-28): archived
+  // stamp copies of the current manga page on the upper
+  // row(s), separated from the global files/stamps/
+  // patterns below. Labels appear only when archived
+  // stamps exist, keeping the plain 2x5 grid otherwise.
+  const renderStampPatternPopup = (onPicked?: () => void) => {
+    if (!activeStamp) return null;
+    const cell = (pattern: StampPatternView, archived: boolean) => {
+      const selected = archived
+        ? activeStamp.patternFile === pattern.patternFile
+        : !activeStamp.patternFile &&
+          activeStamp.patternId === pattern.id;
+      return (
+        <button
+          key={`${archived ? "archived" : "global"}-${pattern.patternFile ?? pattern.id}`}
+          type="button"
+          aria-label={`${archived ? "アーカイブスタンプ" : "スタンプパターン"} ${pattern.name}`}
+          aria-pressed={selected}
+          onClick={() => {
+            void selectStampPattern(pattern);
+            onPicked?.();
+          }}
+          className="flex items-center justify-center p-1"
+          style={{
+            minHeight: "3.25rem",
+            backgroundColor: "#000000",
+            outline: selected ? "3px solid var(--accent)" : undefined,
+            outlineOffset: "-3px",
+          }}
+        >
+          <img src={pattern.imageUrl} alt="" draggable={false} style={{ width: "2.5rem", height: "2.5rem", objectFit: "contain" }} />
+        </button>
+      );
+    };
+    const sectionLabel = (text: string) => (
+      <div className="px-0.5 pb-0.5 text-[10px] font-semibold text-[var(--dim)]">
+        {text}
+      </div>
+    );
+    return (
+      <div style={{ maxHeight: "40vh", overflowY: "auto" }}>
+        {archivedStampPatterns.length > 0 && (
+          <>
+            {sectionLabel("アーカイブ")}
+            <div className="grid grid-cols-5 gap-1">
+              {archivedStampPatterns.map((pattern) => cell(pattern, true))}
+            </div>
+            {sectionLabel("グローバル")}
+          </>
+        )}
+        <div className="grid grid-cols-5 gap-1">
+          {stampPatterns.map((pattern) => cell(pattern, false))}
+          <button
+            type="button"
+            aria-label="スタンプパターンをアップロード"
+            onClick={() => stampUploadRef.current?.click()}
+            className="flex flex-col items-center justify-center gap-0.5 p-1 text-[10px] font-semibold text-white"
+            style={{ minHeight: "3.25rem", backgroundColor: "#000000" }}
+          >
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 16V4M6 10l6-6 6 6M4 20h16" /></svg>
+            upload
+          </button>
+        </div>
+        <input
+          ref={stampUploadRef}
+          type="file"
+          aria-label="スタンプパターンの画像"
+          className="hidden"
+          onChange={(e) => {
+            const file = e.target.files?.[0];
+            e.target.value = "";
+            if (!file) return;
+            void (async () => {
+              const { dataBase64 } = await fileToBase64(file);
+              const pattern = await uploadStampPattern(dataBase64, file.name);
+              if (pattern) {
+                setStampPatterns(await listStampPatterns(true));
+                await selectStampPattern(pattern);
+                onPicked?.();
+              }
+            })();
+          }}
+        />
+      </div>
+    );
+  };
   const closeLayerPopups = () => {
     setBlendPopupOpen(false);
     setAlphaPopupOpen(false);
@@ -1571,59 +1663,9 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                   aria-label="スタンプパターンの選択"
                   style={{ bottom: "8rem" }}
                 >
-                  <div className="grid grid-cols-5 gap-1" style={{ maxHeight: "40vh", overflowY: "auto" }}>
-                    {stampPatterns.map((pattern) => (
-                      <button
-                        key={pattern.id}
-                        type="button"
-                        aria-label={`スタンプパターン ${pattern.name}`}
-                        aria-pressed={activeStamp.patternId === pattern.id}
-                        onClick={() => {
-                          void selectStampPattern(pattern);
-                          setDrawStampPatternOpen(false);
-                        }}
-                        className="flex items-center justify-center p-1"
-                        style={{
-                          minHeight: "3.25rem",
-                          backgroundColor: "#000000",
-                          outline: activeStamp.patternId === pattern.id ? "3px solid var(--accent)" : undefined,
-                          outlineOffset: "-3px",
-                        }}
-                      >
-                        <img src={pattern.imageUrl} alt="" draggable={false} style={{ width: "2.5rem", height: "2.5rem", objectFit: "contain" }} />
-                      </button>
-                    ))}
-                    <button
-                      type="button"
-                      aria-label="スタンプパターンをアップロード"
-                      onClick={() => stampUploadRef.current?.click()}
-                      className="flex flex-col items-center justify-center gap-0.5 p-1 text-[10px] font-semibold text-white"
-                      style={{ minHeight: "3.25rem", backgroundColor: "#000000" }}
-                    >
-                      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 16V4M6 10l6-6 6 6M4 20h16" /></svg>
-                      upload
-                    </button>
-                  </div>
-                  <input
-                    ref={stampUploadRef}
-                    type="file"
-                    aria-label="スタンプパターンの画像"
-                    className="hidden"
-                    onChange={(e) => {
-                      const file = e.target.files?.[0];
-                      e.target.value = "";
-                      if (!file) return;
-                      void (async () => {
-                        const { dataBase64 } = await fileToBase64(file);
-                        const pattern = await uploadStampPattern(dataBase64, file.name);
-                        if (pattern) {
-                          setStampPatterns(await listStampPatterns(true));
-                          await selectStampPattern(pattern);
-                          setDrawStampPatternOpen(false);
-                        }
-                      })();
-                    }}
-                  />
+                  {renderStampPatternPopup(() =>
+                    setDrawStampPatternOpen(false),
+                  )}
                 </div>
               )}
               {drawOpen && drawTypeOpen && !activeStamp && (
@@ -3055,55 +3097,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                 )}
                 {layerCellPopup === "stampPattern" && activeStamp && (
                   <div className="absolute z-30 border border-[var(--border)] bg-[var(--surface)] px-2 py-1" role="group" aria-label="スタンプパターンの選択" style={{ bottom: "11.25rem", left: 0, width: "calc(100% * 5 / 6)" }}>
-                    <div className="grid grid-cols-5 gap-1" style={{ maxHeight: "40vh", overflowY: "auto" }}>
-                      {stampPatterns.map((pattern) => (
-                        <button
-                          key={pattern.id}
-                          type="button"
-                          aria-label={`スタンプパターン ${pattern.name}`}
-                          aria-pressed={activeStamp.patternId === pattern.id}
-                          onClick={() => void selectStampPattern(pattern)}
-                          className="flex items-center justify-center p-1"
-                          style={{
-                            minHeight: "3.25rem",
-                            backgroundColor: "#000000",
-                            outline: activeStamp.patternId === pattern.id ? "3px solid var(--accent)" : undefined,
-                            outlineOffset: "-3px",
-                          }}
-                        >
-                          <img src={pattern.imageUrl} alt="" draggable={false} style={{ width: "2.5rem", height: "2.5rem", objectFit: "contain" }} />
-                        </button>
-                      ))}
-                      <button
-                        type="button"
-                        aria-label="スタンプパターンをアップロード"
-                        onClick={() => stampUploadRef.current?.click()}
-                        className="flex flex-col items-center justify-center gap-0.5 p-1 text-[10px] font-semibold text-white"
-                        style={{ minHeight: "3.25rem", backgroundColor: "#000000" }}
-                      >
-                        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 16V4M6 10l6-6 6 6M4 20h16" /></svg>
-                        upload
-                      </button>
-                    </div>
-                    <input
-                      ref={stampUploadRef}
-                      type="file"
-                      aria-label="スタンプパターンの画像"
-                      className="hidden"
-                      onChange={(e) => {
-                        const file = e.target.files?.[0];
-                        e.target.value = "";
-                        if (!file) return;
-                        void (async () => {
-                          const { dataBase64 } = await fileToBase64(file);
-                          const pattern = await uploadStampPattern(dataBase64, file.name);
-                          if (pattern) {
-                            setStampPatterns(await listStampPatterns(true));
-                            await selectStampPattern(pattern);
-                          }
-                        })();
-                      }}
-                    />
+                    {renderStampPatternPopup()}
                   </div>
                 )}
                 {/* Row 3: five cells by layer type. */}

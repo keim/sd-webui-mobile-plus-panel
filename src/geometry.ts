@@ -161,6 +161,11 @@ export type TextLayerVariant = "balloon" | "text";
 // paste width in canvas px for the next paste.
 export type DrawStampSpec = {
   patternId: string;
+  // Archive-materialized pattern file (keim 2026-12-28):
+  // bare file name inside the archive panel folder, set
+  // once the pattern PNG has been copied into the archive.
+  // Null/absent = the global files/stamps/ pattern.
+  patternFile?: string | null;
   // Display URL of the pattern (registry-resolved at paint
   // time; not stored in manga JSON).
   patternUrl: string | null;

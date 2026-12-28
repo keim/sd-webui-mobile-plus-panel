@@ -1086,6 +1086,7 @@ async function addStampDrawLayer() {
   const rect = bb ?? { minX: 0, minY: 0, maxX: 800, maxY: 800 };
   const spec: DrawStampSpec = {
     patternId: pattern.id,
+    patternFile: null,
     patternUrl: pattern.imageUrl,
     patternWidth: pattern.width,
     patternHeight: pattern.height,
@@ -1163,9 +1164,13 @@ function updateActiveStampLayer(patch: Partial<DrawStampSpec>) {
 }
 
 async function selectStampPattern(pattern: StampPatternView) {
-  await ensureStampPatternImage(pattern.id);
+  await ensureStampPatternImage(pattern.id, pattern.imageUrl);
   updateActiveStampLayer({
     patternId: pattern.id,
+    // Archived stamp (keim 2026-12-28): selecting the
+    // archive copy keeps the layer on that copy; a global
+    // pattern clears patternFile back to the global store.
+    patternFile: pattern.patternFile ?? null,
     patternUrl: pattern.imageUrl,
     patternWidth: pattern.width,
     patternHeight: pattern.height,

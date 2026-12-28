@@ -36,6 +36,7 @@ import {
   defaultPageSettings,
   expandStoredDocument,
   stripDerivableDocument,
+  archivedStampPatternsOf,
   createEffectLinesLayer,
   DEFAULT_EFFECT_SPEC,
   pageSettingsOf,
@@ -390,7 +391,7 @@ describe("layer affine complete reproduction (keim 2026-12-26)", () => {
 });
 
 describe("stamp layer (keim 2026-12-28)", () => {
-  it("placements/color/size round-trip; patternUrl and outline never stored", () => {
+  it("placements/color/size round-trip; outline never stored", () => {
     const ids = seqIds();
     const doc = createDocument("t", ids, 0, { width: 800, height: 1000, template: "none" });
     const page = doc.pages[0]!;
@@ -416,7 +417,6 @@ describe("stamp layer (keim 2026-12-28)", () => {
     expect(layer.kind).toBe("stamp");
     expect(layer.patternId).toBe("star");
     expect(layer.placements).toEqual([placement]);
-    expect(layer).not.toHaveProperty("patternUrl");
     expect(layer).not.toHaveProperty("outline");
     const back = expandStoredDocument(stored).pages[0]!.panels[0]!.layers[0]!;
     expect(back).toMatchObject({
@@ -425,6 +425,47 @@ describe("stamp layer (keim 2026-12-28)", () => {
       placements: [placement],
     });
     expect("outline" in back).toBe(false);
+  });
+
+  it("archive patternFile stored; archived list dedupes", () => {
+    const ids = seqIds();
+    const doc = createDocument("t", ids, 0, { width: 800, height: 1000, template: "none" });
+    const page = doc.pages[0]!;
+    const base = {
+      name: "スタンプ", visible: true, locked: false,
+      blend: "source-over" as const, alpha: 100, contentVersion: 1,
+      kind: "stamp" as const,
+      patternId: "star", patternWidth: 256, patternHeight: 256,
+      color: "#ff0000", outlineColor: "#ffffff",
+      size: 60, outlineWidth: 4,
+      rect: { minX: 100, minY: 120, maxX: 164, maxY: 184 },
+      affine: { a: 1, b: 0, c: 0, d: 1, e: 100, f: 120 },
+      placements: [{ a: 0.25, b: 0, c: 0, d: 0.25, e: 100, f: 120 }],
+    };
+    const archived = {
+      ...base, id: "layer-stamp",
+      patternFile: "stamp-layer-stamp.png",
+      patternUrl: "files/pages/page-1/panel-1/stamp-layer-stamp.png",
+    };
+    const globalOnly = { ...base, id: "layer-stamp-2" };
+    const withLayers = {
+      ...doc,
+      pages: [{ ...page, panels: page.panels.map((pn, i) =>
+        i === 0 ? { ...pn, layers: [archived, globalOnly] } : pn) }],
+    };
+    const stored = stripDerivableDocument(withLayers);
+    const layers = stored.pages[0]!.panels[0]!.layers as unknown as Record<string, unknown>[];
+    expect(layers[0]!.patternFile).toBe("stamp-layer-stamp.png");
+    // patternUrl rides the local slot like source.imageUrl;
+    // the backend drops it from page.json.
+    expect(layers[0]!.patternUrl).toContain("stamp-layer-stamp.png");
+    expect(layers[1]).not.toHaveProperty("patternFile");
+    const list = archivedStampPatternsOf(withLayers);
+    expect(list).toHaveLength(1);
+    expect(list[0]).toMatchObject({
+      id: "star", patternFile: "stamp-layer-stamp.png", archived: true,
+    });
+    expect(archivedStampPatternsOf(null)).toEqual([]);
   });
 });
 

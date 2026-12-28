@@ -1142,6 +1142,7 @@ const ACTIONS: Record<string, (args: Rec) => Promise<unknown>> = {
     for (const a of args.assets ?? []) uploads.set(`${a.panelId}:${a.layerId}`, a.dataBase64);
     const struct = JSON.parse(JSON.stringify(doc));
     const copied: string[] = [], uploaded: string[] = [], missing: Rec[] = [], plan: [string, Uint8Array][] = [];
+    const stampFiles: Rec[] = [];
     const referenced = new Map<string, Set<string>>();
     const groups: [string, Rec[]][] = [];
     for (const page of struct.pages ?? []) {
@@ -1151,6 +1152,47 @@ const ACTIONS: Record<string, (args: Rec) => Promise<unknown>> = {
     for (const [group, layers] of groups) {
       referenced.set(group, referenced.get(group) ?? new Set());
       for (const layer of layers) {
+        if (layer.kind === "stamp") {
+          // Stamp pattern copy (keim 2026-12-28): copy the
+          // pattern PNG into the archive panel folder as
+          // stamp-<layerId>.png; page.json records
+          // patternFile.
+          const blob = uploads.get(`${group}:${layer.id}`);
+          const name = `stamp-${layer.id}.png`;
+          const keyFor = (n: string) => `${prefix}/${doc.id}/${group}/${n}`;
+          if (blob) {
+            plan.push([keyFor(name), b64Decode(blob)]); uploaded.push(layer.id);
+          } else if (layer.patternFile) {
+            if (!/^stamp-[A-Za-z0-9][A-Za-z0-9_-]*\.png$/.test(layer.patternFile)) return { ok: false, error: "資産参照が不正です。" };
+            let bytes: Uint8Array | null = files.get(keyFor(layer.patternFile)) ?? null;
+            if (!bytes) {
+              for (const key of [...files.keys()].sort()) {
+                if (key.startsWith(`${prefix}/${doc.id}/`) && key.endsWith(`/${layer.patternFile}`)) {
+                  bytes = files.get(key) ?? null;
+                  if (bytes) break;
+                }
+              }
+            }
+            if (bytes) { plan.push([keyFor(name), bytes]); copied.push(layer.id); }
+            else { missing.push({ panelId: group, layerId: layer.id, ref: layer.patternId }); continue; }
+          } else {
+            if (!state.stampSeeded) {
+              state.stampSeeded = true;
+              for (const name of STAMP_DEFAULTS) {
+                const key = `stamps/${name}.png`;
+                if (!files.has(key)) copyFixtureTo(key, key);
+              }
+            }
+            const bytes = files.get(`stamps/${layer.patternId}.png`) ?? null;
+            if (bytes) { plan.push([keyFor(name), bytes]); copied.push(layer.id); }
+            else { missing.push({ panelId: group, layerId: layer.id, ref: layer.patternId }); continue; }
+          }
+          layer.patternFile = name;
+          delete layer.patternUrl;
+          referenced.get(group)?.add(name);
+          stampFiles.push({ panelId: group, layerId: layer.id, file: name, url: fileUrl(keyFor(name)) });
+          continue;
+        }
         if (layer.kind !== "image") continue;
         const src = layer.source ?? {};
         const blob = uploads.get(`${group}:${layer.id}`);
@@ -1189,7 +1231,7 @@ const ACTIONS: Record<string, (args: Rec) => Promise<unknown>> = {
     // Orphan sweep over previously stored keys for this doc.
     const prev = store.get(doc.id);
     for (const key of prev?.keys ?? []) {
-      const m = key.match(new RegExp(`^${prefix}/${doc.id}/([^/]+)/(layer-[^/]+)$`));
+      const m = key.match(new RegExp(`^${prefix}/${doc.id}/([^/]+)/((?:layer|stamp)-[^/]+)$`));
       if (m && !referenced.get(m[1])?.has(m[2])) await deleteFile(key);
     }
     const keys = plan.map(([k]) => k);
@@ -1199,7 +1241,7 @@ const ACTIONS: Record<string, (args: Rec) => Promise<unknown>> = {
     if (!args.overwrite && Number.isInteger(doc.archive?.counter)) {
       state.saveIndex = doc.archive.counter;
     }
-    return { ok: true, docId: doc.id, pageId: doc.id, savedAt: nowIso(), copied, uploaded };
+    return { ok: true, docId: doc.id, pageId: doc.id, savedAt: nowIso(), copied, uploaded, stampFiles };
   },
   loadArchivePage: async (args) => {
     const prefix = "pages";
@@ -1216,11 +1258,17 @@ const ACTIONS: Record<string, (args: Rec) => Promise<unknown>> = {
           if (layer.kind === "image" && layer.source?.type === "file") {
             layer.source.imageUrl = fileUrl(`${prefix}/${args.id}/${panel.id}/${layer.source.file}`);
           }
+          if (layer.kind === "stamp" && layer.patternFile) {
+            layer.patternUrl = fileUrl(`${prefix}/${args.id}/${panel.id}/${layer.patternFile}`);
+          }
         }
       }
       for (const layer of page.pageLayers ?? []) {
         if (layer.kind === "image" && layer.source?.type === "file") {
           layer.source.imageUrl = fileUrl(`${prefix}/${args.id}/_page/${layer.source.file}`);
+        }
+        if (layer.kind === "stamp" && layer.patternFile) {
+          layer.patternUrl = fileUrl(`${prefix}/${args.id}/_page/${layer.patternFile}`);
         }
       }
     }

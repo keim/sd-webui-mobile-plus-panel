@@ -603,6 +603,12 @@ export function withWhiteUnderlay(
 // Stamp layer (keim 2026-12-28): parameters only, like
 // effect / fill. The pattern is a white single-color alpha
 // PNG kept on the server (files/stamps/<patternId>.png);
+// at archive save the pattern PNG is copied into the
+// archive panel folder and `patternFile` names that copy
+// (keim 2026-12-28), so deleting the global pattern no
+// longer breaks the archived page. `patternUrl` is the
+// display URL of the copy, supplied on load / save and
+// never stored.
 // each paste is an affine matrix in `placements` (pattern
 // pixels -> spec coordinates) carrying its own scale /
 // rotation. The stamp color multiplies over the pattern;
@@ -612,6 +618,8 @@ export function withWhiteUnderlay(
 export type StampLayer = LayerBase & {
   kind: "stamp";
   patternId: string;
+  patternFile?: string;
+  patternUrl?: string | null;
   patternWidth: number;
   patternHeight: number;
   color: string;
@@ -626,7 +634,8 @@ export type StampLayer = LayerBase & {
 export function stampSpecOf(layer: StampLayer): DrawStampSpec {
   return {
     patternId: layer.patternId,
-    patternUrl: null,
+    patternFile: layer.patternFile ?? null,
+    patternUrl: layer.patternUrl ?? null,
     patternWidth: layer.patternWidth,
     patternHeight: layer.patternHeight,
     color: layer.color,
@@ -639,6 +648,48 @@ export function stampSpecOf(layer: StampLayer): DrawStampSpec {
 }
 
 export type Layer = ImageLayer | TextLayer | EffectLinesLayer | GradientLayer | StampLayer;
+
+// Archived stamp patterns of a document (keim 2026-12-28):
+// the stamp copies materialized inside this archive page,
+// shown above the global files/stamps/ patterns in the
+// pattern selection popup. Deduplicated by pattern file;
+// layers not yet archived (no patternFile) do not appear.
+export type ArchivedStampPattern = {
+  id: string;
+  name: string;
+  imageUrl: string;
+  width: number;
+  height: number;
+  patternFile: string;
+  archived: true;
+};
+export function archivedStampPatternsOf(
+  doc: MangaDocument | null | undefined,
+): ArchivedStampPattern[] {
+  if (!doc) return [];
+  const seen = new Set<string>();
+  const out: ArchivedStampPattern[] = [];
+  for (const page of doc.pages) {
+    const groups = [...page.panels.map((p) => p.layers), page.pageLayers];
+    for (const layers of groups) {
+      for (const layer of layers) {
+        if (layer.kind !== "stamp" || !layer.patternFile) continue;
+        if (seen.has(layer.patternFile)) continue;
+        seen.add(layer.patternFile);
+        out.push({
+          id: layer.patternId,
+          name: layer.patternId,
+          imageUrl: layer.patternUrl ?? "",
+          width: layer.patternWidth,
+          height: layer.patternHeight,
+          patternFile: layer.patternFile,
+          archived: true,
+        });
+      }
+    }
+  }
+  return out;
+}
 
 // --- id generation -------------------------------------------------
 // Injectable so unit tests (and later the generation-JSON
@@ -1156,9 +1207,12 @@ export function stripDerivableDocument(doc: MangaDocument): MangaDocument {
         delete l.fillType;
     } else if (layer.kind === "stamp") {
       delete l.outline;
-      // The pattern URL is derivable from patternId
-      // (files/stamps/<id>.png); never stored.
-      delete l.patternUrl;
+      // patternFile names the archive-materialized copy
+      // (keim 2026-12-28) and is stored. patternUrl is
+      // kept like source.imageUrl: the local slot needs
+      // it to paint (the mock serves blob URLs), and the
+      // backend / mocks drop it from page.json, where
+      // load re-supplies it from the folder layout.
     }
   };
   for (const page of clone.pages) {

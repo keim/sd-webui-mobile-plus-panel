@@ -77,6 +77,7 @@ import {
   effectSpecOf,
   gradientSpecOf,
   stampSpecOf,
+  archivedStampPatternsOf,
 } from "./manga/model";
 import { renderTextBitmap, textBitmapBBox } from "./manga/textRender";
 import { paintEffectLines } from "./manga/effectRender";
@@ -1907,7 +1908,10 @@ export function App() {
     await Promise.all(
       expandLayers
         .filter((l) => l.kind === "stamp")
-        .map((l) => ensureStampPatternImage((l as StampLayer).patternId)),
+        .map((l) => ensureStampPatternImage(
+          (l as StampLayer).patternId,
+          (l as StampLayer).patternUrl,
+        )),
     );
     const order: number[] = [];
     const data = new Map<number, DrawLayerData>();
@@ -2203,6 +2207,9 @@ export function App() {
             contentVersion: Math.max(d.contentVersion, origAny?.contentVersion ?? 1),
             kind: "stamp",
             patternId: spec.patternId,
+            ...(spec.patternFile
+              ? { patternFile: spec.patternFile, patternUrl: spec.patternUrl }
+              : {}),
             patternWidth: spec.patternWidth,
             patternHeight: spec.patternHeight,
             color: spec.color,
@@ -7691,6 +7698,9 @@ export function App() {
           name: d.name ?? "スタンプ",
           kind: "stamp",
           patternId: spec.patternId,
+          ...(spec.patternFile
+            ? { patternFile: spec.patternFile, patternUrl: spec.patternUrl }
+            : {}),
           patternWidth: spec.patternWidth,
           patternHeight: spec.patternHeight,
           color: spec.color,
@@ -13552,7 +13562,7 @@ export function App() {
           </section>
         )}
 
-        {tab === "process" && <ProcessPane ctx={{ logic: processLogic, createEditedJob, editorCanSaveEdited: editorCanSaveEdited && !mangaEditActive, mangaEdit: mangaEditActive ? {} : null, editorSource, estimateDepth, imageNamePlate, inpaintPrompt, lamaInpaint, onProcessBackButton, openMangaPane, processZoom, removeBg, saveEditedFromProcessPane, archiveProcessPage, imageCandidates: mangaImageCandidates, sdInpaint, switchTab, prompt, setTextTarget }} />}
+        {tab === "process" && <ProcessPane ctx={{ logic: processLogic, createEditedJob, editorCanSaveEdited: editorCanSaveEdited && !mangaEditActive, mangaEdit: mangaEditActive ? {} : null, archivedStampPatterns: archivedStampPatternsOf(mangaEditRef.current?.doc), editorSource, estimateDepth, imageNamePlate, inpaintPrompt, lamaInpaint, onProcessBackButton, openMangaPane, processZoom, removeBg, saveEditedFromProcessPane, archiveProcessPage, imageCandidates: mangaImageCandidates, sdInpaint, switchTab, prompt, setTextTarget }} />}
         {tab === "manga" && (
           <MangaPane
             onBack={closeMangaPaneToEditor}

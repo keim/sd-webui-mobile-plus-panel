@@ -274,6 +274,11 @@ export type StampPatternView = {
   imageUrl: string;
   width: number;
   height: number;
+  // Archive-materialized copy (keim 2026-12-28): present
+  // only on the archived-stamp entries shown above the
+  // global patterns in the selection popup.
+  patternFile?: string;
+  archived?: boolean;
 };
 
 export interface Actions {
@@ -521,10 +526,19 @@ export interface Actions {
       savedAt?: string;
       copied?: string[];
       uploaded?: string[];
+      // Stamp pattern copies materialized into the archive
+      // (keim 2026-12-28), so the client document can point
+      // at the archive copy right after saving.
+      stampFiles?: {
+        panelId: string;
+        layerId: string;
+        file: string;
+        url: string;
+      }[];
       missing?: {
         panelId: string;
         layerId: string;
-        ref: { kind: string; id: number } | null;
+        ref: { kind: string; id: number } | string | null;
       }[];
     };
   };

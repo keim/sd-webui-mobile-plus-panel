@@ -33,6 +33,21 @@ async function blobToBase64(blob: Blob): Promise<string> {
   return btoa(binary);
 }
 
+function* stampLayers(
+  doc: MangaDocument,
+): Generator<{ group: string; layer: Extract<Layer, { kind: "stamp" }> }> {
+  for (const page of doc.pages) {
+    for (const panel of page.panels) {
+      for (const layer of panel.layers) {
+        if (layer.kind === "stamp") yield { group: panel.id, layer };
+      }
+    }
+    for (const layer of page.pageLayers) {
+      if (layer.kind === "stamp") yield { group: "_page", layer };
+    }
+  }
+}
+
 function* imageLayers(
   doc: MangaDocument,
 ): Generator<{ group: string; layer: Extract<Layer, { kind: "image" }> }> {
@@ -116,18 +131,27 @@ export async function savePageToArchive(
     // The original vanished from the server (deleted job etc.):
     // fall back to uploading the locally cached display blob
     // for those layers, once.
-    const byKey = new Map<string, Extract<Layer, { kind: "image" }>>();
+    const byKey = new Map<string, Layer>();
     for (const { group, layer } of imageLayers(doc)) {
+      byKey.set(`${group}:${layer.id}`, layer);
+    }
+    for (const { group, layer } of stampLayers(doc)) {
       byKey.set(`${group}:${layer.id}`, layer);
     }
     for (const miss of res.missing) {
       const layer = byKey.get(`${miss.panelId}:${miss.layerId}`);
+      // Stamp layers (keim 2026-12-28): the archive copy
+      // URL, or the global pattern URL when the copy is
+      // being materialized into a fresh archive folder
+      // (別名で保存) and only the old folder holds it.
       const url =
-        layer?.source.type === "server"
-          ? layer.source.imageUrl
-          : layer?.source.type === "file"
+        layer?.kind === "stamp"
+          ? (layer.patternUrl ?? `files/stamps/${layer.patternId}.png`)
+          : layer?.kind === "image" && layer.source.type === "server"
             ? layer.source.imageUrl
-            : null;
+            : layer?.kind === "image" && layer.source.type === "file"
+              ? layer.source.imageUrl
+              : null;
       if (!url) continue;
       const blob = await fetch(url)
         .then((r) => (r.ok ? r.blob() : null))
@@ -154,6 +178,22 @@ export async function savePageToArchive(
         ? "原画がサーバに見つからず、ローカルキャッシュもありませんでした。"
         : (res.error ?? "サーバ保存に失敗しました。"),
     );
+  }
+  // Point the in-memory document at the archive stamp
+  // copies (keim 2026-12-28), so a later overwrite in
+  // this session no longer depends on the global pattern.
+  if (res.stampFiles?.length) {
+    const byKey = new Map<string, Extract<Layer, { kind: "stamp" }>>();
+    for (const { group, layer } of stampLayers(doc)) {
+      byKey.set(`${group}:${layer.id}`, layer);
+    }
+    for (const sf of res.stampFiles) {
+      const layer = byKey.get(`${sf.panelId}:${sf.layerId}`);
+      if (layer) {
+        layer.patternFile = sf.file;
+        layer.patternUrl = sf.url;
+      }
+    }
   }
   return {
     uploadedAssetIds: localAssetIds,

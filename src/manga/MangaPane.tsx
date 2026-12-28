@@ -312,7 +312,7 @@ async function renderPanelCanvas(
     } else if (layer.kind === "stamp") {
       // Stamp layer (keim 2026-12-28): pattern from the
       // server pattern store, pasted per placement matrix.
-      await ensureStampPatternImage(layer.patternId);
+      await ensureStampPatternImage(layer.patternId, layer.patternUrl);
       paintStampLayer(ctx, stampSpecOf(layer), layer.affine);
     }
     ctx.restore();
@@ -412,7 +412,7 @@ async function renderPageExport(
     } else if (layer.kind === "gradient") {
       paintGradient(ctx, gradientSpecOf(layer), layer.affine);
     } else if (layer.kind === "stamp") {
-      await ensureStampPatternImage(layer.patternId);
+      await ensureStampPatternImage(layer.patternId, layer.patternUrl);
       paintStampLayer(ctx, stampSpecOf(layer), layer.affine);
     } else if (layer.kind === "image") {
       const img = await layerBitmap(doc.id, "_page", layer);
