@@ -14638,43 +14638,52 @@ export function App() {
                   アップロード
                   <input
                     type="file"
+                    multiple
                     aria-label="フォントをアップロード"
                     className="hidden"
                     onChange={(e) => {
-                      const file = e.target.files?.[0];
+                      const files = Array.from(e.target.files ?? []);
                       e.target.value = "";
-                      if (!file) return;
+                      if (files.length === 0) return;
                       setFontBusy(true);
                       setFontTabMsg(null);
-                      void file
-                        .arrayBuffer()
-                        .then((buf) => {
-                          const bytes = new Uint8Array(buf);
-                          let binary = "";
-                          for (let i = 0; i < bytes.length; i += 0x8000) {
-                            binary += String.fromCharCode(
-                              ...bytes.subarray(i, i + 0x8000),
-                            );
+                      void (async () => {
+                        const installed: string[] = [];
+                        const failed: string[] = [];
+                        for (const file of files) {
+                          try {
+                            const buf = await file.arrayBuffer();
+                            const bytes = new Uint8Array(buf);
+                            let binary = "";
+                            for (let i = 0; i < bytes.length; i += 0x8000) {
+                              binary += String.fromCharCode(
+                                ...bytes.subarray(i, i + 0x8000),
+                              );
+                            }
+                            const r = await api.uploadFont({
+                              dataBase64: btoa(binary),
+                              fileName: file.name,
+                            });
+                            if (r.ok && r.font) installed.push(r.font.name);
+                            else failed.push(file.name);
+                          } catch {
+                            failed.push(file.name);
                           }
-                          return api.uploadFont({
-                            dataBase64: btoa(binary),
-                            fileName: file.name,
-                          });
-                        })
-                        .then((r) => {
-                          setFontTabMsg(
-                            r.ok && r.font
-                              ? `インストールしました: ${r.font.name}`
-                              : (r.error ?? "アップロードに失敗しました。"),
+                        }
+                        const parts: string[] = [];
+                        if (installed.length > 0) {
+                          parts.push(
+                            `インストールしました: ${installed.join("、")}`,
                           );
-                          reloadFonts();
-                        })
-                        .catch((err) =>
-                          setFontTabMsg(
-                            `アップロードに失敗しました: ${String(err)}`,
-                          ),
-                        )
-                        .finally(() => setFontBusy(false));
+                        }
+                        if (failed.length > 0) {
+                          parts.push(
+                            `アップロードできませんでした：${failed.join("、")}`,
+                          );
+                        }
+                        setFontTabMsg(parts.join(" / "));
+                        reloadFonts();
+                      })().finally(() => setFontBusy(false));
                     }}
                   />
                 </label>

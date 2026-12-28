@@ -773,18 +773,37 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
         <input
           ref={stampUploadRef}
           type="file"
+          multiple
           aria-label="スタンプパターンの画像"
           className="hidden"
           onChange={(e) => {
-            const file = e.target.files?.[0];
+            const files = Array.from(e.target.files ?? []);
             e.target.value = "";
-            if (!file) return;
+            if (files.length === 0) return;
             void (async () => {
-              const { dataBase64 } = await fileToBase64(file);
-              const pattern = await uploadStampPattern(dataBase64, file.name);
-              if (pattern) {
+              // Multi-file (keim 2026-12-29): upload each in
+              // turn and enable it on this layer, like the
+              // single-file flow did. A failed file is
+              // skipped (popup side has no error row, as
+              // before).
+              let uploaded = false;
+              for (const file of files) {
+                try {
+                  const { dataBase64 } = await fileToBase64(file);
+                  const pattern = await uploadStampPattern(
+                    dataBase64,
+                    file.name,
+                  );
+                  if (pattern) {
+                    uploaded = true;
+                    await toggleStampPattern(pattern);
+                  }
+                } catch {
+                  // skip this file
+                }
+              }
+              if (uploaded) {
                 setStampPatterns(await listStampPatterns(true));
-                await toggleStampPattern(pattern);
               }
             })();
           }}
