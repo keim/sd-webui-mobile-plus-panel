@@ -40,6 +40,7 @@ import {
   type AffineMatrix,
   type BalloonItem,
   type BalloonSpec,
+  type BalloonTail,
   type DrawEffectSpec,
   type DrawGradientSpec,
   type DrawStampSpec,
@@ -396,7 +397,7 @@ export type ImageLayer = LayerBase & {
   tile?: boolean;
 };
 
-export type { BalloonItem, BalloonSpec, DrawEffectSpec, DrawGradientSpec, DrawStampSpec, FillType, TextLayerParams, TextLayerVariant };
+export type { BalloonItem, BalloonSpec, BalloonTail, DrawEffectSpec, DrawGradientSpec, DrawStampSpec, FillType, TextLayerParams, TextLayerVariant };
 export { DEFAULT_BALLOON_OUTLINE_EFFECT, DEFAULT_TEXT_OUTLINE_EFFECT };
 
 

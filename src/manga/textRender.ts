@@ -14,6 +14,7 @@ import {
   type AffineMatrix,
   type BalloonItem,
   type BalloonSpec,
+  type BalloonTail,
   type DrawBBox,
   type DrawTextSpec,
   type LayerQuad,
@@ -101,6 +102,13 @@ export function textBitmapBBox(spec: DrawTextSpec): DrawBBox {
       minY = Math.min(minY, lobe.tail.y - outlinePad);
       maxX = Math.max(maxX, lobe.tail.x + outlinePad);
       maxY = Math.max(maxY, lobe.tail.y + outlinePad);
+      if (lobe.tail.base) {
+        const half = (lobe.tail.baseWidth ?? 0) / 2;
+        minX = Math.min(minX, lobe.tail.base.x - half - outlinePad);
+        minY = Math.min(minY, lobe.tail.base.y - half - outlinePad);
+        maxX = Math.max(maxX, lobe.tail.base.x + half + outlinePad);
+        maxY = Math.max(maxY, lobe.tail.base.y + half + outlinePad);
+      }
     }
   }
   return {
@@ -168,6 +176,22 @@ export function textScaleDrag(
   const bb0 = textBitmapBBox(spec0);
   const toCanvas = (p: { x: number; y: number }) =>
     affineApply(affine0, p.x - bb0.minX, p.y - bb0.minY);
+  const dragTail = (tail: BalloonTail | null): BalloonTail | null => {
+    if (!tail) return null;
+    const tip0 = toCanvas(tail);
+    const tip = affineApply(m, tip0.x, tip0.y);
+    if (!tail.base) return tip;
+    const base0 = toCanvas(tail.base);
+    const base = affineApply(m, base0.x, base0.y);
+    return {
+      ...tip,
+      base,
+      baseWidth: tail.baseWidth != null
+        ? tail.baseWidth * ((edge(quad, 0, 1) / edge(quad0, 0, 1) +
+            edge(quad, 0, 3) / edge(quad0, 0, 3)) / 2)
+        : undefined,
+    };
+  };
   const edge = (q: LayerQuad, i: number, j: number) => {
     const a = q[i] as { x: number; y: number };
     const b = q[j] as { x: number; y: number };
@@ -193,12 +217,7 @@ export function textScaleDrag(
     balloon: spec0.balloon
       ? {
           ...spec0.balloon,
-          tail: spec0.balloon.tail
-            ? (() => {
-                const tail0 = toCanvas(spec0.balloon.tail);
-                return affineApply(m, tail0.x, tail0.y);
-              })()
-            : null,
+          tail: dragTail(spec0.balloon.tail),
         }
       : null,
     // Extra lobes follow the same drag transform (keim
@@ -220,12 +239,7 @@ export function textScaleDrag(
           maxX: c1.x + lw / 2,
           maxY: c1.y + lh / 2,
         },
-        tail: lobe.tail
-          ? (() => {
-              const tail0 = toCanvas(lobe.tail);
-              return affineApply(m, tail0.x, tail0.y);
-            })()
-          : null,
+        tail: dragTail(lobe.tail),
       };
     }),
   };
@@ -306,6 +320,50 @@ function balloonBodyPath(
   }
 }
 
+// Point inside a balloon lobe (keim 2026-12-28): the
+// しっぽ draw tool only starts from inside the balloon.
+// Ellipse for the round shapes (cloud / jagged overshoot
+// ignored), rect for the rect shape.
+export function pointInBalloon(
+  lobe: BalloonItem,
+  p: { x: number; y: number },
+): boolean {
+  const { rect } = lobe;
+  if (lobe.shape === "rect")
+    return p.x >= rect.minX && p.x <= rect.maxX &&
+      p.y >= rect.minY && p.y <= rect.maxY;
+  const cx = (rect.minX + rect.maxX) / 2;
+  const cy = (rect.minY + rect.maxY) / 2;
+  const rx = Math.max(1, (rect.maxX - rect.minX) / 2);
+  const ry = Math.max(1, (rect.maxY - rect.minY) / 2);
+  const nx = (p.x - cx) / rx;
+  const ny = (p.y - cy) / ry;
+  return nx * nx + ny * ny <= 1;
+}
+
+// Tail from a しっぽ-tool drag (keim 2026-12-28): the drag
+// start (inside the balloon) is the base midpoint, the
+// apex sits at 75% of the way from the start toward the
+// drag point, and the base length is 8% of the balloon's
+// long side. A start outside the balloon adds nothing.
+export function tailFromDrag(
+  lobe: BalloonItem,
+  start: { x: number; y: number },
+  point: { x: number; y: number },
+): BalloonTail | null {
+  if (!pointInBalloon(lobe, start)) return null;
+  const longSide = Math.max(
+    lobe.rect.maxX - lobe.rect.minX,
+    lobe.rect.maxY - lobe.rect.minY,
+  );
+  return {
+    x: start.x + (point.x - start.x) * 0.75,
+    y: start.y + (point.y - start.y) * 0.75,
+    base: { x: start.x, y: start.y },
+    baseWidth: longSide * 0.08,
+  };
+}
+
 // One lobe's tail path: a triangle from inside the balloon
 // toward the tip. Filled as its own path (see above).
 function balloonTailPath(
@@ -314,6 +372,25 @@ function balloonTailPath(
   balloon: BalloonSpec,
 ): boolean {
   if (!balloon.tail) return false;
+  // Drag-drawn tail (keim 2026-12-28): recorded base
+  // midpoint + base length; the base is perpendicular to
+  // the midpoint -> apex direction (isosceles triangle).
+  if (balloon.tail.base && balloon.tail.baseWidth) {
+    const tip = balloon.tail;
+    const base = balloon.tail.base;
+    const dx = tip.x - base.x;
+    const dy = tip.y - base.y;
+    const len = Math.hypot(dx, dy) || 1;
+    const ux = dx / len;
+    const uy = dy / len;
+    const half = balloon.tail.baseWidth / 2;
+    ctx.beginPath();
+    ctx.moveTo(base.x - uy * half, base.y + ux * half);
+    ctx.lineTo(tip.x, tip.y);
+    ctx.lineTo(base.x + uy * half, base.y - ux * half);
+    ctx.closePath();
+    return true;
+  }
   const cx = (rect.minX + rect.maxX) / 2;
   const cy = (rect.minY + rect.maxY) / 2;
   const rx = Math.max(1, (rect.maxX - rect.minX) / 2);

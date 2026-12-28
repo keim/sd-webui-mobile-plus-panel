@@ -137,6 +137,21 @@ export const balloonTextDragRef: { current: {
   } | null } = {
   current: null,
 };
+// Balloon draw しっぽ tool drag (keim 2026-12-28): start
+// in spec coordinates (inside a lobe), lobe index -1 =
+// primary balloon, otherwise extraBalloons index. The
+// pre-drag balloon / extras snapshot restores on cancel.
+export const balloonTailDragRef: { current: {
+    pointerId: number;
+    startCanvas: { x: number; y: number };
+    startSpec: { x: number; y: number };
+    lobeIndex: number;
+    balloon0: import("../geometry").BalloonSpec | null;
+    extra0: import("../geometry").BalloonItem[] | undefined;
+    active: boolean;
+  } | null } = {
+  current: null,
+};
 export const cropPointDragRef: { current: {
     pointerId: number;
     index: number;

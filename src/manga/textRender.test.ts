@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { balloonLobes, textBitmapBBox, textBlockBBox, textScaleDrag } from "./textRender";
+import { balloonLobes, tailFromDrag, textBitmapBBox, textBlockBBox, textScaleDrag } from "./textRender";
 import {
   affineApply,
   affineCompose,
@@ -215,5 +215,34 @@ describe("multiple balloon lobes (keim 2026-12-28)", () => {
     expect(back.extraBalloons).toHaveLength(1);
     expect(back.extraBalloons![0]!.tail).toEqual({ x: 900, y: 900 });
     expect(back.extraBalloons![0]!.fill).toBe("#ffffff");
+  });
+});
+
+describe("tailFromDrag (keim 2026-12-28)", () => {
+  const lobe = { shape: "normal" as const, tail: null, fill: "#ffffff", rect: base.rect };
+  it("apex at 75% toward drag point, base midpoint = start, base = 8% long side", () => {
+    // rect 200x300, long side 300 -> base 24. Start center
+    // (500,350), drag to (700,550): apex = start + 0.75*delta.
+    const tail = tailFromDrag(lobe, { x: 500, y: 350 }, { x: 700, y: 550 });
+    expect(tail).toEqual({
+      x: 650, y: 500, base: { x: 500, y: 350 }, baseWidth: 24,
+    });
+  });
+  it("start outside the balloon adds nothing", () => {
+    expect(tailFromDrag(lobe, { x: 100, y: 100 }, { x: 700, y: 550 })).toBeNull();
+    // Inside the rect corner but outside the ellipse.
+    expect(tailFromDrag(lobe, { x: 410, y: 210 }, { x: 700, y: 550 })).toBeNull();
+    const rectLobe = { ...lobe, shape: "rect" as const };
+    expect(tailFromDrag(rectLobe, { x: 410, y: 210 }, { x: 700, y: 550 })).not.toBeNull();
+  });
+  it("drag tail survives strip/expand", () => {
+    const ids = (() => { let n = 0; return (k: string) => `${k}-${++n}`; })();
+    const doc = createDocument("t", ids, 0, { width: 1000, height: 1200, template: "none" });
+    const tail = tailFromDrag(lobe, { x: 500, y: 350 }, { x: 700, y: 550 });
+    const layer = createTextLayer(DEFAULT_BALLOON_PARAMS, base.rect,
+      { shape: "normal", tail, fill: "#ffffff" }, ids);
+    const withLayer = { ...doc, pages: [{ ...doc.pages[0]!, panels: doc.pages[0]!.panels.map((pn, i) => i === 0 ? { ...pn, layers: [layer] } : pn) }] };
+    const back = expandStoredDocument(withLayer).pages[0]!.panels[0]!.layers[0] as typeof layer;
+    expect(back.balloon?.tail).toEqual(tail);
   });
 });

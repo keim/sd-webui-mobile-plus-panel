@@ -2333,8 +2333,12 @@ export function App() {
                   ...spec.balloon,
                   tail: spec.balloon.tail
                     ? {
+                        ...spec.balloon.tail,
                         x: spec.balloon.tail.x - origin.x,
                         y: spec.balloon.tail.y - origin.y,
+                        ...(spec.balloon.tail.base
+                          ? { base: { x: spec.balloon.tail.base.x - origin.x, y: spec.balloon.tail.base.y - origin.y } }
+                          : {}),
                       }
                     : null,
                 }
@@ -2350,7 +2354,8 @@ export function App() {
                 maxY: lobe.rect.maxY - origin.y,
               },
               tail: lobe.tail
-                ? { x: lobe.tail.x - origin.x, y: lobe.tail.y - origin.y }
+                ? { ...lobe.tail, x: lobe.tail.x - origin.x, y: lobe.tail.y - origin.y,
+                    ...(lobe.tail.base ? { base: { x: lobe.tail.base.x - origin.x, y: lobe.tail.base.y - origin.y } } : {}) }
                 : null,
             })),
           } satisfies TextLayer);
@@ -7877,8 +7882,12 @@ export function App() {
                 ...spec.balloon,
                 tail: spec.balloon.tail
                   ? {
+                      ...spec.balloon.tail,
                       x: spec.balloon.tail.x - origin.x,
                       y: spec.balloon.tail.y - origin.y,
+                      ...(spec.balloon.tail.base
+                        ? { base: { x: spec.balloon.tail.base.x - origin.x, y: spec.balloon.tail.base.y - origin.y } }
+                        : {}),
                     }
                   : null,
               }
@@ -7892,7 +7901,8 @@ export function App() {
               maxY: lobe.rect.maxY - origin.y,
             },
             tail: lobe.tail
-              ? { x: lobe.tail.x - origin.x, y: lobe.tail.y - origin.y }
+              ? { ...lobe.tail, x: lobe.tail.x - origin.x, y: lobe.tail.y - origin.y,
+                  ...(lobe.tail.base ? { base: { x: lobe.tail.base.x - origin.x, y: lobe.tail.base.y - origin.y } } : {}) }
               : null,
           })),
           outline: spec.outline ? { ...spec.outline } : null,

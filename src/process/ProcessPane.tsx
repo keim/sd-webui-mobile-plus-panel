@@ -507,7 +507,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
           ? "fill"
           : "normal";
   // Balloon draw tool toggle (keim 2026-12-28): フキダシ /
-  // テキスト. A plain text layer keeps 伸縮回転 fixed.
+  // テキスト / しっぽ. A plain text layer keeps 伸縮回転.
   const isBalloonLayer = layerKind === "balloon";
   // Draw color popup linkage (keim 2026-12-28): the popup
   // edits 色 and 境界色. Normal / text / balloon / stamp
@@ -1990,7 +1990,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                   <button
                     type="button"
                     aria-label="ツール"
-                    aria-pressed={isBalloonLayer ? drawBalloonTool === "text" : activeStamp || activeText ? true : drawPenTool === "line"}
+                    aria-pressed={isBalloonLayer ? drawBalloonTool !== "balloon" : activeStamp || activeText ? true : drawPenTool === "line"}
                     disabled={!!activeStamp || (!!activeText && !isBalloonLayer)}
                     onClick={() =>
                       isBalloonLayer
@@ -2005,7 +2005,9 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                       {isBalloonLayer
                         ? drawBalloonTool === "text"
                           ? "テキスト"
-                          : "フキダシ"
+                          : drawBalloonTool === "tail"
+                            ? "しっぽ"
+                            : "フキダシ"
                         : activeText
                           ? "伸縮回転"
                           : activeStamp
@@ -2107,7 +2109,9 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                       {isBalloonLayer
                         ? drawBalloonTool === "text"
                           ? "テキスト"
-                          : "フキダシ"
+                          : drawBalloonTool === "tail"
+                            ? "しっぽ"
+                            : "フキダシ"
                         : activeText
                           ? "伸縮回転"
                           : drawTool === "eraser"

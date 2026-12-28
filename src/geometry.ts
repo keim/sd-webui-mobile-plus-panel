@@ -59,9 +59,21 @@ export type TextLayerParams = {
   lineHeight: number;
   fontWeight: number;
 };
+// Balloon tail (keim 2026-12-28): {x, y} is the apex
+// (tip). A drag-drawn tail also records its base midpoint
+// and base length — the isosceles triangle is apex +
+// base midpoint +/- perpendicular half the base length.
+// A preset / imported tail has no base: rendering derives
+// the base from the balloon center as before.
+export type BalloonTail = {
+  x: number;
+  y: number;
+  base?: { x: number; y: number };
+  baseWidth?: number;
+};
 export type BalloonSpec = {
   shape: "normal" | "cloud" | "jagged" | "rect";
-  tail: { x: number; y: number } | null;
+  tail: BalloonTail | null;
   // Balloon color (keim 2026-12-27); default white.
   fill: string;
   // No padding concept (keim 2026-12-21): the layer rect IS
