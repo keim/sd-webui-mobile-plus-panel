@@ -94,6 +94,10 @@ export type ProcessState = {
   setColorPickerOpen: Setter<boolean>;
   drawTypeOpen: boolean;
   setDrawTypeOpen: Setter<boolean>;
+  // Draw-mode text edit (keim 2026-12-28): tap on a text /
+  // balloon layer in the draw tool opens the text input.
+  drawTextEditOpen: boolean;
+  setDrawTextEditOpen: Setter<boolean>;
   drawBrush: number;
   setDrawBrush: Setter<number>;
   drawTool: "pen" | "line" | "eraser";
@@ -270,6 +274,8 @@ export const useProcessStore = create<ProcessState>()((set, get) => ({
   setColorPickerOpen: makeSetter<boolean>(set, get, "colorPickerOpen"),
   drawTypeOpen: false,
   setDrawTypeOpen: makeSetter<boolean>(set, get, "drawTypeOpen"),
+  drawTextEditOpen: false,
+  setDrawTextEditOpen: makeSetter<boolean>(set, get, "drawTextEditOpen"),
   drawBrush: 20,
   setDrawBrush: makeSetter<number>(set, get, "drawBrush"),
   drawTool: "pen",
@@ -381,6 +387,7 @@ export const useProcessStore = create<ProcessState>()((set, get) => ({
       newLayerPopupOpen: false,
       colorPickerOpen: false,
       drawTypeOpen: false,
+      drawTextEditOpen: false,
       maskBlurPopupOpen: false,
       inpaintDenoisePopupOpen: false,
       outpaintDirPopupOpen: false,

@@ -297,6 +297,7 @@ export function useProcessLogic(deps: Record<string, any>) {
   const setDrawOpen = useProcessStore((s) => s.setDrawOpen);
   const setDrawPainted = useProcessStore((s) => s.setDrawPainted);
   const setDrawTool = useProcessStore((s) => s.setDrawTool);
+  const setDrawTextEditOpen = useProcessStore((s) => s.setDrawTextEditOpen);
   const setDrawPenTool = useProcessStore((s) => s.setDrawPenTool);
   const setExitConfirmOpen = useProcessStore((s) => s.setExitConfirmOpen);
   const setEyedropperUi = useProcessStore((s) => s.setEyedropperUi);
@@ -2416,6 +2417,12 @@ function onCropPointerDown(e: ReactPointerEvent<HTMLElement>) {
       // Synthetic or already-released pointer: taps still work.
     }
     if (layerOpen || drawTextTransformActive()) {
+      // Draw-mode text edit (keim 2026-12-28): a tap (no
+      // drag) opens the text input; a drag stays the
+      // move / scale / rotate operation.
+      if (drawTextTransformActive()) {
+        cropTapRef.current = { pointerId: e.pointerId, point };
+      }
       // Layer tool: move / transform. A grab on the ACTIVE
       // layer's frame handle comes first: handles sit on the
       // frame outline, where the layer's own pixels are
@@ -2685,6 +2692,7 @@ function onCropPointerMove(e: ReactPointerEvent<HTMLElement>) {
           cropDragRef.current = null;
           return;
         }
+        cropTapRef.current = null;
       }
       applyCropDrag(drag, point);
       return;
@@ -2826,6 +2834,12 @@ function onCropPointerUp(e: ReactPointerEvent<HTMLElement>) {
     if (drag && drag.pointerId === e.pointerId) {
       cropDragRef.current = null;
       release();
+      if (!drag.active && drawTextTransformActive() && !activeLayerLocked()) {
+        cropTapRef.current = null;
+        setDrawTextEditOpen(true);
+        return;
+      }
+      cropTapRef.current = null;
       if (drag.active) {
         markProcessModified();
         // The transformed pixels and the live bbox are
@@ -2902,7 +2916,11 @@ function onCropPointerUp(e: ReactPointerEvent<HTMLElement>) {
     const tap = cropTapRef.current;
     cropTapRef.current = null;
     release();
-    if (tap && tap.pointerId === e.pointerId) registerCropTap(tap.point);
+    if (tap && tap.pointerId === e.pointerId) {
+      if (drawTextTransformActive()) {
+        if (!activeLayerLocked()) setDrawTextEditOpen(true);
+      } else registerCropTap(tap.point);
+    }
   }
 
 function onCropPointerCancel(e: ReactPointerEvent<HTMLElement>) {

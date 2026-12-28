@@ -278,6 +278,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
   const drawTool = useProcessStore((s) => s.drawTool);
   const drawPenTool = useProcessStore((s) => s.drawPenTool);
   const drawTypeOpen = useProcessStore((s) => s.drawTypeOpen);
+  const drawTextEditOpen = useProcessStore((s) => s.drawTextEditOpen);
   const editError = useProcessStore((s) => s.editError);
   const exitConfirmOpen = useProcessStore((s) => s.exitConfirmOpen);
   const eyedropperUi = useProcessStore((s) => s.eyedropperUi);
@@ -322,6 +323,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
   const setDrawEraserTypeId = useProcessStore((s) => s.setDrawEraserTypeId);
   const setDrawPenTypeId = useProcessStore((s) => s.setDrawPenTypeId);
   const setDrawTypeOpen = useProcessStore((s) => s.setDrawTypeOpen);
+  const setDrawTextEditOpen = useProcessStore((s) => s.setDrawTextEditOpen);
   const setExitConfirmOpen = useProcessStore((s) => s.setExitConfirmOpen);
   const setFaceBoxes = useProcessStore((s) => s.setFaceBoxes);
   const setFilterBypass = useProcessStore((s) => s.setFilterBypass);
@@ -848,11 +850,14 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
         valueFontFamily: activeText?.params.fontFamily ?? "sans-serif",
       },
     );
-  const sizeCell = () =>
+  // 設定 cell (keim 2026-12-28): label 設定, value stays
+  // the font size; popup holds direction toggle, 文字サイズ
+  // and フキダシ太さ / 輪郭線太さ.
+  const settingCell = () =>
     layerCell(
-      "文字サイズ",
+      "設定",
       `${activeText?.params.fontSize ?? 0}px`,
-      "文字サイズ",
+      "テキストの設定",
       () => toggleLayerCellPopup("size"),
       { pressed: layerCellPopup === "size" },
     );
@@ -1917,6 +1922,32 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                   })}
                 </div>
               )}
+              {drawOpen && drawTextEditOpen && activeText && (
+                <div
+                  className="absolute inset-x-2 z-40 border border-[var(--border)] bg-[var(--surface)] px-2 py-2"
+                  role="group"
+                  aria-label="テキスト編集"
+                  style={{ bottom: "8rem" }}
+                >
+                  <textarea
+                    aria-label="テキストレイヤーの文字列"
+                    value={activeText.params.text}
+                    rows={2}
+                    autoFocus
+                    onChange={(e) => updateActiveTextLayer({ params: { ...activeText.params, text: e.target.value } })}
+                    className="w-full border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-sm text-[var(--text)]"
+                  />
+                  <button
+                    type="button"
+                    aria-label="テキスト編集を閉じる"
+                    onClick={() => setDrawTextEditOpen(false)}
+                    className="mt-1 w-full border border-[var(--border)] px-1 text-xs font-semibold"
+                    style={{ minHeight: "2.25rem" }}
+                  >
+                    閉じる
+                  </button>
+                </div>
+              )}
               {drawOpen && (
                 <div
                   className="absolute inset-x-0 z-10 grid border-t border-[var(--border)] bg-[var(--surface)]"
@@ -1987,7 +2018,9 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                   >
                     <span className="text-[0.625rem] font-semibold leading-none">タイプ</span>
                     <span className="text-[0.6rem] font-semibold leading-tight">
-                      {activeStamp
+                      {activeText
+                        ? "テキスト"
+                        : activeStamp
                         ? activeStamp.activePatternId === STAMP_RANDOM
                           ? "ランダム"
                           : activeStamp.activePatternId
@@ -3109,8 +3142,18 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                   </div>
                 )}
                 {layerCellPopup === "size" && activeText && (
-                  <div className="absolute z-30 border border-[var(--border)] bg-[var(--surface)] px-2 py-1" role="group" aria-label="文字サイズの調整" style={{ bottom: "11.25rem", left: 0, width: "calc(100% * 5 / 6)" }}>
+                  <div className="absolute z-30 border border-[var(--border)] bg-[var(--surface)] px-2 py-1" role="group" aria-label="設定の調整" style={{ bottom: "11.25rem", left: 0, width: "calc(100% * 5 / 6)" }}>
                     <div className="grid gap-1">
+                      <button
+                        type="button"
+                        aria-label="縦書き横書き切替"
+                        aria-pressed={activeText.params.writingMode === "vertical-rl"}
+                        onClick={() => updateActiveTextLayer({ params: { ...activeText.params, writingMode: activeText.params.writingMode === "vertical-rl" ? "horizontal-tb" : "vertical-rl" } })}
+                        className="border border-[var(--border)] px-1 text-xs font-semibold"
+                        style={{ minHeight: "2.25rem" }}
+                      >
+                        方向：{activeText.params.writingMode === "vertical-rl" ? "縦書き" : "横書き"}
+                      </button>
                       <div className="grid items-center gap-1" style={{ gridTemplateColumns: "7rem 1fr" }}>
                         <span className="text-xs font-semibold">文字サイズ {activeText.params.fontSize}px</span>
                         <input
@@ -3124,6 +3167,19 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                       </div>
                       {/* フキダシ太さ (keim 2026-12-28): balloon
                           outline width 0-20px; 0 = no outline. */}
+                      {activeText.variant === "text" && (
+                        <div className="grid items-center gap-1" style={{ gridTemplateColumns: "7rem 1fr" }}>
+                          <span className="text-xs font-semibold">輪郭線太さ {activeText.outline?.width ?? 0}px</span>
+                          <input
+                            type="range" min={0} max={24} step={1}
+                            aria-label="輪郭線太さ"
+                            value={activeText.outline?.width ?? 0}
+                            onChange={(e) => { const w = Number(e.target.value); updateActiveTextLayer({ outline: w > 0 ? { ...(activeText.outline ?? DEFAULT_TEXT_OUTLINE_EFFECT), width: w } : null }); }}
+                            className="w-full"
+                            style={{ height: "1.25rem", minHeight: "1.25rem", padding: 0, margin: 0 }}
+                          />
+                        </div>
+                      )}
                       {activeText.variant !== "text" && (
                         <div className="grid items-center gap-1" style={{ gridTemplateColumns: "7rem 1fr" }}>
                           <span className="text-xs font-semibold">フキダシ太さ {activeText.outline?.width ?? 0}px</span>
@@ -3141,54 +3197,21 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                     </div>
                   </div>
                 )}
-                {layerCellPopup === "textSettings" && activeText && (
+                {layerCellPopup === "textColor" && activeText && (
                   <div
                     className="absolute z-30 border border-[var(--border)] bg-[var(--surface)] px-2 py-2"
                     role="group"
-                    aria-label="テキスト設定"
+                    aria-label="色の設定"
                     style={{ bottom: "11.25rem", left: 0, width: "calc(100% * 5 / 6)" }}
-                    onPointerDownCapture={(e) => {
-                      if ((e.target as HTMLElement).closest("textarea")) return;
-                      const a = document.activeElement;
-                      if (a instanceof HTMLTextAreaElement) a.blur();
-                    }}
                   >
                     <div className="grid gap-1">
-                      <textarea
-                        aria-label="テキストレイヤーの文字列"
-                        value={activeText.params.text}
-                        rows={2}
-                        onChange={(e) => updateActiveTextLayer({ params: { ...activeText.params, text: e.target.value } })}
-                        className="w-full border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-sm text-[var(--text)]"
-                      />
-                      <button
-                        type="button"
-                        aria-label="縦書き横書き切替"
-                        aria-pressed={activeText.params.writingMode === "vertical-rl"}
-                        onClick={() => updateActiveTextLayer({ params: { ...activeText.params, writingMode: activeText.params.writingMode === "vertical-rl" ? "horizontal-tb" : "vertical-rl" } })}
-                        className="border border-[var(--border)] px-1 text-xs font-semibold"
-                        style={{ minHeight: "2.25rem" }}
-                      >
-                        方向：{activeText.params.writingMode === "vertical-rl" ? "縦書き" : "横書き"}
-                      </button>
-                      <div className="grid items-center gap-1" style={{ gridTemplateColumns: "5.5rem 1fr" }}>
-                        <span className="text-xs font-semibold">境界線 {activeText.outline?.width ?? 0}px</span>
-                        <input
-                          type="range" min={0} max={24} step={1}
-                          aria-label="テキストの境界線の太さ"
-                          value={activeText.outline?.width ?? 0}
-                          onChange={(e) => { const w = Number(e.target.value); updateActiveTextLayer({ outline: w > 0 ? { ...(activeText.outline ?? DEFAULT_TEXT_OUTLINE_EFFECT), width: w } : null }); }}
-                          className="w-full"
-                          style={{ height: "1.25rem", minHeight: "1.25rem", padding: 0, margin: 0 }}
-                        />
-                      </div>
                       <div className="flex items-center gap-1">
                         <button type="button" aria-label="テキスト色" aria-expanded={textColorTarget === "text"} onClick={() => setTextColorTarget((v) => (v === "text" ? null : "text"))} className="flex flex-1 items-center justify-center gap-1 border border-[var(--border)] px-1 text-xs font-semibold" style={{ minHeight: "2.25rem" }}>
                           テキスト色
                           <span aria-hidden="true" className="block h-5 w-8 border border-[var(--border)]" style={{ backgroundColor: activeText.params.color }} />
                         </button>
-                        <button type="button" aria-label="境界線色" aria-expanded={textColorTarget === "stroke"} onClick={() => setTextColorTarget((v) => (v === "stroke" ? null : "stroke"))} className="flex flex-1 items-center justify-center gap-1 border border-[var(--border)] px-1 text-xs font-semibold" style={{ minHeight: "2.25rem" }}>
-                          境界色
+                        <button type="button" aria-label="輪郭線色" aria-expanded={textColorTarget === "stroke"} onClick={() => setTextColorTarget((v) => (v === "stroke" ? null : "stroke"))} className="flex flex-1 items-center justify-center gap-1 border border-[var(--border)] px-1 text-xs font-semibold" style={{ minHeight: "2.25rem" }}>
+                          輪郭線色
                           <span aria-hidden="true" className="block h-5 w-8 border border-[var(--border)]" style={{ backgroundColor: activeText.outline?.color ?? "#ffffff" }} />
                         </button>
                       </div>
@@ -3206,16 +3229,9 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                     </div>
                   </div>
                 )}
-                {layerCellPopup === "balloonText" && activeText && (
-                  <div className="absolute z-30 border border-[var(--border)] bg-[var(--surface)] px-2 py-2" role="group" aria-label="吹き出しテキスト" style={{ bottom: "11.25rem", left: 0, width: "calc(100% * 5 / 6)" }}>
+                {layerCellPopup === "balloonColor" && activeText && (
+                  <div className="absolute z-30 border border-[var(--border)] bg-[var(--surface)] px-2 py-2" role="group" aria-label="色の設定" style={{ bottom: "11.25rem", left: 0, width: "calc(100% * 5 / 6)" }}>
                     <div className="grid gap-1">
-                      <textarea
-                        aria-label="テキストレイヤーの文字列"
-                        value={activeText.params.text}
-                        rows={2}
-                        onChange={(e) => updateActiveTextLayer({ params: { ...activeText.params, text: e.target.value } })}
-                        className="w-full border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-sm text-[var(--text)]"
-                      />
                       {/* 文字色 / フキダシ色 / フキダシ線色
                           (keim 2026-12-28): three columns under
                           the text input. */}
@@ -3249,35 +3265,59 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                           style={{ width: "100%", height: 140 }}
                         />
                       )}
-                      {/* 文字位置 (keim 2026-12-28): lettering
-                          offset relative to the balloon. */}
-                      <div className="grid items-center gap-1" style={{ gridTemplateColumns: "7rem 1fr" }}>
-                        <span className="text-xs font-semibold">文字位置X {activeText.params.offsetX ?? 0}px</span>
-                        <input
-                          type="range" min={-200} max={200} step={2}
-                          aria-label="文字位置X"
-                          value={activeText.params.offsetX ?? 0}
-                          onChange={(e) => updateActiveTextLayer({ params: { ...activeText.params, offsetX: Number(e.target.value) } })}
-                          className="w-full"
-                          style={{ height: "1.25rem", minHeight: "1.25rem", padding: 0, margin: 0 }}
-                        />
-                      </div>
-                      <div className="grid items-center gap-1" style={{ gridTemplateColumns: "7rem 1fr" }}>
-                        <span className="text-xs font-semibold">文字位置Y {activeText.params.offsetY ?? 0}px</span>
-                        <input
-                          type="range" min={-200} max={200} step={2}
-                          aria-label="文字位置Y"
-                          value={activeText.params.offsetY ?? 0}
-                          onChange={(e) => updateActiveTextLayer({ params: { ...activeText.params, offsetY: Number(e.target.value) } })}
-                          className="w-full"
-                          style={{ height: "1.25rem", minHeight: "1.25rem", padding: 0, margin: 0 }}
-                        />
-                      </div>
+                                          </div>
+                  </div>
+                )}
+                {layerCellPopup === "balloonTail" && activeText && (
+                  <div className="absolute z-30 border border-[var(--border)] bg-[var(--surface)]" role="group" aria-label="しっぽの選択" style={{ bottom: "11.25rem", left: 0, width: "calc(100% * 5 / 6)" }}>
+                    <div className="grid grid-cols-5">
+                      {(
+                        [
+                          ["none", "なし"],
+                          ["top", "上"],
+                          ["bottom", "下"],
+                          ["left", "左"],
+                          ["right", "右"],
+                        ] as const
+                      ).map(([value, label]) => (
+                        <button
+                          key={value}
+                          type="button"
+                          aria-label={`しっぽ${label}`}
+                          aria-pressed={value === "none" ? !activeText.balloon?.tail : false}
+                          disabled={!activeText.balloon}
+                          onClick={() => {
+                            const b = activeText.balloon;
+                            if (!b) return;
+                            const r = activeText.rect;
+                            const cx = (r.minX + r.maxX) / 2;
+                            const cy = (r.minY + r.maxY) / 2;
+                            const tail =
+                              value === "none"
+                                ? null
+                                : value === "top"
+                                  ? { x: cx, y: r.minY - 60 }
+                                  : value === "bottom"
+                                    ? { x: cx, y: r.maxY + 60 }
+                                    : value === "left"
+                                      ? { x: r.minX - 60, y: cy }
+                                      : { x: r.maxX + 60, y: cy };
+                            updateActiveTextLayer({
+                              balloon: { shape: b.shape, tail, fill: b.fill },
+                            });
+                            setLayerCellPopup(null);
+                          }}
+                          className="flex items-center justify-center px-1 py-0 text-xs font-semibold disabled:opacity-50"
+                          style={{ minHeight: "2.5rem" }}
+                        >
+                          {label}
+                        </button>
+                      ))}
                     </div>
                   </div>
                 )}
                 {layerCellPopup === "balloonKind" && activeText && (
-                  <div className="absolute z-30 border border-[var(--border)] bg-[var(--surface)]" role="group" aria-label="バルーン種類の選択" style={{ bottom: "11.25rem", left: 0, width: "calc(100% * 5 / 6)" }}>
+                  <div className="absolute z-30 border border-[var(--border)] bg-[var(--surface)]" role="group" aria-label="種類の選択" style={{ bottom: "11.25rem", left: 0, width: "calc(100% * 5 / 6)" }}>
                     <div className="grid grid-cols-5">
                       {(
                         [
@@ -3503,44 +3543,41 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                     <>
                       {blendCell()}
                       {alphaCell()}
-                      {fontCell()}
-                      {sizeCell()}
-                      {layerCell("設定", "テキスト", "レイヤーの設定", () => toggleLayerCellPopup("textSettings"), {
-                        pressed: layerCellPopup === "textSettings",
+                      {layerCell("色", "", "テキストの色", () => toggleLayerCellPopup("textColor"), {
+                        pressed: layerCellPopup === "textColor",
+                        swatch: activeText.params.color,
                       })}
+                      {fontCell()}
+                      {settingCell()}
                     </>
                   )}
                   {layerKind === "balloon" && activeText && (
                     <>
-                      {layerCell("テキスト", activeText.params.text.slice(0, 6) || "—", "吹き出しのテキスト", () => toggleLayerCellPopup("balloonText"), {
-                        pressed: layerCellPopup === "balloonText",
-                      })}
                       {layerCell(
-                        "方向",
-                        activeText.params.writingMode === "vertical-rl" ? "縦書き" : "横書き",
-                        "縦書き横書き切替",
-                        () =>
-                          updateActiveTextLayer({
-                            params: {
-                              ...activeText.params,
-                              writingMode:
-                                activeText.params.writingMode === "vertical-rl"
-                                  ? "horizontal-tb"
-                                  : "vertical-rl",
-                            },
-                          }),
-                      )}
-                      {fontCell()}
-                      {sizeCell()}
-                      {layerCell(
-                        "バルーン種類",
+                        "種類",
                         activeText.balloon
                           ? { normal: "通常", cloud: "雲", jagged: "ギザ", rect: "四角" }[activeText.balloon.shape]
                           : "なし",
-                        "バルーン種類",
+                        "吹き出しの種類",
                         () => toggleLayerCellPopup("balloonKind"),
                         { pressed: layerCellPopup === "balloonKind" },
                       )}
+                      {layerCell(
+                        "しっぽ",
+                        activeText.balloon?.tail ? "有" : "なし",
+                        "吹き出しのしっぽ",
+                        () => toggleLayerCellPopup("balloonTail"),
+                        {
+                          pressed: layerCellPopup === "balloonTail",
+                          disabled: activeLocked || !activeText.balloon,
+                        },
+                      )}
+                      {layerCell("色", "", "吹き出しの色", () => toggleLayerCellPopup("balloonColor"), {
+                        pressed: layerCellPopup === "balloonColor",
+                        swatch: activeText.balloon?.fill ?? "#ffffff",
+                      })}
+                      {fontCell()}
+                      {settingCell()}
                     </>
                   )}
                   {layerKind === "effect" && activeEffect && (
