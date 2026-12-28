@@ -2667,9 +2667,11 @@ export function App() {
   }
 
   // Stamp-tab upload (keim 2026-12-28): same flow as the
-  // upload tab (multi-file FAB, progress rows at the top),
-  // but the files register as stamp patterns (PNG only,
-  // 5MB — the backend's stamp rule).
+  // upload tab (multi-file FAB, progress rows at the top,
+  // no accept attribute on the file input), but the files
+  // register as stamp patterns (PNG/JPEG, 5MB — the
+  // backend's stamp rule; the type check below mirrors
+  // the upload tab's).
   async function onListStampUploadChange(files: FileList | null) {
     if (!files || files.length === 0) return;
     const batch = Array.from(files).map((file) => ({
@@ -15389,7 +15391,6 @@ export function App() {
                     ref={listStampUploadInputRef}
                     type="file"
                     multiple
-                    accept="image/png,image/jpeg"
                     aria-label="スタンプファイルを選択"
                     className="sr-only"
                     style={{ minHeight: 0, height: "1px", width: "1px", margin: 0, padding: 0 }}

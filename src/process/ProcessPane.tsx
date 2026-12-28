@@ -1607,7 +1607,6 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                   <input
                     ref={stampUploadRef}
                     type="file"
-                    accept="image/png,image/jpeg"
                     aria-label="スタンプパターンの画像"
                     className="hidden"
                     onChange={(e) => {
@@ -3089,7 +3088,6 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                     <input
                       ref={stampUploadRef}
                       type="file"
-                      accept="image/png,image/jpeg"
                       aria-label="スタンプパターンの画像"
                       className="hidden"
                       onChange={(e) => {
