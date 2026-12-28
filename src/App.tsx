@@ -1572,6 +1572,7 @@ export function App() {
       // 2026-12-23): the current page view rides along.
       void finishMangaPanelEdit(captureProcessView());
     } else {
+      setMangaFromArchive(false);
       parkProcessVisit();
       switchTab("manga");
     }
@@ -1747,16 +1748,34 @@ export function App() {
   // is the Android-back route; the on-screen back button
   // goes to the Editor (closeMangaPaneToEditor below).
   function closeMangaPaneToProcess() {
+    mangaArchiveDetourRef.current = true;
     if (!restoreParkedProcessVisit()) forcePaneHooksRef.current = true;
     switchTab("process");
   }
   // Manga pane on-screen back (keim 2026-12-21): lands on
   // the Editor (main pane), same as the process pane's back
-  // button. A parked normal process visit is kept, not
-  // dropped: re-entering the process pane for the same
+  // button — except while editing a page opened from the
+  // archive list (keim 2026-12-28), when it returns to the
+  // archive list. A parked normal process visit is kept,
+  // not dropped: re-entering the process pane for the same
   // source image restores it (onEnterProcessPane); entering
   // for a different image discards it and starts fresh.
   function closeMangaPaneToEditor() {
+    if (mangaFromArchive) {
+      setMangaFromArchive(false);
+      setHistoryTab("archive");
+      // Pop the manga entry so the archive list's own
+      // back button continues to the Editor instead of
+      // returning here; after a panel-edit detour the
+      // entry below is the process pane, so switch
+      // directly instead (judgment).
+      if (!mangaArchiveDetourRef.current) {
+        window.history.back();
+      } else {
+        switchTab("history");
+      }
+      return;
+    }
     switchTab("editor");
   }
   // Process-pane entry target, recorded synchronously by the
@@ -1780,6 +1799,20 @@ export function App() {
   // consumed by the display-anchor effect so the process
   // pane opens at the same position and magnification.
   const pendingMangaViewRef = useRef<PageViewTransfer | null>(null);
+  // True while the manga pane edits a page opened from
+  // the archive list (keim 2026-12-28): its back button
+  // returns to the archive list instead of the Editor.
+  // Set by openArchivePage, cleared by entering the manga
+  // pane from the Editor / a normal process visit, by
+  // the pane replacing the document (new page / JSON
+  // import), and by the back action itself. A panel-edit
+  // detour through the process pane keeps it.
+  const [mangaFromArchive, setMangaFromArchive] = useState(false);
+  // A panel-edit detour through the process pane pushes
+  // extra history entries, so the archive back can no
+  // longer simply pop the manga entry (see
+  // closeMangaPaneToEditor).
+  const mangaArchiveDetourRef = useRef(false);
   const [mangaReturn, setMangaReturn] = useState<{
     docId: string;
     panelId: string;
@@ -1831,6 +1864,7 @@ export function App() {
     panel: PanelGroup,
     view?: PageViewTransfer,
   ) {
+    mangaArchiveDetourRef.current = true;
     const page = doc.pages.find((pg) =>
       pg.panels.some((pn) => pn.id === panel.id),
     );
@@ -9818,6 +9852,8 @@ export function App() {
       await saveDocumentLocal(doc, false);
       await markDocumentServerSaved(doc.id, []);
       setMangaReturn({ docId: doc.id, panelId: doc.pages[0]?.panels[0]?.id ?? "" });
+      mangaArchiveDetourRef.current = false;
+      setMangaFromArchive(true);
       switchTab("manga");
     } catch (e) {
       setSaveError(
@@ -12576,6 +12612,7 @@ export function App() {
                 type="button"
                 aria-label="漫画ペインを開く"
                 onClick={() => {
+                  setMangaFromArchive(false);
                   setProcessSource(editorSource);
                   switchTab("manga");
                 }}
@@ -13384,6 +13421,8 @@ export function App() {
         {tab === "manga" && (
           <MangaPane
             onBack={closeMangaPaneToEditor}
+            backToArchive={mangaFromArchive}
+            onArchiveOriginReset={() => setMangaFromArchive(false)}
             currentImage={mangaCurrentImage}
             imageCandidates={mangaImageCandidates}
             onEditPanel={(doc, panel, view) => void openMangaPanelEdit(doc, panel, view)}

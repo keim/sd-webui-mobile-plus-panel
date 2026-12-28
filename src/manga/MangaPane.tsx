@@ -480,6 +480,14 @@ function saveNewPageSettings(settings: NewPageSettings): void {
 
 export function MangaPane(props: {
   onBack: () => void;
+  // True while the page being edited was opened from the
+  // archive list (keim 2026-12-28): the back button then
+  // returns to the archive list instead of the Editor.
+  // Creating a new page / importing JSON replaces the
+  // document, so the pane reports that through
+  // onArchiveOriginReset and the back destination reverts.
+  backToArchive?: boolean;
+  onArchiveOriginReset?: () => void;
   currentImage: MangaCurrentImage;
   imageCandidates?: MangaImageCandidate[];
   // Phase 2: expand the selected PanelGroup into the
@@ -610,9 +618,6 @@ export function MangaPane(props: {
     startX: number;
     startY: number;
   } | null>(null);
-  // Overwrite-save confirmation popup (keim 2026-12-27),
-  // opened by the capsule サーバ保存 button.
-  const [overwriteConfirm, setOverwriteConfirm] = useState(false);
   // Bleed sub-popup of the split popup (keim 2026-12-24):
   // opened by the 断ち切り button, only for a selected
   // main (split-tree) panel.
@@ -1052,7 +1057,7 @@ export function MangaPane(props: {
     // the red dot shows until a server save.
     setObjectText(null);
     setObjectMessage(null);
-    setOverwriteConfirm(false);
+    props.onArchiveOriginReset?.();
     setNewPageOpen(false);
   };
 
@@ -1084,7 +1089,6 @@ export function MangaPane(props: {
       frameWidthPx: String(settings.frameWidthPx),
     });
     setTool(null);
-    setOverwriteConfirm(false);
     setPageSettingsOpen(true);
   };
   const updatePageSettingsForm = (
@@ -1185,7 +1189,6 @@ export function MangaPane(props: {
       setObjectText(null);
       setObjectMessage(null);
     }
-    setOverwriteConfirm(false);
     if (tool === next) {
       setTool(null);
       return;
@@ -1848,10 +1851,12 @@ export function MangaPane(props: {
   // Archive save (keim 2026-12-28): the capsule サーバ保存
   // button (save icon; red dot = unsaved edits) opens a
   // two-row popup — 上書き保存 / 別名で保存 on top,
-  // download name / jpg / png below. 上書き保存 is
-  // enabled only for a page bound to an archive folder
+  // download name / jpg / png below. 上書き保存 runs
+  // immediately, no confirmation (keim 2026-12-28), and
+  // is enabled only for a page bound to an archive folder
   // (opened from the archive list, or the page a save-as
-  // just created); a new page / JSON import disables it.
+  // just created) WITH unsaved edits; unedited, a new
+  // page, and a JSON import all disable it.
   // 別名で保存 writes a new numbered archive page. Both
   // stay in the pane with a notice (judgment: the popup
   // also carries the download, so it is a checkpoint hub,
@@ -1869,13 +1874,12 @@ export function MangaPane(props: {
       : null;
   const saveToArchive = async (mode: "new" | "overwrite") => {
     if (!doc || !page || saveState === "saving") return;
-    if (mode === "overwrite" && !boundArchiveId) return;
+    if (mode === "overwrite" && (!boundArchiveId || !dirty)) return;
     saveModeRef.current = mode;
     flushPendingSave();
     setSaveState("saving");
     setSaveError(null);
     setSaveNotice(null);
-    setOverwriteConfirm(false);
     window.clearTimeout(saveNoticeTimerRef.current);
     try {
       const single = doc.pages.length === 1;
@@ -1979,7 +1983,7 @@ export function MangaPane(props: {
       clearSelection();
       setTool(null);
       setObjectText(null);
-      setOverwriteConfirm(false);
+      props.onArchiveOriginReset?.();
       setImportText("");
       setImportMessage(
         warnings.length > 0
@@ -2056,12 +2060,28 @@ export function MangaPane(props: {
     >
       {/* Back button: same position and dress as the process
           pane's (keim 2026-12-21) — top-right floating round
-          chevron, lands on the Editor. The toolbar reserves
-          right padding so nothing runs under it. */}
+          chevron. It lands on the Editor, except while
+          editing a page opened from the archive list
+          (keim 2026-12-28), when it returns to the archive
+          list; unsaved edits ask first there (judgment:
+          picking another archive page would replace the
+          temporary local slot and drop them). The toolbar
+          reserves right padding so nothing runs under it. */}
       <button
         type="button"
-        aria-label="Editorに戻る"
-        onClick={props.onBack}
+        aria-label={props.backToArchive ? "アーカイブ一覧に戻る" : "Editorに戻る"}
+        onClick={() => {
+          if (
+            props.backToArchive &&
+            dirty &&
+            !window.confirm(
+              "未保存の編集があります。アーカイブ一覧に戻りますか？",
+            )
+          ) {
+            return;
+          }
+          props.onBack();
+        }}
         className="absolute right-2 top-2 z-[19] flex items-center justify-center rounded-full border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] shadow-lg"
         style={{ width: "3.375rem", height: "3.375rem", minHeight: "3.375rem" }}
       >
@@ -3030,8 +3050,9 @@ export function MangaPane(props: {
           >
             {/* Save popup (keim 2026-12-28), opened by the
                 capsule サーバ保存 button: two rows. Top:
-                上書き保存 (enabled only when bound to an
-                archive page; confirmation first) / 別名で
+                上書き保存 (immediate, no confirmation;
+                enabled only when bound to an archive page
+                with unsaved edits) / 別名で
                 保存 (new numbered archive page). Bottom:
                 download name / jpg / png (the download
                 moved here from the deleted 保存 button).
@@ -3042,8 +3063,8 @@ export function MangaPane(props: {
               <button
                 type="button"
                 aria-label="上書き保存"
-                disabled={!boundArchiveId || saveState === "saving"}
-                onClick={() => setOverwriteConfirm(true)}
+                disabled={!boundArchiveId || !dirty || saveState === "saving"}
+                onClick={() => void saveToArchive("overwrite")}
                 className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 text-[10px] font-semibold whitespace-nowrap disabled:opacity-50"
                 style={{ minHeight: "3.25rem" }}
               >
@@ -3114,41 +3135,6 @@ export function MangaPane(props: {
                   <path d="M4 20h16" />
                 </svg>
                 png
-              </button>
-            </div>
-          </div>
-        )}
-        {overwriteConfirm && boundArchiveId && (
-          <div
-            className="absolute inset-x-0 z-30 grid gap-2 border-t bg-[var(--surface)] px-3 py-3"
-            role="alertdialog"
-            aria-label="上書き保存確認"
-            style={{ bottom: "4.25rem" }}
-          >
-            <p className="text-sm text-[var(--text)]">
-              アーカイブページを上書き保存しますか？
-            </p>
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                aria-label="上書き保存キャンセル"
-                onClick={() => setOverwriteConfirm(false)}
-                className="rounded-full border border-[var(--border)] px-3 py-3 text-sm font-semibold text-[var(--text)]"
-              >
-                キャンセル
-              </button>
-              <button
-                type="button"
-                aria-label="上書き保存実行"
-                disabled={saveState === "saving"}
-                onClick={() => void saveToArchive("overwrite")}
-                className="rounded-full border border-[var(--border)] px-3 py-3 text-sm font-semibold disabled:opacity-50"
-                style={{
-                  backgroundColor: "var(--accent)",
-                  color: "var(--accent-text)",
-                }}
-              >
-                上書き保存
               </button>
             </div>
           </div>
