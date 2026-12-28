@@ -16,6 +16,7 @@ import { existsSync } from "node:fs";
 import { mkdir, readFile, writeFile, copyFile, rm, readdir } from "node:fs/promises";
 import { join, extname } from "node:path";
 import { inflateSync } from "node:zlib";
+import { spawn } from "node:child_process";
 
 const PORT = Number(process.env.MOCK_PORT || 8899);
 const ROOT = new URL("..", import.meta.url).pathname;
@@ -70,6 +71,48 @@ const imageSizeFromBytes = (buf) => {
   return null;
 };
 const fileUrl = (key) => (key ? `files/${key}` : null);
+
+// Stamp pattern normalization (keim 2026-12-28), mirroring
+// the backend PIL conversion exactly by running the same
+// algorithm in python3/PIL: stored form is a white
+// single-color RGBA PNG; effective alpha kept (RGB
+// whitened), otherwise luminance -> inverted alpha.
+const STAMP_CONVERT_PY = `
+import base64, io, sys
+from PIL import Image
+data = base64.b64decode(sys.stdin.read())
+try:
+    with Image.open(io.BytesIO(data)) as img:
+        img.load()
+        alpha = None
+        if img.mode in ("RGBA", "LA") or (
+                img.mode == "P" and "transparency" in img.info):
+            channel = img.convert("RGBA").getchannel("A")
+            if channel.getextrema()[0] < 255:
+                alpha = channel
+        if alpha is None:
+            alpha = img.convert("L").point(lambda v: 255 - v)
+        out = Image.new("RGBA", img.size, (255, 255, 255, 0))
+        out.putalpha(alpha)
+        buf = io.BytesIO()
+        out.save(buf, format="PNG")
+        sys.stdout.write(base64.b64encode(buf.getvalue()).decode())
+except Exception:
+    sys.exit(1)
+`;
+function convertStampPattern(bytes) {
+  return new Promise((resolve) => {
+    const proc = spawn("python3", ["-c", STAMP_CONVERT_PY]);
+    let out = "";
+    proc.stdout.on("data", (d) => { out += d; });
+    proc.on("error", () => resolve(null));
+    proc.on("close", (code) => {
+      resolve(code === 0 && out
+        ? Buffer.from(out, "base64") : null);
+    });
+    proc.stdin.end(bytes.toString("base64"));
+  });
+}
 
 // --- fixtures ------------------------------------------------------------
 const seedDictionary = JSON.parse(
@@ -1354,12 +1397,21 @@ const ACTIONS = {
   },
   uploadStampPattern: async (args) => {
     const bytes = Buffer.from(String(args.dataBase64 ?? ""), "base64");
-    if (!(bytes[0] === 0x89 && bytes[1] === 0x50)) {
-      return { ok: false, error: "スタンプパターンはPNGで指定してください。", pattern: null };
+    const isPng = bytes[0] === 0x89 && bytes[1] === 0x50;
+    const isJpeg = bytes[0] === 0xff && bytes[1] === 0xd8;
+    if (!isPng && !isJpeg) {
+      return { ok: false, error: "スタンプパターンはPNGかJPGで指定してください。", pattern: null };
+    }
+    if (bytes.length > 5 * 1024 * 1024) {
+      return { ok: false, error: "画像が大きすぎます（5 MB まで）。", pattern: null };
+    }
+    const converted = await convertStampPattern(bytes);
+    if (!converted) {
+      return { ok: false, error: "スタンプパターンを読み取れませんでした。", pattern: null };
     }
     const id = `upload-${Date.now().toString(16)}-${Math.random().toString(36).slice(2, 8)}`;
-    await putFile(`stamps/${id}.png`, bytes);
-    const size = imageSizeFromBytes(bytes);
+    await putFile(`stamps/${id}.png`, converted);
+    const size = imageSizeFromBytes(converted);
     return {
       ok: true, error: null,
       pattern: {

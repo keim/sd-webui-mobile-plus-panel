@@ -2697,7 +2697,8 @@ export function App() {
     let done = 0;
     const failed: string[] = [];
     for (const { file, key, previewUrl } of batch) {
-      if (file.type !== "image/png" || file.size > 5 * 1024 * 1024) {
+      if ((file.type !== "image/png" && file.type !== "image/jpeg") ||
+          file.size > 5 * 1024 * 1024) {
         failed.push(file.name);
         patch(key, { status: "error" });
         continue;
@@ -2728,7 +2729,7 @@ export function App() {
     if (failed.length > 0) {
       setSaveNotice(null);
       setSaveError(
-        `アップロードできませんでした：${failed.join("、")}（PNG、5MB以下）`,
+        `アップロードできませんでした：${failed.join("、")}（PNG/JPG、5MB以下）`,
       );
     } else {
       setSaveError(null);
@@ -15388,7 +15389,7 @@ export function App() {
                     ref={listStampUploadInputRef}
                     type="file"
                     multiple
-                    accept="image/png"
+                    accept="image/png,image/jpeg"
                     aria-label="スタンプファイルを選択"
                     className="sr-only"
                     style={{ minHeight: 0, height: "1px", width: "1px", margin: 0, padding: 0 }}

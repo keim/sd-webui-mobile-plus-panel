@@ -57,6 +57,49 @@ function imageSizeFromBytes(bytes: Uint8Array | null | undefined): { w: number; 
   return null;
 }
 
+// Stamp pattern normalization (keim 2026-12-28), mirroring
+// the backend PIL conversion: stored form is a white
+// single-color RGBA PNG. Effective alpha is kept (RGB
+// whitened); without it, luminance maps to inverted alpha
+// (black opaque, white transparent).
+async function convertStampPattern(
+  bytes: Uint8Array,
+): Promise<Uint8Array | null> {
+  try {
+    const bmp = await createImageBitmap(
+      new Blob([bytes as BlobPart]),
+    );
+    const canvas = document.createElement("canvas");
+    canvas.width = bmp.width;
+    canvas.height = bmp.height;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return null;
+    ctx.drawImage(bmp, 0, 0);
+    const image = ctx.getImageData(0, 0, bmp.width, bmp.height);
+    const d = image.data;
+    let hasAlpha = false;
+    for (let i = 3; i < d.length; i += 4) {
+      if (d[i]! < 255) { hasAlpha = true; break; }
+    }
+    for (let i = 0; i < d.length; i += 4) {
+      if (!hasAlpha) {
+        const lum = Math.round(
+          (d[i]! * 299 + d[i + 1]! * 587 + d[i + 2]! * 114) / 1000,
+        );
+        d[i + 3] = 255 - lum;
+      }
+      d[i] = 255; d[i + 1] = 255; d[i + 2] = 255;
+    }
+    ctx.putImageData(image, 0, 0);
+    const blob = await new Promise<Blob | null>((resolve) =>
+      canvas.toBlob(resolve, "image/png"));
+    if (!blob) return null;
+    return new Uint8Array(await blob.arrayBuffer());
+  } catch {
+    return null;
+  }
+}
+
 // --- file store (bytes in memory, blob URLs cached per key) --------------
 const files = new Map<string, Uint8Array>();
 const blobUrls = new Map<string, string>();
@@ -1280,12 +1323,21 @@ const ACTIONS: Record<string, (args: Rec) => Promise<unknown>> = {
   },
   uploadStampPattern: async (args) => {
     const bytes = b64Decode(String(args.dataBase64 ?? ""));
-    if (!(bytes[0] === 0x89 && bytes[1] === 0x50)) {
-      return { ok: false, error: "スタンプパターンはPNGで指定してください。", pattern: null };
+    const isPng = bytes[0] === 0x89 && bytes[1] === 0x50;
+    const isJpeg = bytes[0] === 0xff && bytes[1] === 0xd8;
+    if (!isPng && !isJpeg) {
+      return { ok: false, error: "スタンプパターンはPNGかJPGで指定してください。", pattern: null };
+    }
+    if (bytes.length > 5 * 1024 * 1024) {
+      return { ok: false, error: "画像が大きすぎます（5 MB まで）。", pattern: null };
+    }
+    const converted = await convertStampPattern(bytes);
+    if (!converted) {
+      return { ok: false, error: "スタンプパターンを読み取れませんでした。", pattern: null };
     }
     const id = `upload-${Date.now().toString(16)}-${Math.random().toString(36).slice(2, 8)}`;
-    putFile(`stamps/${id}.png`, bytes);
-    const size = imageSizeFromBytes(bytes);
+    putFile(`stamps/${id}.png`, converted);
+    const size = imageSizeFromBytes(converted);
     return {
       ok: true, error: null,
       pattern: {
