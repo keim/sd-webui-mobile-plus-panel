@@ -240,6 +240,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
     setDrawLayerBlend,
     switchDrawTool,
     toggleDrawBalloonTool,
+    toggleDrawBalloonEraser,
     toggleBlurLink,
     toggleDrawLayerVisible,
     toggleDrawLayerLocked,
@@ -280,6 +281,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
   const drawTool = useProcessStore((s) => s.drawTool);
   const drawPenTool = useProcessStore((s) => s.drawPenTool);
   const drawBalloonTool = useProcessStore((s) => s.drawBalloonTool);
+  const drawBalloonEraser = useProcessStore((s) => s.drawBalloonEraser);
   const drawBalloonLobeIndex = useProcessStore((s) => s.drawBalloonLobeIndex);
   const drawTypeOpen = useProcessStore((s) => s.drawTypeOpen);
   const drawTextEditOpen = useProcessStore((s) => s.drawTextEditOpen);
@@ -2119,12 +2121,14 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                   <button
                     type="button"
                     aria-label="モード"
-                    aria-pressed={!activeText && drawTool === "eraser"}
-                    disabled={!!activeText}
+                    aria-pressed={isBalloonLayer ? drawBalloonEraser : !activeText && drawTool === "eraser"}
+                    disabled={!!activeText && !isBalloonLayer}
                     onClick={() =>
-                      switchDrawTool(
-                        drawTool === "eraser" ? drawPenTool : "eraser",
-                      )
+                      isBalloonLayer
+                        ? toggleDrawBalloonEraser()
+                        : switchDrawTool(
+                            drawTool === "eraser" ? drawPenTool : "eraser",
+                          )
                     }
                     className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 disabled:opacity-50"
                     style={{ minHeight: "3.25rem" }}
@@ -2132,11 +2136,13 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                     <span className="text-[0.625rem] font-semibold leading-none">モード</span>
                     <span className="text-[0.6rem] font-semibold leading-tight">
                       {isBalloonLayer
-                        ? drawBalloonTool === "text"
-                          ? "テキスト"
-                          : drawBalloonTool === "tail"
-                            ? "しっぽ"
-                            : "フキダシ"
+                        ? drawBalloonEraser
+                          ? "消しゴム"
+                          : drawBalloonTool === "text"
+                            ? "テキスト"
+                            : drawBalloonTool === "tail"
+                              ? "しっぽ"
+                              : "フキダシ"
                         : activeText
                           ? "伸縮回転"
                           : drawTool === "eraser"

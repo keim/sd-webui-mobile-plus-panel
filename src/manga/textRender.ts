@@ -420,37 +420,33 @@ export function tailFromDrag(
   };
 }
 
-// New balloon from a フキダシ-tool press outside every
-// lobe (keim 2026-12-28): a tap adds a balloon the
-// primary's size centered on the tap; a drag defines the
-// rect from start to drag point (a drag smaller than
-// 40px on either side still counts as a tap). Shape and
-// fill inherit the primary; lettering params inherit the
-// primary's with an empty string and no offset, so the
-// new balloon's text edits independently.
+// New balloon from a フキダシ-tool drag outside every
+// lobe (keim 2026-12-28): generation is drag-only — a
+// tap adds nothing. The drag defines the rect from start
+// to drag point, each side at least 40px (expanded in
+// the drag direction). Shape and fill inherit the
+// primary; lettering params inherit the primary's with
+// an empty string and no offset, so the new balloon's
+// text edits independently.
 export function balloonItemFromPress(
   spec: DrawTextSpec,
   start: { x: number; y: number },
   point: { x: number; y: number },
 ): BalloonItem {
-  const w = spec.rect.maxX - spec.rect.minX;
-  const h = spec.rect.maxY - spec.rect.minY;
-  const dw = Math.abs(point.x - start.x);
-  const dh = Math.abs(point.y - start.y);
-  const rect: DrawBBox =
-    dw < 40 || dh < 40
-      ? {
-          minX: start.x - w / 2,
-          minY: start.y - h / 2,
-          maxX: start.x + w / 2,
-          maxY: start.y + h / 2,
-        }
-      : {
-          minX: Math.min(start.x, point.x),
-          minY: Math.min(start.y, point.y),
-          maxX: Math.max(start.x, point.x),
-          maxY: Math.max(start.y, point.y),
-        };
+  const rect: DrawBBox = {
+    minX: Math.min(start.x, point.x),
+    minY: Math.min(start.y, point.y),
+    maxX: Math.max(start.x, point.x),
+    maxY: Math.max(start.y, point.y),
+  };
+  if (rect.maxX - rect.minX < 40) {
+    if (point.x >= start.x) rect.maxX = rect.minX + 40;
+    else rect.minX = rect.maxX - 40;
+  }
+  if (rect.maxY - rect.minY < 40) {
+    if (point.y >= start.y) rect.maxY = rect.minY + 40;
+    else rect.minY = rect.maxY - 40;
+  }
   return {
     shape: spec.balloon?.shape ?? "normal",
     tail: null,
@@ -551,6 +547,37 @@ export function balloonLobeResized(
       }
     : null;
   return withLobe(spec, lobeIndex, { ...lobe, rect, tail });
+}
+
+// Eraser-mode lobe removal (keim 2026-12-28): tapping a
+// balloon in 消しゴム mode deletes that lobe. Deleting an
+// extra just drops it. Deleting the primary promotes the
+// first extra into the primary slot (its rect / shape /
+// tail / fill / lettering; an extra without lettering
+// inherits the primary params with an empty string). With
+// no extra left the layer becomes balloon-none and keeps
+// its lettering.
+export function balloonLobeRemoved(
+  spec: DrawTextSpec,
+  lobeIndex: number,
+): DrawTextSpec {
+  const extras = spec.extraBalloons ?? [];
+  if (lobeIndex >= 0) {
+    return {
+      ...spec,
+      extraBalloons: extras.filter((_, i) => i !== lobeIndex),
+    };
+  }
+  const [first, ...rest] = extras;
+  if (!first) return { ...spec, balloon: null, extraBalloons: [] };
+  const { rect, params, ...balloon } = first;
+  return {
+    ...spec,
+    rect,
+    balloon,
+    params: params ?? { ...spec.params, text: "", offsetX: 0, offsetY: 0 },
+    extraBalloons: rest,
+  };
 }
 
 // One lobe's tail path: a triangle from inside the balloon

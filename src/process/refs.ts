@@ -142,9 +142,9 @@ export const balloonTextDragRef: { current: {
   current: null,
 };
 // Balloon draw フキダシ tool press outside every lobe
-// (keim 2026-12-28): a tap adds a primary-sized balloon
-// centered on the tap, a drag defines the new rect live.
-// extra0 restores on cancel / pinch.
+// (keim 2026-12-28): generation is drag-only (a tap adds
+// nothing); the drag defines the new rect live. extra0
+// restores on cancel / pinch.
 export const balloonAddDragRef: { current: {
     pointerId: number;
     startCanvas: { x: number; y: number };
@@ -166,6 +166,22 @@ export const balloonTailDragRef: { current: {
     balloon0: import("../geometry").BalloonSpec | null;
     extra0: import("../geometry").BalloonItem[] | undefined;
     active: boolean;
+    // Tail-tip drag point grab (keim 2026-12-28): pressing
+    // the square at the tail tip moves only the apex
+    // (base midpoint / base length stay); apex0 is the
+    // apex at press time.
+    apexOnly?: boolean;
+    apex0?: { x: number; y: number };
+  } | null } = {
+  current: null,
+};
+// Balloon draw 消しゴム mode tap (keim 2026-12-28): press
+// inside a lobe; releasing without arming a drag deletes
+// that lobe. Movement past the arm threshold cancels.
+export const balloonEraseTapRef: { current: {
+    pointerId: number;
+    startCanvas: { x: number; y: number };
+    lobeIndex: number;
   } | null } = {
   current: null,
 };

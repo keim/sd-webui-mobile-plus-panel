@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { balloonItemFromPress, balloonLobeMoved, balloonLobeResized, balloonLobes, lobeIndexAt, lobeParams, tailFromDrag, textBitmapBBox, textBlockBBox, textScaleDrag } from "./textRender";
+import { balloonItemFromPress, balloonLobeMoved, balloonLobeRemoved, balloonLobeResized, balloonLobes, lobeIndexAt, lobeParams, tailFromDrag, textBitmapBBox, textBlockBBox, textScaleDrag } from "./textRender";
 import {
   affineApply,
   affineCompose,
@@ -277,15 +277,27 @@ describe("per-lobe lettering + add balloon (keim 2026-12-28)", () => {
     expect(tb.minY).toBe(400);
     expect((tb.minX + tb.maxX) / 2).toBeCloseTo(660, 6);
   });
-  it("tap adds primary-sized balloon centered on tap; drag defines rect", () => {
-    const tap = balloonItemFromPress(base, { x: 100, y: 100 }, { x: 100, y: 100 });
-    expect(tap.rect).toEqual({ minX: 0, minY: -50, maxX: 200, maxY: 250 });
-    expect(tap.params).toMatchObject({ text: "", fontSize: 32, offsetX: 0 });
+  it("drag defines rect, sides at least 40px (tap generation deleted)", () => {
     const drag = balloonItemFromPress(base, { x: 100, y: 100 }, { x: 400, y: 500 });
     expect(drag.rect).toEqual({ minX: 100, minY: 100, maxX: 400, maxY: 500 });
-    // Small drag still counts as a tap.
+    expect(drag.params).toMatchObject({ text: "", fontSize: 32, offsetX: 0 });
+    // A short side expands to 40px in the drag direction.
     const small = balloonItemFromPress(base, { x: 100, y: 100 }, { x: 130, y: 300 });
-    expect(small.rect).toEqual(tap.rect);
+    expect(small.rect).toEqual({ minX: 100, minY: 100, maxX: 140, maxY: 300 });
+    const back = balloonItemFromPress(base, { x: 400, y: 500 }, { x: 390, y: 480 });
+    expect(back.rect).toEqual({ minX: 360, minY: 460, maxX: 400, maxY: 500 });
+  });
+  it("eraser removal: extra drops, primary promotes first extra, last leaves balloon-none", () => {
+    const dropped = balloonLobeRemoved(multi, 0);
+    expect(dropped.extraBalloons).toEqual([]);
+    expect(dropped.rect).toEqual(multi.rect);
+    const promoted = balloonLobeRemoved(multi, -1);
+    expect(promoted.rect).toEqual(multi.extraBalloons![0]!.rect);
+    expect(promoted.params.text).toBe("追加");
+    expect(promoted.extraBalloons).toEqual([]);
+    const none = balloonLobeRemoved(base, -1);
+    expect(none.balloon).toBeNull();
+    expect(none.params.text).toBe(base.params.text);
   });
   it("extra params survive strip/expand, offset 0 omitted", async () => {
     const { stripDerivableDocument } = await import("./model");

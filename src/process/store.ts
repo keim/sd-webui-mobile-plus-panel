@@ -105,6 +105,11 @@ export type ProcessState = {
   // しっぽ (drag from inside the balloon adds a tail).
   drawBalloonTool: "balloon" | "text" | "tail";
   setDrawBalloonTool: Setter<"balloon" | "text" | "tail">;
+  // Balloon draw 消しゴム mode (keim 2026-12-28): toggled
+  // from the draw panel mode cell; while on, tapping a
+  // balloon deletes that lobe. Switching the tool exits it.
+  drawBalloonEraser: boolean;
+  setDrawBalloonEraser: Setter<boolean>;
   // Balloon lobe the draw tools last touched (keim
   // 2026-12-28): -1 = primary, otherwise extraBalloons
   // index. The text edit popup and the draw font-size
@@ -291,6 +296,8 @@ export const useProcessStore = create<ProcessState>()((set, get) => ({
   setDrawTextEditOpen: makeSetter<boolean>(set, get, "drawTextEditOpen"),
   drawBalloonTool: "balloon",
   setDrawBalloonTool: makeSetter<"balloon" | "text" | "tail">(set, get, "drawBalloonTool"),
+  drawBalloonEraser: false,
+  setDrawBalloonEraser: makeSetter<boolean>(set, get, "drawBalloonEraser"),
   drawBalloonLobeIndex: -1,
   setDrawBalloonLobeIndex: makeSetter<number>(set, get, "drawBalloonLobeIndex"),
   drawBrush: 20,
