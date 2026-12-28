@@ -1923,29 +1923,33 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                 </div>
               )}
               {drawOpen && drawTextEditOpen && activeText && (
+                /* Text edit popup (keim 2026-12-28): overlays
+                   the bottom process capsule and the draw
+                   panel; round ✕ close at top-right; input
+                   area 2.5x the former height (rows 2 -> 5). */
                 <div
                   className="absolute inset-x-2 z-40 border border-[var(--border)] bg-[var(--surface)] px-2 py-2"
                   role="group"
                   aria-label="テキスト編集"
-                  style={{ bottom: "8rem" }}
+                  style={{ bottom: 0 }}
                 >
-                  <textarea
-                    aria-label="テキストレイヤーの文字列"
-                    value={activeText.params.text}
-                    rows={2}
-                    autoFocus
-                    onChange={(e) => updateActiveTextLayer({ params: { ...activeText.params, text: e.target.value } })}
-                    className="w-full border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-sm text-[var(--text)]"
-                  />
                   <button
                     type="button"
                     aria-label="テキスト編集を閉じる"
                     onClick={() => setDrawTextEditOpen(false)}
-                    className="mt-1 w-full border border-[var(--border)] px-1 text-xs font-semibold"
-                    style={{ minHeight: "2.25rem" }}
+                    className="absolute right-1 top-1 z-10 flex items-center justify-center rounded-full border border-[var(--border)] bg-[var(--surface)] text-sm font-semibold"
+                    style={{ width: "2rem", height: "2rem", minHeight: "2rem" }}
                   >
-                    閉じる
+                    ✕
                   </button>
+                  <textarea
+                    aria-label="テキストレイヤーの文字列"
+                    value={activeText.params.text}
+                    rows={5}
+                    autoFocus
+                    onChange={(e) => updateActiveTextLayer({ params: { ...activeText.params, text: e.target.value } })}
+                    className="w-full border border-[var(--border)] bg-[var(--surface)] px-2 py-1 pr-10 text-sm text-[var(--text)]"
+                  />
                 </div>
               )}
               {drawOpen && (
@@ -3166,7 +3170,9 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                         />
                       </div>
                       {/* フキダシ太さ (keim 2026-12-28): balloon
-                          outline width 0-20px; 0 = no outline. */}
+                          outline width 0-20px; 0 disables the
+                          outline but keeps its color (keim
+                          2026-12-28), same for text outline. */}
                       {activeText.variant === "text" && (
                         <div className="grid items-center gap-1" style={{ gridTemplateColumns: "7rem 1fr" }}>
                           <span className="text-xs font-semibold">輪郭線太さ {activeText.outline?.width ?? 0}px</span>
@@ -3174,7 +3180,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                             type="range" min={0} max={24} step={1}
                             aria-label="輪郭線太さ"
                             value={activeText.outline?.width ?? 0}
-                            onChange={(e) => { const w = Number(e.target.value); updateActiveTextLayer({ outline: w > 0 ? { ...(activeText.outline ?? DEFAULT_TEXT_OUTLINE_EFFECT), width: w } : null }); }}
+                            onChange={(e) => { const w = Number(e.target.value); updateActiveTextLayer({ outline: { ...(activeText.outline ?? DEFAULT_TEXT_OUTLINE_EFFECT), enabled: w > 0, width: w } }); }}
                             className="w-full"
                             style={{ height: "1.25rem", minHeight: "1.25rem", padding: 0, margin: 0 }}
                           />
@@ -3188,7 +3194,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                             aria-label="フキダシ太さ"
                             disabled={!activeText.balloon}
                             value={activeText.outline?.width ?? 0}
-                            onChange={(e) => { const w = Number(e.target.value); updateActiveTextLayer({ outline: w > 0 ? { ...(activeText.outline ?? DEFAULT_BALLOON_OUTLINE_EFFECT), enabled: true, width: w } : null }); }}
+                            onChange={(e) => { const w = Number(e.target.value); updateActiveTextLayer({ outline: { ...(activeText.outline ?? DEFAULT_BALLOON_OUTLINE_EFFECT), enabled: w > 0, width: w } }); }}
                             className="w-full"
                             style={{ height: "1.25rem", minHeight: "1.25rem", padding: 0, margin: 0 }}
                           />
