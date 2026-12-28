@@ -251,6 +251,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
   const drawOpen = useProcessStore((s) => s.drawOpen);
   const drawPenTypeId = useProcessStore((s) => s.drawPenTypeId);
   const drawTool = useProcessStore((s) => s.drawTool);
+  const drawPenTool = useProcessStore((s) => s.drawPenTool);
   const drawTypeOpen = useProcessStore((s) => s.drawTypeOpen);
   const editError = useProcessStore((s) => s.editError);
   const exitConfirmOpen = useProcessStore((s) => s.exitConfirmOpen);
@@ -1560,7 +1561,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                 <div
                   className="absolute inset-x-2 z-40 grid grid-cols-4 border border-[var(--border)] bg-[var(--surface)] py-1"
                   role="group"
-                  aria-label="種類の選択"
+                  aria-label="タイプの選択"
                   style={{ bottom: "8rem" }}
                 >
                   {(drawTool !== "eraser"
@@ -1613,7 +1614,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                   aria-label="描画パネル"
                   style={{
                     bottom: "4.25rem",
-                    gridTemplateColumns: "2fr 2fr 4fr 2fr",
+                    gridTemplateColumns: "1fr 1fr 1fr 3fr 1fr",
                   }}
                 >
                   <button
@@ -1627,7 +1628,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                     className="flex flex-col items-center justify-center gap-0.5 px-1 py-0"
                     style={{ minHeight: "3.25rem" }}
                   >
-                    <span className="text-xs font-semibold leading-none">色</span>
+                    <span className="text-[0.625rem] font-semibold leading-none">色</span>
                     <span
                       aria-hidden="true"
                       data-draw-swatch="true"
@@ -1637,7 +1638,22 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                   </button>
                   <button
                     type="button"
-                    aria-label="種類"
+                    aria-label="ツール"
+                    aria-pressed={drawPenTool === "line"}
+                    onClick={() =>
+                      switchDrawTool(drawPenTool === "pen" ? "line" : "pen")
+                    }
+                    className="flex flex-col items-center justify-center gap-0.5 px-1 py-0"
+                    style={{ minHeight: "3.25rem" }}
+                  >
+                    <span className="text-[0.625rem] font-semibold leading-none">ツール</span>
+                    <span className="text-[0.625rem] font-semibold leading-tight">
+                      {drawPenTool === "line" ? "直線" : "ペン"}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="タイプ"
                     aria-pressed={drawTypeOpen}
                     onClick={() => {
                       setColorPickerOpen(false);
@@ -1646,8 +1662,8 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                     className="flex flex-col items-center justify-center gap-0.5 px-1 py-0"
                     style={{ minHeight: "3.25rem" }}
                   >
-                    <span className="text-xs font-semibold leading-none">種類</span>
-                    <span className="text-xs font-semibold leading-tight">
+                    <span className="text-[0.625rem] font-semibold leading-none">タイプ</span>
+                    <span className="text-[0.625rem] font-semibold leading-tight">
                       {drawTool !== "eraser"
                         ? drawPenType.name
                         : drawEraserType.name}
@@ -1657,7 +1673,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                     className="flex flex-col items-center justify-center gap-0.5 px-2 py-0"
                     style={{ minHeight: "3.25rem" }}
                   >
-                    <span className="text-xs font-semibold leading-none">
+                    <span className="text-[0.625rem] font-semibold leading-none">
                       太さ {drawBrush}
                     </span>
                     <input
@@ -1682,25 +1698,21 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                   </label>
                   <button
                     type="button"
-                    aria-label="描画モード"
+                    aria-label="モード切替"
                     aria-pressed={drawTool === "eraser"}
                     onClick={() =>
                       switchDrawTool(
-                        drawTool === "pen"
-                          ? "line"
-                          : drawTool === "line"
-                            ? "eraser"
-                            : "pen",
+                        drawTool === "eraser" ? drawPenTool : "eraser",
                       )
                     }
                     className="flex flex-col items-center justify-center gap-0.5 px-1 py-0"
                     style={{ minHeight: "3.25rem" }}
                   >
-                    <span className="text-xs font-semibold leading-none">モード</span>
-                    <span className="text-sm font-semibold leading-tight">
+                    <span className="text-[0.625rem] font-semibold leading-none">モード切替</span>
+                    <span className="text-xs font-semibold leading-tight">
                       {drawTool === "eraser"
                         ? "消しゴム"
-                        : drawTool === "line"
+                        : drawPenTool === "line"
                           ? "直線"
                           : "ペン"}
                     </span>

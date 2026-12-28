@@ -98,6 +98,11 @@ export type ProcessState = {
   setDrawBrush: Setter<number>;
   drawTool: "pen" | "line" | "eraser";
   setDrawTool: Setter<"pen" | "line" | "eraser">;
+  // The selected drawing tool (pen / line), kept while the
+  // eraser mode is active so the mode toggle returns to it
+  // (keim 2026-12-28).
+  drawPenTool: "pen" | "line";
+  setDrawPenTool: Setter<"pen" | "line">;
   drawPenTypeId: string;
   setDrawPenTypeId: Setter<string>;
   drawEraserTypeId: string;
@@ -269,6 +274,8 @@ export const useProcessStore = create<ProcessState>()((set, get) => ({
   setDrawBrush: makeSetter<number>(set, get, "drawBrush"),
   drawTool: "pen",
   setDrawTool: makeSetter<"pen" | "line" | "eraser">(set, get, "drawTool"),
+  drawPenTool: "pen",
+  setDrawPenTool: makeSetter<"pen" | "line">(set, get, "drawPenTool"),
   drawPenTypeId: "sign",
   setDrawPenTypeId: makeSetter<string>(set, get, "drawPenTypeId"),
   drawEraserTypeId: "eraser",

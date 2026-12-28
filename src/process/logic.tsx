@@ -294,6 +294,7 @@ export function useProcessLogic(deps: Record<string, any>) {
   const setDrawOpen = useProcessStore((s) => s.setDrawOpen);
   const setDrawPainted = useProcessStore((s) => s.setDrawPainted);
   const setDrawTool = useProcessStore((s) => s.setDrawTool);
+  const setDrawPenTool = useProcessStore((s) => s.setDrawPenTool);
   const setExitConfirmOpen = useProcessStore((s) => s.setExitConfirmOpen);
   const setEyedropperUi = useProcessStore((s) => s.setEyedropperUi);
   const setFaceBoxes = useProcessStore((s) => s.setFaceBoxes);
@@ -362,8 +363,9 @@ export function useProcessLogic(deps: Record<string, any>) {
   }
 
 function onEnterDrawTool() {
-    // The draw tool always starts with the pen (the eraser
-    // never carries over into a fresh activation).
+    // The draw tool always starts with the pen (initial
+    // state: tool = pen, mode = pen; keim 2026-12-28).
+    setDrawPenTool("pen");
     switchDrawTool("pen");
   }
 
@@ -470,6 +472,7 @@ function switchDrawTool(next: "pen" | "line" | "eraser") {
       t === "eraser" ? "eraser" : "pen";
     drawModeSettingsRef.current[slotOf(drawTool)] = { brush: drawBrush };
     setDrawBrush(drawModeSettingsRef.current[slotOf(next)].brush);
+    if (next !== "eraser") setDrawPenTool(next);
     setDrawTool(next);
   }
 
