@@ -241,7 +241,16 @@ function drawText(ctx: CanvasRenderingContext2D, spec: DrawTextSpec): void {
   // Glyphs are fill only here; the outline band is painted
   // from the alpha by renderTextBitmap.
   ctx.fillStyle = params.color;
-  ctx.font = `${params.fontWeight} ${params.fontSize}px ${params.fontFamily}`;
+  // Quote the family: an unquoted digit-leading name
+  // (851マカポップ) is an invalid CSS identifier, the
+  // whole font shorthand is rejected, and the canvas
+  // silently keeps the default 10px (keim 2026-12-28).
+  const generic = /^(serif|sans-serif|monospace|cursive|fantasy|system-ui)$/
+    .test(params.fontFamily);
+  const family = generic
+    ? params.fontFamily
+    : `"${params.fontFamily.replace(/["\\]/g, "\\$&")}"`;
+  ctx.font = `${params.fontWeight} ${params.fontSize}px ${family}`;
   const lines = text.split("\n");
   const advance = params.fontSize * params.lineHeight;
   // 文字寄せは左寄せ固定 (keim 2026-12-28): horizontal
