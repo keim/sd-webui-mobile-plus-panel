@@ -7,7 +7,7 @@
 // phase 5.
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { HexColorPicker } from "react-colorful";
-import { DEFAULT_OUTLINE_EFFECT, DEFAULT_TEXT_OUTLINE_EFFECT, type LayerOutlineEffect } from "../outline";
+import { DEFAULT_BALLOON_OUTLINE_EFFECT, DEFAULT_OUTLINE_EFFECT, DEFAULT_TEXT_OUTLINE_EFFECT, type LayerOutlineEffect } from "../outline";
 import { temperatureGains } from "../constants";
 import {
   DRAW_BLEND_MODES,
@@ -131,6 +131,10 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
   // Draw panel on a stamp layer (keim 2026-12-28): the type
   // cell opens the stamp pattern popup instead of pen types.
   const [drawStampPatternOpen, setDrawStampPatternOpen] = useState(false);
+  // Draw color popup target (keim 2026-12-28): 色 / 境界色.
+  const [drawColorTarget, setDrawColorTarget] = useState<
+    "color" | "outline"
+  >("color");
   const stampUploadRef = useRef<HTMLInputElement | null>(null);
   const {
     createEditedJob,
@@ -488,6 +492,100 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
         : activeGradient
           ? "fill"
           : "normal";
+  // Draw color popup linkage (keim 2026-12-28): the popup
+  // edits 色 and 境界色. Normal / text / balloon / stamp
+  // link both to their layer colors (balloon 色 = balloon
+  // background fill); fill / effect / image have no outline
+  // color, so 境界色 is disabled and 色 links to the layer
+  // setting color (fill = start color, effect = line color;
+  // image has no color setting, so the draw color itself —
+  // drawing on it rasterizes to a normal layer). Locked
+  // layers keep their parameters (the update functions
+  // guard), so the targets disable except the plain draw
+  // color on normal / image.
+  const drawLinkedColor =
+    layerKind === "stamp"
+      ? (activeStamp?.color ?? drawColor)
+      : layerKind === "text"
+        ? (activeText?.params.color ?? drawColor)
+        : layerKind === "balloon"
+          ? (activeText?.balloon?.fill ?? "#ffffff")
+          : layerKind === "fill"
+            ? (activeGradient?.leftColor ?? drawColor)
+            : layerKind === "effect"
+              ? (activeEffect?.color ?? drawColor)
+              : drawColor;
+  const drawOutlineSelectable =
+    layerKind === "normal" ||
+    layerKind === "text" ||
+    layerKind === "balloon" ||
+    layerKind === "stamp";
+  const drawOutlineColor =
+    layerKind === "stamp"
+      ? (activeStamp?.outlineColor ?? "#ffffff")
+      : layerKind === "text"
+        ? (activeText?.outline?.color ?? DEFAULT_TEXT_OUTLINE_EFFECT.color)
+        : layerKind === "balloon"
+          ? (activeText?.outline?.color ??
+            DEFAULT_BALLOON_OUTLINE_EFFECT.color)
+          : activeOutline.color;
+  // Balloon with no balloon shape has no background color to
+  // edit (same as the balloon color button in layer edit).
+  const drawColorSelectable =
+    layerKind !== "balloon" || !!activeText?.balloon;
+  const drawColorTargetEffective: "color" | "outline" =
+    !drawColorSelectable
+      ? "outline"
+      : !drawOutlineSelectable
+        ? "color"
+        : drawColorTarget;
+  const drawColorLocked =
+    activeLocked && layerKind !== "normal" && layerKind !== "image";
+  const applyDrawLinkedColor = (color: string) => {
+    if (drawColorTargetEffective === "outline") {
+      if (layerKind === "stamp") {
+        updateActiveStampLayer({ outlineColor: color });
+      } else if (layerKind === "text" && activeText) {
+        updateActiveTextLayer({
+          outline: {
+            ...(activeText.outline ?? DEFAULT_TEXT_OUTLINE_EFFECT),
+            color,
+          },
+        });
+      } else if (layerKind === "balloon" && activeText) {
+        updateActiveTextLayer({
+          outline: {
+            ...(activeText.outline ?? DEFAULT_BALLOON_OUTLINE_EFFECT),
+            color,
+          },
+        });
+      } else if (layerKind === "normal") {
+        updateOutlineEffect({ color });
+      }
+      return;
+    }
+    if (layerKind === "stamp") {
+      // Stamp color also updates the draw color (keim
+      // 2026-12-28 judgment, kept from the stamp linkage).
+      setDrawColor(color);
+      updateActiveStampLayer({ color });
+    } else if (layerKind === "text" && activeText) {
+      updateActiveTextLayer({
+        params: { ...activeText.params, color },
+      });
+    } else if (layerKind === "balloon" && activeText?.balloon) {
+      const b = activeText.balloon;
+      updateActiveTextLayer({
+        balloon: { shape: b.shape, tail: b.tail, fill: color },
+      });
+    } else if (layerKind === "fill") {
+      updateActiveGradientLayer({ leftColor: color });
+    } else if (layerKind === "effect") {
+      updateActiveEffectLayer({ color });
+    } else {
+      setDrawColor(color);
+    }
+  };
   useEffect(() => {
     if (layerCellPopup === "stampPattern" || drawStampPatternOpen) {
       void listStampPatterns().then(setStampPatterns);
@@ -1710,12 +1808,20 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                     aria-label="色ピッカー"
                     style={{ bottom: "8rem" }}
                   >
+                    <div className="mb-1 grid grid-cols-2 gap-1">
+                      <button type="button" aria-label="色の対象" aria-pressed={drawColorTargetEffective === "color"} disabled={!drawColorSelectable || drawColorLocked} onClick={() => setDrawColorTarget("color")} className="flex items-center justify-center gap-1 border border-[var(--border)] px-1 text-xs font-semibold disabled:opacity-50" style={{ minHeight: "2.25rem", backgroundColor: drawColorTargetEffective === "color" ? "var(--surface-alt)" : undefined }}>
+                        色
+                        <span aria-hidden="true" data-draw-linked-swatch="true" className="block h-5 w-8 border border-[var(--border)]" style={{ backgroundColor: drawLinkedColor }} />
+                      </button>
+                      <button type="button" aria-label="境界色の対象" aria-pressed={drawColorTargetEffective === "outline"} disabled={!drawOutlineSelectable || drawColorLocked} onClick={() => setDrawColorTarget("outline")} className="flex items-center justify-center gap-1 border border-[var(--border)] px-1 text-xs font-semibold disabled:opacity-50" style={{ minHeight: "2.25rem", backgroundColor: drawColorTargetEffective === "outline" ? "var(--surface-alt)" : undefined }}>
+                        境界色
+                        <span aria-hidden="true" data-draw-outline-swatch="true" className="block h-5 w-8 border border-[var(--border)]" style={{ backgroundColor: drawOutlineColor }} />
+                      </button>
+                    </div>
                     <HexColorPicker
-                      color={activeStamp ? activeStamp.color : drawColor}
+                      color={drawColorTargetEffective === "outline" ? drawOutlineColor : drawLinkedColor}
                       onChange={(color) => {
-                        setDrawColor(color);
-                        if (activeStamp)
-                          updateActiveStampLayer({ color });
+                        if (!drawColorLocked) applyDrawLinkedColor(color);
                       }}
                       style={{ width: "100%", height: 180 }}
                     />
@@ -1811,7 +1917,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                       aria-hidden="true"
                       data-draw-swatch="true"
                       className="block h-6 w-10 border border-[var(--border)]"
-                      style={{ backgroundColor: activeStamp ? activeStamp.color : drawColor }}
+                      style={{ backgroundColor: drawLinkedColor }}
                     />
                   </button>
                   <button
