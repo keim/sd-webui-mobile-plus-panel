@@ -774,7 +774,12 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
     value: string,
     aria: string,
     onClick: () => void,
-    opts?: { pressed?: boolean; disabled?: boolean; swatch?: string },
+    opts?: {
+      pressed?: boolean;
+      disabled?: boolean;
+      swatch?: string;
+      valueFontFamily?: string;
+    },
   ) => (
     <button
       type="button"
@@ -795,7 +800,12 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
       ) : (
         <span
           className="whitespace-nowrap font-semibold leading-tight"
-          style={{ fontSize: "0.65rem" }}
+          style={{
+            fontSize: opts?.valueFontFamily ? "1rem" : "0.65rem",
+            fontFamily: opts?.valueFontFamily
+              ? `"${opts.valueFontFamily.replace(/["\\]/g, "\\$&")}"`
+              : undefined,
+          }}
         >
           {value}
         </span>
@@ -824,17 +834,19 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
     }, { pressed: alphaPopupOpen });
   // フォント cell (keim 2026-12-28): replaces the old 寄せ
   // cell (文字寄せは左寄せ固定). Tap opens the font list
-  // popup; the value shows the current family in its own
-  // font via the popup list.
+  // popup; the label is フォント and the value is the glyph
+  // sample あA１ rendered in the selected font (not the
+  // family name).
   const fontCell = () =>
     layerCell(
       "フォント",
-      activeText?.params.fontFamily === "sans-serif"
-        ? "標準"
-        : (activeText?.params.fontFamily ?? "標準"),
+      "あA１",
       "テキストのフォント",
       () => toggleLayerCellPopup("font"),
-      { pressed: layerCellPopup === "font" },
+      {
+        pressed: layerCellPopup === "font",
+        valueFontFamily: activeText?.params.fontFamily ?? "sans-serif",
+      },
     );
   const sizeCell = () =>
     layerCell(
