@@ -171,6 +171,7 @@ const state: Rec = {
   settings: "",
   prompt: "",
   saveIndex: 12719,
+  stampSeeded: false,
 };
 
 function seedJob(
@@ -979,6 +980,9 @@ const ACTIONS: Record<string, (args: Rec) => Promise<unknown>> = {
       const [item] = state.trash.splice(i, 1);
       if (item.kind === "job") state.jobs.set(item.snapshot.id, item.snapshot);
       else if (item.kind === "upload") state.uploads.set(item.snapshot.id, item.snapshot);
+      else if (item.kind === "stamp" && item.snapshot?.bytes) {
+        putFile(`stamps/${item.snapshot.id}.png`, item.snapshot.bytes);
+      }
       restored++;
     }
     return { ok: true, restored };
@@ -1250,9 +1254,12 @@ const ACTIONS: Record<string, (args: Rec) => Promise<unknown>> = {
   // Stamp patterns (keim 2026-12-28): the nine bundled
   // defaults seeded from fixtures, uploads added in memory.
   listStampPatterns: async () => {
-    for (const name of STAMP_DEFAULTS) {
-      const key = `stamps/${name}.png`;
-      if (!files.has(key)) copyFixtureTo(key, key);
+    if (!state.stampSeeded) {
+      state.stampSeeded = true;
+      for (const name of STAMP_DEFAULTS) {
+        const key = `stamps/${name}.png`;
+        if (!files.has(key)) copyFixtureTo(key, key);
+      }
     }
     const ids = [...files.keys()]
       .filter((k) => k.startsWith("stamps/") && k.endsWith(".png"))
@@ -1286,6 +1293,28 @@ const ACTIONS: Record<string, (args: Rec) => Promise<unknown>> = {
         width: size?.w ?? 256, height: size?.h ?? 256,
       },
     };
+  },
+  deleteStampPatterns: async (args) => {
+    let deleted = 0;
+    for (const raw of args.ids ?? []) {
+      const id = String(raw);
+      if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(id)) continue;
+      const key = `stamps/${id}.png`;
+      const bytes = files.get(key);
+      if (!bytes) continue;
+      state.trash.push({
+        id: state.trashSeq++, kind: "stamp",
+        fileName: `${id}.png`, prompt: null,
+        thumbUrl: URL.createObjectURL(
+          new Blob([bytes as BlobPart], { type: "image/png" }),
+        ),
+        deletedAt: new Date().toISOString(),
+        snapshot: { id, bytes },
+      });
+      deleteFile(key);
+      deleted++;
+    }
+    return { ok: true, deleted };
   },
 };
 

@@ -628,6 +628,10 @@ export interface Actions {
       pattern: StampPatternView | null;
     };
   };
+  deleteStampPatterns: {
+    request: { ids: string[] };
+    response: { ok: boolean; deleted: number };
+  };
   startCivitaiImport: {
     request: { versionId: number };
     response: {

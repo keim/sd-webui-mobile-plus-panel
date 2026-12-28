@@ -82,9 +82,12 @@ import { renderTextBitmap, textBitmapBBox } from "./manga/textRender";
 import { paintEffectLines } from "./manga/effectRender";
 import { paintGradient } from "./manga/gradientRender";
 import {
+  deleteStampPatterns,
   ensureStampPatternImage,
+  listStampPatterns as listStampPatternsCached,
   paintStampLayer,
   stampLayerBBox,
+  uploadStampPattern,
 } from "./manga/stampRender";
 import {
   getAssetLocal,
@@ -614,6 +617,17 @@ export function App() {
   const promptHistoryItems = useMemo(
     () => promptHistoryQuery.data?.items ?? [],
     [promptHistoryQuery.data],
+  );
+  // Stamp patterns (keim 2026-12-28): managed in the list
+  // pane's 「スタンプ」 tab; the cached list in stampRender
+  // is the same registry the stamp layer paints from.
+  const stampPatternsQuery = useQuery({
+    queryKey: ["stampPatterns"],
+    queryFn: () => listStampPatternsCached(true),
+  });
+  const stampPatterns = useMemo(
+    () => stampPatternsQuery.data ?? [],
+    [stampPatternsQuery.data],
   );
   // Upload library (the History pane's 「アップロード」 tab, and
   // half of the Editor side preview column's merged list): one
@@ -1354,6 +1368,17 @@ export function App() {
     }[]
   >([]);
   const listUploadKeyRef = useRef(0);
+  const listStampUploadInputRef = useRef<HTMLInputElement | null>(null);
+  const [listStampUploadItems, setListStampUploadItems] = useState<
+    {
+      key: number;
+      fileName: string;
+      previewUrl: string;
+      status: "waiting" | "uploading" | "error";
+      progress: number;
+    }[]
+  >([]);
+  const listStampUploadKeyRef = useRef(0);
 
   // Switch the mode toggle to the img2img(inpaint) side, saving
   // the settings snapshot immediately. Used ONLY by the adopt
@@ -2641,6 +2666,76 @@ export function App() {
     }
   }
 
+  // Stamp-tab upload (keim 2026-12-28): same flow as the
+  // upload tab (multi-file FAB, progress rows at the top),
+  // but the files register as stamp patterns (PNG only,
+  // 5MB — the backend's stamp rule).
+  async function onListStampUploadChange(files: FileList | null) {
+    if (!files || files.length === 0) return;
+    const batch = Array.from(files).map((file) => ({
+      file,
+      key: ++listStampUploadKeyRef.current,
+      previewUrl: URL.createObjectURL(file),
+    }));
+    setListStampUploadItems((prev) => {
+      for (const it of prev) URL.revokeObjectURL(it.previewUrl);
+      return batch.map((b) => ({
+        key: b.key,
+        fileName: b.file.name,
+        previewUrl: b.previewUrl,
+        status: "waiting" as const,
+        progress: 0,
+      }));
+    });
+    const patch = (
+      key: number,
+      fields: Partial<{ status: "waiting" | "uploading" | "error"; progress: number }>,
+    ) =>
+      setListStampUploadItems((prev) =>
+        prev.map((it) => (it.key === key ? { ...it, ...fields } : it)),
+      );
+    let done = 0;
+    const failed: string[] = [];
+    for (const { file, key, previewUrl } of batch) {
+      if (file.type !== "image/png" || file.size > 5 * 1024 * 1024) {
+        failed.push(file.name);
+        patch(key, { status: "error" });
+        continue;
+      }
+      patch(key, { status: "uploading", progress: 0 });
+      try {
+        const { dataBase64 } = await fileToBase64(file);
+        const pattern = await uploadStampPattern(dataBase64, file.name);
+        if (pattern) {
+          done += 1;
+          patch(key, { progress: 1 });
+          await queryClient.invalidateQueries({
+            queryKey: ["stampPatterns"],
+          });
+          URL.revokeObjectURL(previewUrl);
+          setListStampUploadItems((prev) =>
+            prev.filter((it) => it.key !== key),
+          );
+        } else {
+          failed.push(file.name);
+          patch(key, { status: "error" });
+        }
+      } catch {
+        failed.push(file.name);
+        patch(key, { status: "error" });
+      }
+    }
+    if (failed.length > 0) {
+      setSaveNotice(null);
+      setSaveError(
+        `アップロードできませんでした：${failed.join("、")}（PNG、5MB以下）`,
+      );
+    } else {
+      setSaveError(null);
+      setSaveNotice(`スタンプをアップロードしました：${done}件`);
+    }
+  }
+
   // --- form state ---
   const [prompt, setPrompt] = useState("");
   // Generation templates (2026-11-24): the selection unit. The
@@ -2718,7 +2813,7 @@ export function App() {
   // The History pane's top tabs switch its list between the
   // output history ("output") and the archive page list.
   // Pane-local state only — not part of the hub navigation.
-  const [historyTab, setHistoryTab] = useState<"output" | "archive" | "uploads" | "downloaded" | "prompt" | "trash">("output");
+  const [historyTab, setHistoryTab] = useState<"output" | "archive" | "uploads" | "stamps" | "downloaded" | "prompt" | "trash">("output");
   const [paramTab, setParamTab] = useState<"template" | "model" | "global">("template");
   // Model tab (keim 2026-12-18): checkpoint / LoRA file lists,
   // Civitai URL import (latest version), API key entry.
@@ -2816,6 +2911,9 @@ export function App() {
     if (tab === "history" && historyTab === "prompt") {
       void queryClient.invalidateQueries({ queryKey: ["promptHistory"] });
     }
+    if (tab === "history" && historyTab === "stamps") {
+      void queryClient.invalidateQueries({ queryKey: ["stampPatterns"] });
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab, historyTab]);
   const [uploadDeleteError, setUploadDeleteError] = useState<string | null>(null);
@@ -2827,6 +2925,9 @@ export function App() {
   const [checkedDownloadedIds, setCheckedDownloadedIds] = useState<number[]>([]);
   const [checkedTrashIds, setCheckedTrashIds] = useState<number[]>([]);
   const [checkedPromptHistoryIds, setCheckedPromptHistoryIds] = useState<number[]>([]);
+  const [checkedStampIds, setCheckedStampIds] = useState<string[]>([]);
+  const [showStampDeleteConfirm, setShowStampDeleteConfirm] = useState(false);
+  const [stampDeleteError, setStampDeleteError] = useState<string | null>(null);
   const [promptHistorySearch, setPromptHistorySearch] = useState("");
   const [showDownloadedDeleteConfirm, setShowDownloadedDeleteConfirm] = useState(false);
   const [downloadedDeleteError, setDownloadedDeleteError] = useState<string | null>(null);
@@ -9991,6 +10092,7 @@ export function App() {
       void queryClient.refetchQueries({ queryKey: ["jobs"] });
       void queryClient.refetchQueries({ queryKey: ["uploadImages"] });
       void queryClient.refetchQueries({ queryKey: ["archivePages"] });
+      void queryClient.refetchQueries({ queryKey: ["stampPatterns"] });
     },
   });
   const deleteTrash = useMutation({
@@ -10007,6 +10109,36 @@ export function App() {
       void queryClient.invalidateQueries({ queryKey: ["promptHistory"] });
     },
   });
+  // Stamp-pattern delete (keim 2026-12-28): to the trash,
+  // like jobs/uploads — restore puts the PNG back.
+  const deleteStamps = useMutation({
+    mutationFn: (ids: string[]) => deleteStampPatterns(ids),
+    onSuccess: (res) => {
+      setCheckedStampIds([]);
+      setStampDeleteError(res.ok ? null : "削除できませんでした。");
+    },
+    onError: () => {
+      setStampDeleteError("削除できませんでした。通信状態を確認してください。");
+    },
+    onSettled: () => {
+      setShowStampDeleteConfirm(false);
+      void queryClient.invalidateQueries({ queryKey: ["stampPatterns"] });
+      void queryClient.invalidateQueries({ queryKey: ["trash"] });
+    },
+  });
+  const allStampsSelected =
+    stampPatterns.length > 0 &&
+    stampPatterns.every((sp) => checkedStampIds.includes(sp.id));
+  function toggleCheckedStamp(id: string, checked: boolean) {
+    setCheckedStampIds((prev) =>
+      checked ? [...prev, id] : prev.filter((x) => x !== id),
+    );
+  }
+  function toggleSelectAllStamps() {
+    setCheckedStampIds(
+      allStampsSelected ? [] : stampPatterns.map((sp) => sp.id),
+    );
+  }
   const filteredPromptHistory = useMemo(() => {
     const q = promptHistorySearch.trim().toLowerCase();
     if (!q) return promptHistoryItems;
@@ -14568,7 +14700,9 @@ export function App() {
               paddingBottom: "env(safe-area-inset-bottom)",
             }}
           >
-            {/* --- heading: title only. All operation buttons
+            {/* --- heading: title, plus the trash button at
+                the top-right (keim 2026-12-28; the trash
+                tab is gone). Other operation buttons
                 (tabs / select-all / delete / back) live in
                 the bottom panel (keim 2026-12-08). --- */}
             <div className="border-b border-[var(--border)] px-3 py-1.5">
@@ -14580,12 +14714,33 @@ export function App() {
                       ? "アップロードファイル"
                       : historyTab === "archive"
                         ? "アーカイブ一覧"
-                        : historyTab === "trash"
-                          ? "ゴミ箱（自動削除）"
-                          : historyTab === "prompt"
-                            ? "プロンプト履歴"
-                            : "ダウンロード履歴（自動削除）"}
+                        : historyTab === "stamps"
+                          ? "スタンプ一覧"
+                          : historyTab === "trash"
+                            ? "ゴミ箱（自動削除）"
+                            : historyTab === "prompt"
+                              ? "プロンプト履歴"
+                              : "ダウンロード履歴（自動削除）"}
                 </h2>
+                <button
+                  type="button"
+                  aria-label="ゴミ箱"
+                  aria-pressed={historyTab === "trash"}
+                  onClick={() => setHistoryTab("trash")}
+                  className="flex shrink-0 items-center gap-1 border border-[var(--border)] px-2 py-1 text-xs font-medium rounded-[var(--radius)]"
+                  style={
+                    historyTab === "trash"
+                      ? { backgroundColor: "var(--accent)", color: "var(--accent-text)" }
+                      : { backgroundColor: "var(--surface)", color: "var(--text)" }
+                  }
+                >
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="M3 6h18" />
+                    <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6" />
+                    <path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
+                  </svg>
+                  <span>ゴミ箱</span>
+                </button>
               </div>
               {historyTab === "output" && activeGroup && (
                 <nav aria-label="パンくずリスト" className="mt-1.5 flex items-center gap-1 text-sm">
@@ -14611,6 +14766,9 @@ export function App() {
               )}
               {historyTab === "downloaded" && downloadedDeleteError && (
                 <p className="mt-1 text-sm" style={{ color: "var(--err)" }} role="alert">{downloadedDeleteError}</p>
+              )}
+              {historyTab === "stamps" && stampDeleteError && (
+                <p className="mt-1 text-sm" style={{ color: "var(--err)" }} role="alert">{stampDeleteError}</p>
               )}
               {(saveNotice || saveError) && (
                 <p
@@ -14734,6 +14892,107 @@ export function App() {
                           </svg>
                         </DownloadButton>
                       )}
+                    </div>
+                  </li>
+                  );
+                })}
+              </ul>
+              </>
+              )}
+
+              {historyTab === "stamps" && (
+              <>
+              {stampPatternsQuery.isPending && <p className="px-3 py-2 text-sm text-[var(--dim)]">読み込み中…</p>}
+              {stampPatternsQuery.error && (
+                <p className="px-3 py-2 text-sm" style={{ color: "var(--err)" }}>
+                  スタンプ一覧を読み込めませんでした。
+                  <button type="button" onClick={() => void stampPatternsQuery.refetch()} className="ml-2 underline">再読み込み</button>
+                </p>
+              )}
+              {stampPatternsQuery.data && stampPatterns.length === 0 && listStampUploadItems.length === 0 && (
+                <p className="px-3 py-2 text-sm text-[var(--dim)]">まだスタンプがありません。</p>
+              )}
+              <ul>
+                {listStampUploadItems.map((it) => (
+                  <li key={`stamp-uploading-${it.key}`} className="border-b border-[var(--border)]">
+                    <div
+                      className="flex w-full items-center gap-2 px-3"
+                      role="status"
+                      aria-label={`スタンプアップロード中 ${it.fileName}`}
+                    >
+                      <span className="flex shrink-0 items-center gap-2 px-1">
+                        <span className="h-5 w-5 shrink-0" aria-hidden="true" />
+                        <span className="flex h-16 w-16 shrink-0 items-center justify-center bg-black">
+                          <img
+                            src={it.previewUrl}
+                            alt=""
+                            className="block max-h-16 max-w-16 object-contain opacity-60"
+                          />
+                        </span>
+                      </span>
+                      <span className="min-w-0 flex-1 py-1">
+                        <span className="block truncate text-base font-bold leading-tight">
+                          {it.fileName}
+                        </span>
+                        {it.status === "error" ? (
+                          <span
+                            className="block text-xs leading-tight"
+                            style={{ color: "var(--err)" }}
+                          >
+                            アップロードできませんでした
+                          </span>
+                        ) : (
+                          <>
+                            <span className="mt-1 block h-2 w-full overflow-hidden rounded-full bg-[var(--surface-alt)]">
+                              <span
+                                className="block h-full rounded-full"
+                                style={{
+                                  width: `${Math.round(it.progress * 100)}%`,
+                                  backgroundColor: "var(--accent)",
+                                  transition: "width 0.15s linear",
+                                }}
+                              />
+                            </span>
+                            <span className={`block text-[10px] leading-tight text-[var(--dim)] ${MONO}`}>
+                              {it.status === "waiting"
+                                ? "待機中"
+                                : `アップロード中 ${Math.round(it.progress * 100)}%`}
+                            </span>
+                          </>
+                        )}
+                      </span>
+                    </div>
+                  </li>
+                ))}
+                {stampPatterns.map((sp) => {
+                  const isChecked = checkedStampIds.includes(sp.id);
+                  return (
+                  <li key={sp.id} className="border-b border-[var(--border)]">
+                    <div className="flex w-full items-center gap-2 px-3">
+                      <label
+                        className="flex shrink-0 cursor-pointer items-center gap-2 px-1"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={isChecked}
+                          onChange={(e) => toggleCheckedStamp(sp.id, e.target.checked)}
+                          className="h-5 w-5"
+                          style={{ accentColor: "var(--accent)" }}
+                          aria-label={`スタンプ ${sp.name} を選択`}
+                        />
+                        {/* White single-color pattern: black
+                            ground, like the pattern popup. */}
+                        <span className="flex h-16 w-16 shrink-0 items-center justify-center bg-black">
+                          <img src={sp.imageUrl} loading="lazy" alt="" className="block max-h-16 max-w-16 object-contain" />
+                        </span>
+                      </label>
+                      <span className="min-w-0 flex-1">
+                        <span className={`block truncate text-base font-bold leading-tight ${MONO}`}>{sp.name}</span>
+                        <span className={`block text-[10px] leading-tight text-[var(--dim)] ${MONO}`}>
+                          <span className="block truncate">{`${sp.width}×${sp.height}`}</span>
+                        </span>
+                      </span>
                     </div>
                   </li>
                   );
@@ -14896,7 +15155,13 @@ export function App() {
                         aria-label={`ゴミ箱 ${t.fileName ?? ""} を選択`}
                       />
                       {t.thumbUrl ? (
-                        <img src={t.thumbUrl} loading="lazy" alt="" className="h-16 w-16 shrink-0 object-cover" />
+                        t.kind === "stamp" ? (
+                          <span className="flex h-16 w-16 shrink-0 items-center justify-center bg-black">
+                            <img src={t.thumbUrl} loading="lazy" alt="" className="block max-h-16 max-w-16 object-contain" />
+                          </span>
+                        ) : (
+                          <img src={t.thumbUrl} loading="lazy" alt="" className="h-16 w-16 shrink-0 object-cover" />
+                        )
                       ) : (
                         <span className="flex h-16 w-16 shrink-0 items-center justify-center bg-[var(--surface-alt)] text-xs text-[var(--dim)]">画像なし</span>
                       )}
@@ -15117,6 +15382,39 @@ export function App() {
                   </button>
                 </>
               )}
+              {historyTab === "stamps" && (
+                <>
+                  <input
+                    ref={listStampUploadInputRef}
+                    type="file"
+                    multiple
+                    accept="image/png"
+                    aria-label="スタンプファイルを選択"
+                    className="sr-only"
+                    style={{ minHeight: 0, height: "1px", width: "1px", margin: 0, padding: 0 }}
+                    onChange={(e) => {
+                      void onListStampUploadChange(e.target.files);
+                      e.target.value = "";
+                    }}
+                  />
+                  <button
+                    type="button"
+                    aria-label="スタンプをアップロード"
+                    onClick={() => listStampUploadInputRef.current?.click()}
+                    className="absolute right-4 z-40 flex items-center justify-center rounded-full shadow-lg"
+                    style={{
+                      bottom: "calc(100% + 0.75rem)",
+                      width: "3.5rem",
+                      height: "3.5rem",
+                      minHeight: "3.5rem",
+                      backgroundColor: "var(--accent)",
+                      color: "var(--accent-text)",
+                    }}
+                  >
+                    <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" x2="12" y1="3" y2="15"/></svg>
+                  </button>
+                </>
+              )}
               {historyTab === "prompt" && (
                 <input
                   type="search"
@@ -15173,16 +15471,16 @@ export function App() {
                   <button
                     type="button"
                     role="tab"
-                    aria-selected={historyTab === "downloaded"}
-                    onClick={() => setHistoryTab("downloaded")}
+                    aria-selected={historyTab === "stamps"}
+                    onClick={() => setHistoryTab("stamps")}
                     className="flex items-center justify-center border border-t-0 border-[var(--border)] px-1.5 text-[9px] font-semibold whitespace-nowrap"
                     style={
-                      historyTab === "downloaded"
+                      historyTab === "stamps"
                         ? { backgroundColor: "var(--accent)", color: "var(--accent-text)", height: "2.625rem", minHeight: "2.625rem", borderRadius: "0 0 var(--radius) var(--radius)", transform: "translateY(2px)", boxShadow: "0 2px 4px rgba(0,0,0,0.25)", position: "relative", zIndex: 1 }
                         : { backgroundColor: "var(--surface)", color: "var(--text)", height: "2.625rem", minHeight: "2.625rem", borderRadius: "0 0 var(--radius) var(--radius)" }
                     }
                   >
-                    <span>ダウンロード</span>
+                    <span>スタンプ</span>
                   </button>
                   <button
                     type="button"
@@ -15201,16 +15499,16 @@ export function App() {
                   <button
                     type="button"
                     role="tab"
-                    aria-selected={historyTab === "trash"}
-                    onClick={() => setHistoryTab("trash")}
+                    aria-selected={historyTab === "downloaded"}
+                    onClick={() => setHistoryTab("downloaded")}
                     className="flex items-center justify-center border border-t-0 border-[var(--border)] px-1.5 text-[9px] font-semibold whitespace-nowrap"
                     style={
-                      historyTab === "trash"
+                      historyTab === "downloaded"
                         ? { backgroundColor: "var(--accent)", color: "var(--accent-text)", height: "2.625rem", minHeight: "2.625rem", borderRadius: "0 0 var(--radius) var(--radius)", transform: "translateY(2px)", boxShadow: "0 2px 4px rgba(0,0,0,0.25)", position: "relative", zIndex: 1 }
                         : { backgroundColor: "var(--surface)", color: "var(--text)", height: "2.625rem", minHeight: "2.625rem", borderRadius: "0 0 var(--radius) var(--radius)" }
                     }
                   >
-                    <span>ゴミ箱</span>
+                    <span>ダウンロード</span>
                   </button>
               </div>
               <div className="mt-2 flex items-center gap-2">
@@ -15229,8 +15527,10 @@ export function App() {
                         ? toggleSelectAllArchive
                         : historyTab === "uploads"
                           ? toggleSelectAllUploads
-                          : historyTab === "trash"
-                            ? toggleSelectAllTrash
+                          : historyTab === "stamps"
+                            ? toggleSelectAllStamps
+                            : historyTab === "trash"
+                              ? toggleSelectAllTrash
                             : historyTab === "prompt"
                               ? toggleSelectAllPromptHistory
                               : toggleSelectAllDownloaded
@@ -15244,8 +15544,10 @@ export function App() {
                         ? archivePages.length === 0
                         : historyTab === "uploads"
                           ? uploadImages.length === 0
-                          : historyTab === "trash"
-                            ? trashItems.length === 0
+                          : historyTab === "stamps"
+                            ? stampPatterns.length === 0
+                            : historyTab === "trash"
+                              ? trashItems.length === 0
                             : historyTab === "prompt"
                               ? filteredPromptHistory.length === 0
                               : downloadedItems.length === 0
@@ -15262,11 +15564,13 @@ export function App() {
                           ? allArchiveSelected
                           : historyTab === "uploads"
                             ? allUploadsSelected
-                            : historyTab === "trash"
-                              ? allTrashSelected
-                              : historyTab === "prompt"
-                                ? allPromptHistorySelected
-                                : allDownloadedSelected
+                            : historyTab === "stamps"
+                              ? allStampsSelected
+                              : historyTab === "trash"
+                                ? allTrashSelected
+                                : historyTab === "prompt"
+                                  ? allPromptHistorySelected
+                                  : allDownloadedSelected
                     )
                       ? "全解除"
                       : "全選択"
@@ -15283,11 +15587,13 @@ export function App() {
                         ? allArchiveSelected
                         : historyTab === "uploads"
                           ? allUploadsSelected
-                          : historyTab === "trash"
-                            ? allTrashSelected
-                            : historyTab === "prompt"
-                              ? allPromptHistorySelected
-                              : allDownloadedSelected
+                          : historyTab === "stamps"
+                            ? allStampsSelected
+                            : historyTab === "trash"
+                              ? allTrashSelected
+                              : historyTab === "prompt"
+                                ? allPromptHistorySelected
+                                : allDownloadedSelected
                   )
                     ? "全解除"
                     : "全選択"}
@@ -15332,8 +15638,10 @@ export function App() {
                         ? () => { setArchiveDeleteError(null); setShowArchiveDeleteConfirm(true); }
                         : historyTab === "uploads"
                           ? () => { setUploadDeleteError(null); setShowUploadBulkDeleteConfirm(true); }
-                          : historyTab === "trash"
-                            ? () => deleteTrash.mutate(checkedTrashIds)
+                          : historyTab === "stamps"
+                            ? () => { setStampDeleteError(null); setShowStampDeleteConfirm(true); }
+                            : historyTab === "trash"
+                              ? () => deleteTrash.mutate(checkedTrashIds)
                             : historyTab === "prompt"
                               ? () => deletePromptHistory.mutate(checkedPromptHistoryIds)
                               : () => { setDownloadedDeleteError(null); setShowDownloadedDeleteConfirm(true); }
@@ -15345,8 +15653,10 @@ export function App() {
                         ? checkedArchiveIds.length === 0 || deleteArchive.isPending
                         : historyTab === "uploads"
                           ? checkedUploadIds.length === 0 || deleteUploads.isPending
-                          : historyTab === "trash"
-                            ? checkedTrashIds.length === 0 || deleteTrash.isPending
+                          : historyTab === "stamps"
+                            ? checkedStampIds.length === 0 || deleteStamps.isPending
+                            : historyTab === "trash"
+                              ? checkedTrashIds.length === 0 || deleteTrash.isPending
                             : historyTab === "prompt"
                               ? checkedPromptHistoryIds.length === 0 || deletePromptHistory.isPending
                               : checkedDownloadedIds.length === 0 || deleteDownloaded.isPending
@@ -15360,15 +15670,17 @@ export function App() {
                         ? `アーカイブページの選択削除（${checkedArchiveIds.length}）`
                         : historyTab === "uploads"
                           ? `アップロード画像の選択削除（${checkedUploadIds.length}）`
-                          : historyTab === "trash"
-                            ? `ゴミ箱の選択削除（${checkedTrashIds.length}）`
+                          : historyTab === "stamps"
+                            ? `スタンプの選択削除（${checkedStampIds.length}）`
+                            : historyTab === "trash"
+                              ? `ゴミ箱の選択削除（${checkedTrashIds.length}）`
                             : historyTab === "prompt"
                               ? `プロンプト履歴の選択削除（${checkedPromptHistoryIds.length}）`
                               : `ダウンロードファイルの選択削除（${checkedDownloadedIds.length}）`
                   }
                 >
                   <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
-                  <span>{`選択削除（${historyTab === "output" ? checkedIds.length : historyTab === "archive" ? checkedArchiveIds.length : historyTab === "uploads" ? checkedUploadIds.length : historyTab === "trash" ? checkedTrashIds.length : historyTab === "prompt" ? checkedPromptHistoryIds.length : checkedDownloadedIds.length}）`}</span>
+                  <span>{`選択削除（${historyTab === "output" ? checkedIds.length : historyTab === "archive" ? checkedArchiveIds.length : historyTab === "uploads" ? checkedUploadIds.length : historyTab === "stamps" ? checkedStampIds.length : historyTab === "trash" ? checkedTrashIds.length : historyTab === "prompt" ? checkedPromptHistoryIds.length : checkedDownloadedIds.length}）`}</span>
                 </button>
                 </div>
                 {listBackButton}
@@ -16146,6 +16458,44 @@ export function App() {
                 style={{ backgroundColor: "var(--err)" }}
               >
                 {deleteDownloaded.isPending ? "削除中…" : "削除する"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {showStampDeleteConfirm && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4"
+          style={{ backgroundColor: "rgba(38,24,58,0.55)" }}
+          role="dialog"
+          aria-modal="true"
+          aria-label="スタンプ削除の確認"
+          onClick={() => setShowStampDeleteConfirm(false)}
+        >
+          <div
+            className="w-full max-w-sm border border-[var(--border)] bg-[var(--surface)] p-5 rounded-[var(--radius)]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h3 className="text-base font-semibold">スタンプを削除しますか？</h3>
+            <p className="mt-2 text-sm text-[var(--text)]">
+              {`選択した ${checkedStampIds.length} 件のスタンプを削除します（ゴミ箱へ移動）。参照している漫画ページでは、復帰するまでそのスタンプが表示されません。`}
+            </p>
+            <div className="mt-4 flex gap-2">
+              <button
+                type="button"
+                onClick={() => setShowStampDeleteConfirm(false)}
+                className="flex-1 border border-[var(--border)] bg-[var(--surface-alt)] px-4 py-2.5 text-sm font-medium rounded-[var(--radius)]"
+              >
+                キャンセル
+              </button>
+              <button
+                type="button"
+                onClick={() => deleteStamps.mutate([...checkedStampIds])}
+                disabled={deleteStamps.isPending || checkedStampIds.length === 0}
+                className="flex-1 px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-50 rounded-[var(--radius)]"
+                style={{ backgroundColor: "var(--err)" }}
+              >
+                {deleteStamps.isPending ? "削除中…" : "削除する"}
               </button>
             </div>
           </div>

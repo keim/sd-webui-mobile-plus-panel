@@ -107,6 +107,7 @@ const state = {
   // simple-lama-inpainting availability for the lamaInpaint
   // action; tests flip it through mockSetLamaAvailable.
   lamaAvailable: true,
+  stampSeeded: false,
 };
 
 // Canned rembg MASK for the mock: a 256x256 grayscale PNG,
@@ -1047,6 +1048,9 @@ const ACTIONS = {
       const [item] = state.trash.splice(i, 1);
       if (item.kind === "job") state.jobs.set(item.snapshot.id, item.snapshot);
       else if (item.kind === "upload") state.uploads.set(item.snapshot.id, item.snapshot);
+      else if (item.kind === "stamp" && item.snapshot?.bytes) {
+        await putFile(`stamps/${item.snapshot.id}.png`, item.snapshot.bytes);
+      }
       restored++;
     }
     return { ok: true, restored };
@@ -1321,10 +1325,13 @@ const ACTIONS = {
   // Stamp patterns (keim 2026-12-28): nine bundled
   // defaults seeded from fixtures, uploads stored.
   listStampPatterns: async () => {
-    for (const name of STAMP_DEFAULTS) {
-      const key = `stamps/${name}.png`;
-      if (!existsSync(join(FILES, key))) {
-        await copyFixtureTo(key, key);
+    if (!state.stampSeeded) {
+      state.stampSeeded = true;
+      for (const name of STAMP_DEFAULTS) {
+        const key = `stamps/${name}.png`;
+        if (!existsSync(join(FILES, key))) {
+          await copyFixtureTo(key, key);
+        }
       }
     }
     const { readdir } = await import("node:fs/promises");
@@ -1360,6 +1367,28 @@ const ACTIONS = {
         width: size?.w ?? 256, height: size?.h ?? 256,
       },
     };
+  },
+  deleteStampPatterns: async (args) => {
+    let deleted = 0;
+    for (const raw of args.ids ?? []) {
+      const id = String(raw);
+      if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(id)) continue;
+      const key = `stamps/${id}.png`;
+      const bytes = await readFile(join(FILES, key)).catch(() => null);
+      if (!bytes) continue;
+      const trashId = state.trashSeq++;
+      await putFile(`trashbox/${trashId}/${id}.png`, bytes);
+      state.trash.push({
+        id: trashId, kind: "stamp",
+        fileName: `${id}.png`, prompt: null,
+        thumbUrl: fileUrl(`trashbox/${trashId}/${id}.png`),
+        deletedAt: new Date().toISOString(),
+        snapshot: { id, bytes },
+      });
+      await deleteFile(key);
+      deleted++;
+    }
+    return { ok: true, deleted };
   },
 };
 

@@ -68,6 +68,27 @@ export async function uploadStampPattern(
   return res.pattern;
 }
 
+export async function deleteStampPatterns(
+  ids: string[],
+): Promise<{ ok: boolean; deleted: number }> {
+  const res = await api.deleteStampPatterns({ ids });
+  if (res.ok) {
+    for (const id of ids) {
+      patternViews.delete(id);
+      patternImages.delete(id);
+      patternLoading.delete(id);
+      for (const key of [...tintCache.keys()]) {
+        if (key.startsWith(`${id}|`)) tintCache.delete(key);
+      }
+      for (const key of [...renderCache.keys()]) {
+        if (key.startsWith(`["${id}",`)) renderCache.delete(key);
+      }
+    }
+    patternListPromise = null;
+  }
+  return res;
+}
+
 export function ensureStampPatternImage(
   patternId: string,
 ): Promise<HTMLImageElement | null> {
