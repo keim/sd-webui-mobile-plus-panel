@@ -232,12 +232,24 @@ export function stampPlacementsBBox(
   return { minX, minY, maxX, maxY };
 }
 
+// One additional balloon lobe of a balloon layer (keim
+// 2026-12-28): a balloon layer can carry several balloons;
+// the primary one is DrawTextSpec.rect + balloon (the
+// lettering anchor), extras are shape-only lobes with
+// their own rect. Overlapping lobes render as one union
+// shape, so the outline follows the merged outer contour
+// with no line on the internal boundary. UI undecided.
+export type BalloonItem = BalloonSpec & { rect: DrawBBox };
+
 export type DrawTextSpec = {
   variant?: TextLayerVariant;
   params: TextLayerParams;
-  // Layer (= balloon) rect in page coordinates.
+  // Layer (= primary balloon) rect in page coordinates.
   rect: DrawBBox;
   balloon: BalloonSpec | null;
+  // Additional balloon lobes (keim 2026-12-28); absent /
+  // empty = single balloon, as before.
+  extraBalloons?: BalloonItem[];
   // Per-kind outline (keim 2026-12-27): balloon outline line
   // (BAL) / glyph border (TXT), baked into the rendered
   // bitmap. Null = no outline.

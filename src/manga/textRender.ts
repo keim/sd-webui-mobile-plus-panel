@@ -12,10 +12,20 @@
 import {
   affineApply,
   type AffineMatrix,
+  type BalloonItem,
+  type BalloonSpec,
   type DrawBBox,
   type DrawTextSpec,
   type LayerQuad,
 } from "../geometry";
+
+// Every balloon lobe of the layer (keim 2026-12-28): the
+// primary (rect + balloon, lettering anchor) plus any
+// extra lobes. Empty when the layer has no balloon.
+export function balloonLobes(spec: DrawTextSpec): BalloonItem[] {
+  if (spec.variant === "text" || !spec.balloon) return [];
+  return [{ ...spec.balloon, rect: spec.rect }, ...(spec.extraBalloons ?? [])];
+}
 import {
   outlineBandRGBA,
   signedDistanceField,
@@ -77,12 +87,21 @@ export function textBitmapBBox(spec: DrawTextSpec): DrawBBox {
   minY -= outlinePad;
   maxX += outlinePad;
   maxY += outlinePad;
-  const tail = spec.balloon?.tail;
-  if (tail) {
-    minX = Math.min(minX, tail.x);
-    minY = Math.min(minY, tail.y);
-    maxX = Math.max(maxX, tail.x);
-    maxY = Math.max(maxY, tail.y);
+  for (const lobe of balloonLobes(spec)) {
+    const lrx = (lobe.rect.maxX - lobe.rect.minX) / 2;
+    const lry = (lobe.rect.maxY - lobe.rect.minY) / 2;
+    const lover =
+      lobe.shape === "cloud" || lobe.shape === "jagged" ? 0.14 : 0;
+    minX = Math.min(minX, lobe.rect.minX - lrx * lover - 2 - outlinePad);
+    minY = Math.min(minY, lobe.rect.minY - lry * lover - 2 - outlinePad);
+    maxX = Math.max(maxX, lobe.rect.maxX + lrx * lover + 2 + outlinePad);
+    maxY = Math.max(maxY, lobe.rect.maxY + lry * lover + 2 + outlinePad);
+    if (lobe.tail) {
+      minX = Math.min(minX, lobe.tail.x - outlinePad);
+      minY = Math.min(minY, lobe.tail.y - outlinePad);
+      maxX = Math.max(maxX, lobe.tail.x + outlinePad);
+      maxY = Math.max(maxY, lobe.tail.y + outlinePad);
+    }
   }
   return {
     minX: Math.floor(minX),
@@ -182,6 +201,33 @@ export function textScaleDrag(
             : null,
         }
       : null,
+    // Extra lobes follow the same drag transform (keim
+    // 2026-12-28): center through m, size by the drag
+    // scale, tail tip through m.
+    extraBalloons: (spec0.extraBalloons ?? []).map((lobe) => {
+      const c0 = toCanvas({
+        x: (lobe.rect.minX + lobe.rect.maxX) / 2,
+        y: (lobe.rect.minY + lobe.rect.maxY) / 2,
+      });
+      const c1 = affineApply(m, c0.x, c0.y);
+      const lw = Math.max(40, (lobe.rect.maxX - lobe.rect.minX) * sx);
+      const lh = Math.max(40, (lobe.rect.maxY - lobe.rect.minY) * sy);
+      return {
+        ...lobe,
+        rect: {
+          minX: c1.x - lw / 2,
+          minY: c1.y - lh / 2,
+          maxX: c1.x + lw / 2,
+          maxY: c1.y + lh / 2,
+        },
+        tail: lobe.tail
+          ? (() => {
+              const tail0 = toCanvas(lobe.tail);
+              return affineApply(m, tail0.x, tail0.y);
+            })()
+          : null,
+      };
+    }),
   };
   const bb1 = textBitmapBBox(spec);
   const theta = Math.atan2(live.b, live.a);
@@ -205,17 +251,20 @@ export function textScaleDrag(
   return { spec, affine };
 }
 
-function balloonPath(
+// One lobe's body path (no tail). Filled separately from
+// the tail: body and tail subpaths in ONE path wind in
+// opposite directions, so the nonzero fill rule cancelled
+// their overlap and punched a hole where the tail meets
+// the balloon (keim 2026-12-28).
+function balloonBodyPath(
   ctx: CanvasRenderingContext2D,
-  spec: DrawTextSpec,
+  rect: DrawBBox,
+  balloon: BalloonSpec,
 ): void {
-  const balloon = spec.balloon;
-  if (!balloon) return;
-  const r = spec.rect;
-  const x0 = r.minX;
-  const y0 = r.minY;
-  const x1 = r.maxX;
-  const y1 = r.maxY;
+  const x0 = rect.minX;
+  const y0 = rect.minY;
+  const x1 = rect.maxX;
+  const y1 = rect.maxY;
   const cx = (x0 + x1) / 2;
   const cy = (y0 + y1) / 2;
   const rx = Math.max(1, (x1 - x0) / 2);
@@ -255,24 +304,36 @@ function balloonPath(
   } else {
     ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
   }
-  // Tail: a triangle from the balloon edge toward the tip,
-  // filled with the balloon and stroked on its two sides.
-  if (balloon.tail) {
-    const tip = balloon.tail;
-    const dx = tip.x - cx;
-    const dy = tip.y - cy;
-    const len = Math.hypot(dx, dy) || 1;
-    const ux = dx / len;
-    const uy = dy / len;
-    const baseDist = Math.min(rx, ry) * 0.55;
-    const bx = cx + ux * baseDist;
-    const by = cy + uy * baseDist;
-    const half = Math.max(10, Math.min(rx, ry) * 0.22);
-    ctx.moveTo(bx - uy * half, by + ux * half);
-    ctx.lineTo(tip.x, tip.y);
-    ctx.lineTo(bx + uy * half, by - ux * half);
-    ctx.closePath();
-  }
+}
+
+// One lobe's tail path: a triangle from inside the balloon
+// toward the tip. Filled as its own path (see above).
+function balloonTailPath(
+  ctx: CanvasRenderingContext2D,
+  rect: DrawBBox,
+  balloon: BalloonSpec,
+): boolean {
+  if (!balloon.tail) return false;
+  const cx = (rect.minX + rect.maxX) / 2;
+  const cy = (rect.minY + rect.maxY) / 2;
+  const rx = Math.max(1, (rect.maxX - rect.minX) / 2);
+  const ry = Math.max(1, (rect.maxY - rect.minY) / 2);
+  const tip = balloon.tail;
+  const dx = tip.x - cx;
+  const dy = tip.y - cy;
+  const len = Math.hypot(dx, dy) || 1;
+  const ux = dx / len;
+  const uy = dy / len;
+  const baseDist = Math.min(rx, ry) * 0.55;
+  const bx = cx + ux * baseDist;
+  const by = cy + uy * baseDist;
+  const half = Math.max(10, Math.min(rx, ry) * 0.22);
+  ctx.beginPath();
+  ctx.moveTo(bx - uy * half, by + ux * half);
+  ctx.lineTo(tip.x, tip.y);
+  ctx.lineTo(bx + uy * half, by - ux * half);
+  ctx.closePath();
+  return true;
 }
 
 function drawText(ctx: CanvasRenderingContext2D, spec: DrawTextSpec): void {
@@ -383,9 +444,16 @@ export function renderTextBitmap(spec: DrawTextSpec): {
     const bctx = balloonCanvas.getContext("2d");
     if (bctx) {
       bctx.translate(-bbox.minX, -bbox.minY);
-      balloonPath(bctx, spec);
-      bctx.fillStyle = spec.balloon.fill;
-      bctx.fill();
+      // Union fill (keim 2026-12-28): every lobe body and
+      // tail filled separately into one alpha shape, so
+      // overlapping lobes merge and the SDF outline band
+      // follows the merged outer contour only.
+      for (const lobe of balloonLobes(spec)) {
+        bctx.fillStyle = lobe.fill;
+        balloonBodyPath(bctx, lobe.rect, lobe);
+        bctx.fill();
+        if (balloonTailPath(bctx, lobe.rect, lobe)) bctx.fill();
+      }
     }
     // Outside band below the fill; center / inside band
     // above the fill (below the lettering either way).

@@ -38,6 +38,7 @@ import {
   pointInQuad,
   quadBBox,
   type AffineMatrix,
+  type BalloonItem,
   type BalloonSpec,
   type DrawEffectSpec,
   type DrawGradientSpec,
@@ -395,7 +396,7 @@ export type ImageLayer = LayerBase & {
   tile?: boolean;
 };
 
-export type { BalloonSpec, DrawEffectSpec, DrawGradientSpec, DrawStampSpec, FillType, TextLayerParams, TextLayerVariant };
+export type { BalloonItem, BalloonSpec, DrawEffectSpec, DrawGradientSpec, DrawStampSpec, FillType, TextLayerParams, TextLayerVariant };
 export { DEFAULT_BALLOON_OUTLINE_EFFECT, DEFAULT_TEXT_OUTLINE_EFFECT };
 
 
@@ -444,6 +445,12 @@ export type TextLayer = LayerBase & {
   // Balloon spec; fill is the balloon color (default white,
   // keim 2026-12-27). Null = no balloon.
   balloon: BalloonSpec | null;
+  // Additional balloon lobes (keim 2026-12-28): shape-only
+  // balloons with their own rect, rendered as one union
+  // with the primary so the outline follows the merged
+  // contour. Absent = single balloon. Lettering stays one
+  // text anchored to the primary rect.
+  extraBalloons?: BalloonItem[];
   // Per-kind outline (keim 2026-12-27): for a balloon layer
   // this IS the balloon's own outline line (default outside
   // / black / 100% / 6px / threshold 128, no UI yet); for a
@@ -1075,6 +1082,14 @@ export function expandStoredDocument(doc: MangaDocument): MangaDocument {
                 fill: filled.balloon.fill ?? "#ffffff",
               }
             : null,
+      extraBalloons:
+        variant === "text"
+          ? undefined
+          : (filled.extraBalloons ?? []).map((b) => ({
+              ...b,
+              tail: b.tail ?? null,
+              fill: b.fill ?? "#ffffff",
+            })),
       // Per-kind outline (keim 2026-12-27): absent = the
       // kind default (balloon outline line / text glyph
       // border); explicit null = no outline.
@@ -1176,6 +1191,14 @@ export function stripDerivableDocument(doc: MangaDocument): MangaDocument {
         delete (layer.params as Record<string, unknown>).offsetX;
       if (!layer.params.offsetY)
         delete (layer.params as Record<string, unknown>).offsetY;
+      if (!layer.extraBalloons?.length) delete l.extraBalloons;
+      else
+        for (const b of layer.extraBalloons) {
+          if (b.tail == null)
+            delete (b as Record<string, unknown>).tail;
+          if ((b.fill ?? "#ffffff") === "#ffffff")
+            delete (b as Record<string, unknown>).fill;
+        }
       if (layer.balloon == null) delete l.balloon;
       else {
         if (layer.balloon.tail == null)

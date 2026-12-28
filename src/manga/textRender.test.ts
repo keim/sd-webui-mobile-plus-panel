@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { textBitmapBBox, textBlockBBox, textScaleDrag } from "./textRender";
+import { balloonLobes, textBitmapBBox, textBlockBBox, textScaleDrag } from "./textRender";
 import {
   affineApply,
   affineCompose,
@@ -180,5 +180,40 @@ describe("textScaleDrag", () => {
     // Rotation is preserved, no scale baked into the affine.
     expect(Math.atan2(affine.b, affine.a)).toBeCloseTo(th, 6);
     expect(Math.hypot(affine.a, affine.b)).toBeCloseTo(1, 6);
+  });
+});
+
+describe("multiple balloon lobes (keim 2026-12-28)", () => {
+  const multi: DrawTextSpec = {
+    ...base,
+    extraBalloons: [
+      { shape: "normal", tail: { x: 900, y: 900 }, fill: "#ffffff",
+        rect: { minX: 550, minY: 400, maxX: 750, maxY: 650 } },
+    ],
+  };
+  it("lobes are primary plus extras; none without balloon", () => {
+    expect(balloonLobes(multi)).toHaveLength(2);
+    expect(balloonLobes(base)).toHaveLength(1);
+    expect(balloonLobes({ ...base, balloon: null })).toEqual([]);
+    expect(balloonLobes({ ...multi, variant: "text" })).toEqual([]);
+  });
+  it("bitmap bbox covers extra lobe rect and tail", () => {
+    const bb = textBitmapBBox(multi);
+    expect(bb.maxX).toBeGreaterThanOrEqual(900);
+    expect(bb.maxY).toBeGreaterThanOrEqual(900);
+    expect(bb.minX).toBeLessThanOrEqual(398);
+  });
+  it("extra lobes survive strip/expand with shorthand", () => {
+    const ids = (() => { let n = 0; return (k: string) => `${k}-${++n}`; })();
+    const doc = createDocument("t", ids, 0, { width: 1000, height: 1200, template: "none" });
+    const layer = {
+      ...createTextLayer(DEFAULT_BALLOON_PARAMS, base.rect, base.balloon, ids),
+      extraBalloons: multi.extraBalloons,
+    };
+    const withLayer = { ...doc, pages: [{ ...doc.pages[0]!, panels: doc.pages[0]!.panels.map((pn, i) => i === 0 ? { ...pn, layers: [layer] } : pn) }] };
+    const back = expandStoredDocument(withLayer).pages[0]!.panels[0]!.layers[0] as typeof layer;
+    expect(back.extraBalloons).toHaveLength(1);
+    expect(back.extraBalloons![0]!.tail).toEqual({ x: 900, y: 900 });
+    expect(back.extraBalloons![0]!.fill).toBe("#ffffff");
   });
 });

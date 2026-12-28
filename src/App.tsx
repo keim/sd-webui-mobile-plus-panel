@@ -1924,6 +1924,7 @@ export function App() {
           params: layer.params,
           rect: layer.rect,
           balloon: layer.variant === "text" ? null : layer.balloon,
+          extraBalloons: layer.variant === "text" ? [] : (layer.extraBalloons ?? []),
           outline: layer.outline ? { ...layer.outline } : null,
         }));
         const { canvas, bbox } = renderTextBitmap(spec);
@@ -2338,6 +2339,20 @@ export function App() {
                     : null,
                 }
               : null,
+            // Extra lobes ride back with the same origin
+            // shift (keim 2026-12-28).
+            extraBalloons: spec.variant === "text" ? [] : (spec.extraBalloons ?? []).map((lobe) => ({
+              ...lobe,
+              rect: {
+                minX: lobe.rect.minX - origin.x,
+                minY: lobe.rect.minY - origin.y,
+                maxX: lobe.rect.maxX - origin.x,
+                maxY: lobe.rect.maxY - origin.y,
+              },
+              tail: lobe.tail
+                ? { x: lobe.tail.x - origin.x, y: lobe.tail.y - origin.y }
+                : null,
+            })),
           } satisfies TextLayer);
           continue;
         }
@@ -7868,6 +7883,18 @@ export function App() {
                   : null,
               }
             : null,
+          extraBalloons: spec.variant === "text" ? [] : (spec.extraBalloons ?? []).map((lobe) => ({
+            ...lobe,
+            rect: {
+              minX: lobe.rect.minX - origin.x,
+              minY: lobe.rect.minY - origin.y,
+              maxX: lobe.rect.maxX - origin.x,
+              maxY: lobe.rect.maxY - origin.y,
+            },
+            tail: lobe.tail
+              ? { x: lobe.tail.x - origin.x, y: lobe.tail.y - origin.y }
+              : null,
+          })),
           outline: spec.outline ? { ...spec.outline } : null,
         } satisfies TextLayer);
         continue;
