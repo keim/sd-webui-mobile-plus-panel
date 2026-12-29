@@ -1944,6 +1944,8 @@ export function App() {
           variant: layer.variant ?? "balloon",
           params: layer.params,
           rect: layer.rect,
+          x: layer.x,
+          y: layer.y,
           balloon: layer.variant === "text" ? null : layer.balloon,
           extraBalloons: layer.variant === "text" ? [] : (layer.extraBalloons ?? []),
           extraTexts: layer.variant === "text" ? (layer.extraTexts ?? []) : [],
@@ -2348,6 +2350,9 @@ export function App() {
             kind: "text",
             variant: spec.variant ?? "balloon",
             params: spec.params,
+            ...(spec.variant === "text"
+              ? { x: (spec.x ?? 0) - origin.x, y: (spec.y ?? 0) - origin.y }
+              : {}),
             rect: {
               minX: spec.rect.minX - origin.x,
               minY: spec.rect.minY - origin.y,
@@ -7976,6 +7981,9 @@ export function App() {
           kind: "text",
           variant: spec.variant ?? "balloon",
           params: spec.params,
+          ...(spec.variant === "text"
+            ? { x: (spec.x ?? 0) - origin.x, y: (spec.y ?? 0) - origin.y }
+            : {}),
           rect: {
             minX: spec.rect.minX - origin.x,
             minY: spec.rect.minY - origin.y,

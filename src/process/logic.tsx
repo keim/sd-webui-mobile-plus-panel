@@ -93,7 +93,7 @@ import {
   snapGradientPoint,
   type GradientPoints,
 } from "../gradient";
-import { balloonItemFromPress, balloonLobeMoved, balloonLobeRemoved, balloonLobeResized, balloonLobes, lobeIndexAt, lobeParams, renderTextBitmap, tailFromDrag, textAnchorOf, textBitmapBBox, textItemIndexAt, textItemRemoved, textScaleDrag } from "../manga/textRender";
+import { balloonItemFromPress, balloonLobeMoved, balloonLobeRemoved, balloonLobeResized, balloonLobes, lobeIndexAt, lobeParams, renderTextBitmap, tailFromDrag, textAnchorOf, textBitmapBBox, textItemIndexAt, textItemRemoved, normalizeTextSpec, textScaleDrag } from "../manga/textRender";
 import { paintEffectLines } from "../manga/effectRender";
 import { paintGradient } from "../manga/gradientRender";
 import {
@@ -681,9 +681,13 @@ function addDrawLayer() {
 // on the layer record and regenerates the bitmap on change.
 // Placement (move/scale/rotate) is the cutout affine, same
 // as image layers.
-function installTextBitmap(id: number, spec: DrawTextSpec, keepDelta = true) {
+function installTextBitmap(id: number, spec0: DrawTextSpec, keepDelta = true) {
   const data = drawLayerDataRef.current.get(id);
   if (!data) return;
+  // Plain text rect is the derived union of its blocks
+  // (keim 2026-12-29); normalize on every install so the
+  // layer range always follows the texts.
+  const spec = normalizeTextSpec(spec0);
   const { canvas, bbox } = renderTextBitmap(spec);
   const old = data.cutout;
   const oldBBox = data.text ? textBitmapBBox(data.text) : null;
@@ -760,6 +764,10 @@ function addTextDrawLayer(variant: TextLayerVariant = "balloon") {
           // Plain text layer (keim 2026-12-25): horizontal,
           // no background, glyph border.
           params: initialText.params,
+          // No rect (keim 2026-12-29): primary xy anchor;
+          // rect is derived on install.
+          x: cx - 180,
+          y: cy,
           rect: { minX: cx - 180, minY: cy - 60, maxX: cx + 180, maxY: cy + 60 },
           balloon: null,
           outline: initialText.outline,
@@ -2622,9 +2630,7 @@ function cancelTextItemDrag() {
         drawActiveLayerRef.current,
       )?.text;
       if (spec)
-        updateActiveTextLayer({
-          params: { ...spec.params, offsetX: tid.x0, offsetY: tid.y0 },
-        });
+        updateActiveTextLayer({ x: tid.x0, y: tid.y0 });
     } else {
       const spec = drawLayerDataRef.current.get(
         drawActiveLayerRef.current,
@@ -2960,13 +2966,7 @@ function onCropPointerDown(e: ReactPointerEvent<HTMLElement>) {
           }
           if (itemIndex != null) {
             setDrawBalloonLobeIndex(itemIndex);
-            const anchor =
-              itemIndex < 0
-                ? {
-                    x: textSpec.params.offsetX ?? 0,
-                    y: textSpec.params.offsetY ?? 0,
-                  }
-                : textAnchorOf(textSpec, itemIndex);
+            const anchor = textAnchorOf(textSpec, itemIndex);
             textItemDragRef.current = {
               pointerId: e.pointerId,
               startCanvas: { x: point.x, y: point.y },
@@ -3449,11 +3449,8 @@ function onCropPointerMove(e: ReactPointerEvent<HTMLElement>) {
         updateActiveTextLayer({ extraTexts: extras });
       } else if (tid.itemIndex < 0) {
         updateActiveTextLayer({
-          params: {
-            ...spec.params,
-            offsetX: Math.round(tid.x0 + odx),
-            offsetY: Math.round(tid.y0 + ody),
-          },
+          x: Math.round(tid.x0 + odx),
+          y: Math.round(tid.y0 + ody),
         });
       } else {
         updateActiveTextLayer({
@@ -3669,6 +3666,8 @@ function onCropPointerUp(e: ReactPointerEvent<HTMLElement>) {
           const next = textItemRemoved(spec, eraseUp.lobeIndex);
           updateActiveTextLayer({
             rect: next.rect,
+            x: next.x,
+            y: next.y,
             params: next.params,
             extraTexts: next.extraTexts ?? [],
           });

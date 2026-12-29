@@ -36,6 +36,8 @@
 import {
   balloonInitialOffsetY,
   DRAW_LAYER_MAX,
+  textAnchorFromRect,
+  textLayerBBox,
   pointInQuad,
   quadBBox,
   type AffineMatrix,
@@ -443,7 +445,14 @@ export type TextLayer = LayerBase & {
   // No stored html (keim 2026-12-26): it was generated
   // one-way from params and rendering never consumed it,
   // so it is derivable dead weight.
+  // Balloon rect. A plain text layer has no rect (keim
+  // 2026-12-29): the primary text carries an xy anchor
+  // (x / y, same form as extraTexts), the layer range is
+  // the union of every text block, and rect here is that
+  // derived union in memory only — never stored.
   rect: DrawBBox;
+  x?: number;
+  y?: number;
   affine: AffineMatrix;
   // Balloon spec; fill is the balloon color (default white,
   // keim 2026-12-27). Null = no balloon.
@@ -1125,13 +1134,24 @@ export function createTextLayer(
   variant: TextLayerVariant = "balloon",
   outline: LayerOutlineEffect | null = null,
 ): TextLayer {
+  // Plain text (keim 2026-12-29): the creation rect only
+  // seeds the primary xy anchor; the layer rect is the
+  // derived union of its text blocks.
+  const anchor =
+    variant === "text" ? textAnchorFromRect(params, rect) : null;
+  const textParams =
+    variant === "text" ? { ...params, offsetX: 0, offsetY: 0 } : params;
+  const layerRect = anchor
+    ? textLayerBBox(textParams, anchor.x, anchor.y, [])
+    : rect;
   return {
     ...layerBase(idGen("layer"), name),
     kind: "text",
     variant,
-    params,
-    rect,
-    affine: defaultLayerAffine(rect),
+    params: textParams,
+    rect: layerRect,
+    ...(anchor ? { x: anchor.x, y: anchor.y } : {}),
+    affine: defaultLayerAffine(layerRect),
     // Plain text layers never carry a background.
     balloon: variant === "text" ? null : balloon,
     // Per-kind outline default (keim 2026-12-27): balloon
@@ -1255,10 +1275,30 @@ export function expandStoredDocument(doc: MangaDocument): MangaDocument {
     // carry a background and gain the default glyph border
     // when missing.
     const variant = filled.variant === "text" ? "text" : "balloon";
+    // Plain text has no stored rect (keim 2026-12-29):
+    // derive the layer range from every text block; the
+    // affine local origin is that derived rect's min.
+    const textAnchor =
+      variant === "text"
+        ? {
+            x: filled.x ?? textAnchorFromRect(filled.params, filled.rect).x,
+            y: filled.y ?? textAnchorFromRect(filled.params, filled.rect).y,
+          }
+        : null;
+    const textRect = textAnchor
+      ? textLayerBBox(
+          filled.params,
+          textAnchor.x,
+          textAnchor.y,
+          filled.extraTexts ?? [],
+        )
+      : filled.rect;
     return {
       ...filled,
       variant,
-      affine: filled.affine ?? defaultLayerAffine(filled.rect),
+      rect: textRect,
+      ...(textAnchor ? { x: textAnchor.x, y: textAnchor.y } : {}),
+      affine: filled.affine ?? defaultLayerAffine(textRect),
       // 文字寄せは左寄せ固定 (keim 2026-12-28): a stored
       // align value from before is dropped, not honored.
       params: (() => {
@@ -1387,6 +1427,9 @@ export function stripDerivableDocument(doc: MangaDocument): MangaDocument {
       if (!layer.raster) delete l.raster;
     } else if (layer.kind === "text") {
       if (layer.variant !== "text") delete l.variant;
+      // Plain text rect is derived, never stored (keim
+      // 2026-12-29); x / y + extraTexts carry the range.
+      if (layer.variant === "text") delete l.rect;
       // align is fixed left and not a parameter (keim
       // 2026-12-28); never store a legacy value.
       delete (layer.params as Record<string, unknown>).align;

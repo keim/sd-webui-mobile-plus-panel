@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { balloonItemFromPress, balloonLobeMoved, balloonLobeRemoved, balloonLobeResized, balloonLobes, lobeIndexAt, lobeParams, tailFromDrag, textBitmapBBox, textBlockBBox, textItemIndexAt, textItemRemoved, textScaleDrag } from "./textRender";
+import { balloonItemFromPress, balloonLobeMoved, balloonLobeRemoved, balloonLobeResized, balloonLobes, lobeIndexAt, lobeParams, tailFromDrag, textBitmapBBox, textBlockBBox, textItemIndexAt, textItemRemoved, normalizeTextSpec, textScaleDrag } from "./textRender";
 import {
   affineApply,
   affineCompose,
@@ -423,5 +423,51 @@ describe("shared balloon properties + multiple texts (keim 2026-12-29)", () => {
     const back = expandStoredDocument(stripDerivableDocument(withLayer))
       .pages[0]!.panels[0]!.layers[0] as typeof layer;
     expect(back.extraTexts).toEqual([{ text: "追加", x: 600, y: 500 }]);
+  });
+});
+
+describe("plain text has no rect (keim 2026-12-29)", () => {
+  const spec: DrawTextSpec = {
+    variant: "text",
+    params: { ...DEFAULT_TEXT_PARAMS, text: "主" },
+    x: 100,
+    y: 160,
+    rect: { minX: 0, minY: 0, maxX: 999, maxY: 999 },
+    balloon: null,
+    extraTexts: [{ text: "追加", x: 600, y: 500 }],
+    outline: null,
+  };
+  it("layer range is the union of every text block only", () => {
+    const n = normalizeTextSpec(spec);
+    expect(n.rect.minX).toBe(100);
+    expect(n.rect.maxX).toBe(600 + 2 * DEFAULT_TEXT_PARAMS.fontSize);
+    expect((n.rect.minY + n.rect.maxY) / 2).toBe(330);
+    // Moving the primary moves the range; the old
+    // position is not retained.
+    const moved = normalizeTextSpec({ ...spec, x: 300, y: 160, extraTexts: [] });
+    expect(moved.rect.minX).toBe(300);
+    expect(textBitmapBBox(moved).minX).toBe(298);
+  });
+  it("stored form carries x/y and no rect; expand derives it", async () => {
+    const { stripDerivableDocument } = await import("./model");
+    const ids = (() => { let n = 0; return (k: string) => `${k}-${++n}`; })();
+    const doc = createDocument("t", ids, 0, { width: 1000, height: 1200, template: "none" });
+    const layer = {
+      ...createTextLayer(DEFAULT_TEXT_PARAMS, spec.rect, null, ids, "テキスト", "text"),
+      x: 100,
+      y: 160,
+      extraTexts: spec.extraTexts,
+    };
+    const withLayer = { ...doc, pages: [{ ...doc.pages[0]!, panels: doc.pages[0]!.panels.map((pn, i) => i === 0 ? { ...pn, layers: [layer] } : pn) }] };
+    const stored = stripDerivableDocument(withLayer)
+      .pages[0]!.panels[0]!.layers[0] as unknown as Record<string, unknown>;
+    expect(stored.rect).toBeUndefined();
+    expect(stored.x).toBe(100);
+    expect(stored.y).toBe(160);
+    const back = expandStoredDocument(stripDerivableDocument(withLayer))
+      .pages[0]!.panels[0]!.layers[0] as typeof layer;
+    expect(back.x).toBe(100);
+    expect(back.rect.minX).toBe(100);
+    expect(back.rect.maxX).toBe(600 + 2 * DEFAULT_TEXT_PARAMS.fontSize);
   });
 });

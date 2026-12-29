@@ -293,11 +293,82 @@ export type TextItem = {
   y: number;
 };
 
+// Lettering block extent from an xy anchor (keim
+// 2026-12-29): horizontal x = left edge, y = block
+// center; vertical x = block center, y = top edge.
+// Widths use the per-character fontSize estimate (no
+// canvas measurement in a pure helper). An empty text
+// still gets a font-size square so it can be tapped.
+export function textBlockBBoxOf(
+  params: TextLayerParams,
+  text: string,
+  a: { x: number; y: number },
+): DrawBBox {
+  const lines = text.split("\n");
+  const advance = params.fontSize * params.lineHeight;
+  const maxChars = Math.max(1, ...lines.map((l) => [...l].length));
+  if (params.writingMode === "vertical-rl") {
+    const blockW = lines.length * advance;
+    const blockH = maxChars * params.fontSize;
+    return {
+      minX: a.x - blockW / 2, minY: a.y,
+      maxX: a.x + blockW / 2, maxY: a.y + blockH,
+    };
+  }
+  const blockW = maxChars * params.fontSize;
+  const blockH = lines.length * advance;
+  return {
+    minX: a.x, minY: a.y - blockH / 2,
+    maxX: a.x + blockW, maxY: a.y + blockH / 2,
+  };
+}
+// A plain text layer's range (keim 2026-12-29): the union
+// of every text block — there is no invisible rect, so
+// moving a text moves the layer range with it.
+export function textLayerBBox(
+  params: TextLayerParams,
+  x: number,
+  y: number,
+  extraTexts: TextItem[] = [],
+): DrawBBox {
+  let bb = textBlockBBoxOf(params, params.text, { x, y });
+  for (const t of extraTexts) {
+    const b = textBlockBBoxOf(params, t.text, t);
+    bb = {
+      minX: Math.min(bb.minX, b.minX),
+      minY: Math.min(bb.minY, b.minY),
+      maxX: Math.max(bb.maxX, b.maxX),
+      maxY: Math.max(bb.maxY, b.maxY),
+    };
+  }
+  return bb;
+}
+// Anchor a rect-placed primary text would have (creation
+// / generation-JSON import still speak in rects).
+export function textAnchorFromRect(
+  params: TextLayerParams,
+  rect: DrawBBox,
+): { x: number; y: number } {
+  const ox = params.offsetX ?? 0;
+  const oy = params.offsetY ?? 0;
+  return params.writingMode === "vertical-rl"
+    ? { x: (rect.minX + rect.maxX) / 2 + ox, y: rect.minY + oy }
+    : { x: rect.minX + ox, y: (rect.minY + rect.maxY) / 2 + oy };
+}
+
 export type DrawTextSpec = {
   variant?: TextLayerVariant;
   params: TextLayerParams;
-  // Layer (= primary balloon) rect in page coordinates.
+  // Primary balloon rect in page coordinates. A plain
+  // text layer has NO rect of its own (keim 2026-12-29):
+  // the primary text carries an xy anchor (x / y below,
+  // same anchor form as extraTexts) and this rect is the
+  // derived union of every text block, maintained by
+  // normalizeTextSpec and never stored.
   rect: DrawBBox;
+  // Primary plain-text xy anchor (text variant only).
+  x?: number;
+  y?: number;
   balloon: BalloonSpec | null;
   // Additional balloon lobes (keim 2026-12-28); absent /
   // empty = single balloon, as before.
