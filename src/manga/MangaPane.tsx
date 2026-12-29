@@ -17,9 +17,14 @@ import {
   ROT_HANDLE_DIST_PX,
   SNAP_PX,
   affineApply,
+  affineInvert,
+  BALLOON_FONT_SIZE_STOPS,
+  fontSizeStopIndex,
   drawImageLayerBitmap,
   imageSpecOf,
+  type BalloonSpec,
   type DrawBBox,
+  type DrawTextSpec,
   type LayerQuad,
 } from "../geometry";
 import {
@@ -37,7 +42,9 @@ import {
   placeMangaImageInPanel,
   placeEditLayersInPanel,
   editLayersForNewPanel,
-  placeBalloonLayerInPanel,
+  createBalloonLayerInPanel,
+  lastBalloonSettings,
+  recordLastBalloonSettings,
   panelAtPoint,
   coverAffine,
   createDocument,
@@ -76,6 +83,7 @@ import {
   type PanelGroup,
   type PanelSplitDirection,
   type ServerImageRef,
+  type TextLayer,
 } from "./model";
 import {
   getAssetLocal,
@@ -87,7 +95,15 @@ import {
 } from "./localStore";
 import { api } from "../api";
 import { savePageToArchive } from "./serverSync";
-import { outlineBandBitmap, renderTextBitmap } from "./textRender";
+import {
+  balloonLobeMoved,
+  balloonLobeRemoved,
+  balloonLobes,
+  lobeIndexAt,
+  outlineBandBitmap,
+  renderTextBitmap,
+  tailFromDrag,
+} from "./textRender";
 import { paintEffectLines } from "./effectRender";
 import { paintGradient } from "./gradientRender";
 import { effectSpecOf, gradientSpecOf, stampSpecOf } from "./model";
@@ -608,24 +624,65 @@ export function MangaPane(props: {
   // selected (keim 2026-12-26). The pane remounts on every
   // entry, so the initial state covers all entrances.
   const [tool, setTool] = useState<
-    "split" | "image" | "object" | "json" | "save" | null
+    "split" | "image" | "balloon" | "json" | "save" | null
   >("split");
-  // Object insertion (keim 2026-12-27): the popup holds
-  // only the 吹き出し button for now; tapping the preview
-  // places a balloon layer in the tapped panel and opens
-  // the text input above the popup, editing that layer
-  // live. 確定 (or Enter) just closes the input.
-  const [objectText, setObjectText] = useState<{
+  // Balloon function (keim 2026-12-30, replacing the
+  // object-insertion tap placement): the operation panel
+  // is フキダシ / テキスト / しっぽ / 種類 / サイズ /
+  // モード. The first three are toggle tools, exactly one
+  // always selected, default フキダシ, like the balloon
+  // layer's draw tools. New balloon creation is フキダシ
+  // tool only: a drag on a panel creates a new balloon
+  // layer in the panel the pointer went down on.
+  // 種類 / サイズ are the creation shape / font size and
+  // also apply to the balloon layer last touched in this
+  // function (judgment); モード is the eraser toggle,
+  // like the draw panel.
+  const [balloonTool, setBalloonTool] = useState<
+    "balloon" | "text" | "tail"
+  >("balloon");
+  const [balloonEraser, setBalloonEraser] = useState(false);
+  const [balloonShape, setBalloonShape] = useState<
+    BalloonSpec["shape"] | null
+  >("normal");
+  const [balloonFontSize, setBalloonFontSize] = useState(
+    () => lastBalloonSettings().fontSize,
+  );
+  const [balloonPopup, setBalloonPopup] = useState<
+    "kind" | "size" | null
+  >(null);
+  const [balloonText, setBalloonText] = useState<{
     panelId: string;
     layerId: string;
+    lobeIndex: number;
     text: string;
   } | null>(null);
-  const [objectMessage, setObjectMessage] = useState<string | null>(null);
-  const objectTapRef = useRef<{
-    pointerId: number;
-    startX: number;
-    startY: number;
+  const [balloonMessage, setBalloonMessage] = useState<string | null>(null);
+  // Balloon layer last created / touched in this function:
+  // 種類 / サイズ changes apply to it as shared properties.
+  const balloonTargetRef = useRef<{
+    panelId: string;
+    layerId: string;
   } | null>(null);
+  const balloonDragRef = useRef<{
+    pointerId: number;
+    kind: "create" | "move" | "text" | "tail" | "tailTip" | "tap";
+    panelId: string;
+    layerId: string | null;
+    lobeIndex: number;
+    startClientX: number;
+    startClientY: number;
+    startPage: { x: number; y: number };
+    // Spec-space start point / original layer for the
+    // existing-balloon operations.
+    startSpec: { x: number; y: number } | null;
+    origLayer: TextLayer | null;
+    origPage: MangaPage;
+    armed: boolean;
+  } | null>(null);
+  // Live drag rect of a balloon creation, page coordinates.
+  const [balloonDragRect, setBalloonDragRect] =
+    useState<DrawBBox | null>(null);
   // Bleed sub-popup of the split popup (keim 2026-12-24):
   // opened by the 断ち切り button, only for a selected
   // main (split-tree) panel.
@@ -707,6 +764,10 @@ export function MangaPane(props: {
   const activePointersRef = useRef(new Set<number>());
   const cancelDragForPinch = () => {
     clearLongPress();
+    const balloonDrag = balloonDragRef.current;
+    balloonDragRef.current = null;
+    setBalloonDragRect(null);
+    if (balloonDrag?.armed) updatePage(balloonDrag.origPage);
     const drag = dragRef.current;
     dragRef.current = null;
     const currentDoc = docRef.current;
@@ -1063,8 +1124,8 @@ export function MangaPane(props: {
     // folder, so 上書き保存 is disabled in the save
     // popup; the edit flag rises (keim 2026-12-28), so
     // the red dot shows until a server save.
-    setObjectText(null);
-    setObjectMessage(null);
+    setBalloonText(null);
+    setBalloonMessage(null);
     props.onArchiveOriginReset?.();
     setNewPageOpen(false);
   };
@@ -1193,9 +1254,10 @@ export function MangaPane(props: {
   // creation / duplication live in the split popup (keim
   // 2026-12-24); there is no new-panel capsule button.
   const selectTool = (next: typeof tool) => {
-    if (next !== "object") {
-      setObjectText(null);
-      setObjectMessage(null);
+    if (next !== "balloon") {
+      setBalloonText(null);
+      setBalloonMessage(null);
+      setBalloonPopup(null);
     }
     if (tool === next) {
       setTool(null);
@@ -1394,50 +1456,204 @@ export function MangaPane(props: {
     };
   };
 
-  // Object insertion tap (keim 2026-12-27): a tap (not a
-  // drag / pinch) on the preview while the object popup is
-  // open places a balloon in the tapped panel and opens
-  // its text input above the popup. Outside every panel
-  // (hidden panels included) nothing is placed and a
-  // message says so; at the layer cap likewise.
-  const placeBalloonAt = (clientX: number, clientY: number) => {
-    if (!page) return;
+  // --- balloon function (keim 2026-12-30) ----------------
+  // Page point from client coordinates, via the captured
+  // view (letterboxing included).
+  const pagePointAt = (clientX: number, clientY: number) => {
     const view = captureView();
-    if (!view || view.scale <= 0) return;
-    const x = (clientX - view.originX) / view.scale;
-    const y = (clientY - view.originY) / view.scale;
-    const panel = panelAtPoint(page, x, y);
-    if (!panel) {
-      setObjectMessage("コマの中をタップしてください。");
-      return;
-    }
-    const placed = placeBalloonLayerInPanel(panel, x, y);
-    if (!placed) {
-      setObjectMessage("レイヤー上限（10枚）に達しています。");
-      return;
-    }
-    updatePage(replacePanel(page, placed.panel));
-    setSelectedPanelId(panel.id);
-    setObjectText({ panelId: panel.id, layerId: placed.layer.id, text: "" });
-    setObjectMessage(null);
+    if (!view || view.scale <= 0) return null;
+    return {
+      x: (clientX - view.originX) / view.scale,
+      y: (clientY - view.originY) / view.scale,
+    };
   };
-  const updateObjectText = (text: string) => {
-    if (!page || !objectText) return;
-    setObjectText({ ...objectText, text });
-    const panel = page.panels.find((pn) => pn.id === objectText.panelId);
+  // A balloon layer as a draw spec (shared properties;
+  // extras carry rect / tail / text / offset only).
+  const balloonSpecOf = (layer: TextLayer): DrawTextSpec => ({
+    variant: "balloon",
+    params: layer.params,
+    rect: layer.rect,
+    balloon: layer.balloon,
+    extraBalloons: layer.extraBalloons ?? [],
+    outline: layer.outline,
+  });
+  // Spec-space point of a page point for one layer: the
+  // placement affine maps rect-local to page, and spec
+  // coordinates are rect-local + rect.min.
+  const specPointOf = (
+    layer: TextLayer,
+    pt: { x: number; y: number },
+  ): { x: number; y: number } | null => {
+    const inv = affineInvert(layer.affine);
+    if (!inv) return null;
+    const local = affineApply(inv, pt.x, pt.y);
+    return { x: local.x + layer.rect.minX, y: local.y + layer.rect.minY };
+  };
+  // Topmost balloon lobe under a page point, searching
+  // panels in reverse paint order and layers top-first.
+  // Locked / hidden layers are not operated on (judgment,
+  // like the process pane).
+  const balloonHitAt = (pt: { x: number; y: number }) => {
+    if (!page) return null;
+    const ordered = paintOrderPanels(page);
+    for (let i = ordered.length - 1; i >= 0; i--) {
+      const panel = ordered[i] as PanelGroup;
+      if (panel.frame.style === "none") continue;
+      for (let j = panel.layers.length - 1; j >= 0; j--) {
+        const layer = panel.layers[j] as Layer;
+        if (
+          layer.kind !== "text" ||
+          (layer.variant ?? "balloon") !== "balloon" ||
+          !layer.balloon ||
+          !layer.visible ||
+          layer.locked
+        )
+          continue;
+        const specPt = specPointOf(layer, pt);
+        if (!specPt) continue;
+        const lobeIndex = lobeIndexAt(balloonSpecOf(layer), specPt);
+        if (lobeIndex != null)
+          return { panel, layer, lobeIndex, specPt };
+      }
+    }
+    return null;
+  };
+  // Write a modified spec back into its layer / panel.
+  const applyBalloonSpec = (
+    panelId: string,
+    layerId: string,
+    spec: DrawTextSpec,
+  ) => {
+    if (!page) return;
+    const panel = page.panels.find((pn) => pn.id === panelId);
     if (!panel) return;
     updatePage(replacePanel(page, {
       ...panel,
       layers: panel.layers.map((l) =>
-        l.id === objectText.layerId && l.kind === "text"
+        l.id === layerId && l.kind === "text"
           ? {
               ...l,
-              params: { ...l.params, text },
+              params: spec.params,
+              rect: spec.rect,
+              balloon: spec.balloon,
+              extraBalloons: spec.extraBalloons ?? [],
               contentVersion: l.contentVersion + 1,
             }
           : l),
       contentVersion: panel.contentVersion + 1,
     }));
+  };
+  const openBalloonText = (
+    panelId: string,
+    layer: TextLayer,
+    lobeIndex: number,
+  ) => {
+    const lobe = balloonLobes(balloonSpecOf(layer))[lobeIndex + 1];
+    balloonTargetRef.current = { panelId, layerId: layer.id };
+    setBalloonText({
+      panelId,
+      layerId: layer.id,
+      lobeIndex,
+      text: lobe?.text ?? "",
+    });
+    setBalloonMessage(null);
+  };
+  const updateBalloonText = (text: string) => {
+    if (!page || !balloonText) return;
+    setBalloonText({ ...balloonText, text });
+    const panel = page.panels.find((pn) => pn.id === balloonText.panelId);
+    const layer = panel?.layers.find(
+      (l) => l.id === balloonText.layerId && l.kind === "text",
+    ) as TextLayer | undefined;
+    if (!panel || !layer) return;
+    const spec = balloonSpecOf(layer);
+    const next: DrawTextSpec =
+      balloonText.lobeIndex < 0
+        ? { ...spec, params: { ...spec.params, text } }
+        : {
+            ...spec,
+            extraBalloons: (spec.extraBalloons ?? []).map((b, i) =>
+              i === balloonText.lobeIndex ? { ...b, text } : b),
+          };
+    applyBalloonSpec(panel.id, layer.id, next);
+  };
+  // Tail-tip grab (しっぽ tool): a press within the
+  // common 40 display px of a tail apex moves the apex
+  // only, like the process pane.
+  const balloonTipAt = (pt: { x: number; y: number }) => {
+    if (!page) return null;
+    const tol = 40 / Math.max(displayScale(), 0.01);
+    const ordered = paintOrderPanels(page);
+    for (let i = ordered.length - 1; i >= 0; i--) {
+      const panel = ordered[i] as PanelGroup;
+      if (panel.frame.style === "none") continue;
+      for (let j = panel.layers.length - 1; j >= 0; j--) {
+        const layer = panel.layers[j] as Layer;
+        if (
+          layer.kind !== "text" ||
+          (layer.variant ?? "balloon") !== "balloon" ||
+          !layer.balloon ||
+          !layer.visible ||
+          layer.locked
+        )
+          continue;
+        const specPt = specPointOf(layer, pt);
+        if (!specPt) continue;
+        const lobes = balloonLobes(balloonSpecOf(layer));
+        for (let k = lobes.length - 1; k >= 0; k--) {
+          const tail = lobes[k]?.tail;
+          if (
+            tail &&
+            Math.abs(specPt.x - tail.x) <= tol &&
+            Math.abs(specPt.y - tail.y) <= tol
+          )
+            return { panel, layer, lobeIndex: k - 1, specPt };
+        }
+      }
+    }
+    return null;
+  };
+  // 種類 / サイズ (judgment): the creation defaults, and
+  // shared-property changes on the balloon layer last
+  // touched in this function when there is one.
+  const applyBalloonKind = (shape: BalloonSpec["shape"] | null) => {
+    setBalloonShape(shape);
+    setBalloonPopup(null);
+    const target = balloonTargetRef.current;
+    if (!page || !target) return;
+    const panel = page.panels.find((pn) => pn.id === target.panelId);
+    const layer = panel?.layers.find(
+      (l) => l.id === target.layerId && l.kind === "text",
+    ) as TextLayer | undefined;
+    if (!panel || !layer) return;
+    const spec = balloonSpecOf(layer);
+    applyBalloonSpec(panel.id, layer.id, {
+      ...spec,
+      balloon: shape
+        ? {
+            shape,
+            tail: spec.balloon?.tail ?? null,
+            fill: spec.balloon?.fill ?? lastBalloonSettings().fill,
+          }
+        : null,
+    });
+  };
+  const applyBalloonFontSize = (fontSize: number) => {
+    setBalloonFontSize(fontSize);
+    const last = lastBalloonSettings();
+    recordLastBalloonSettings({ ...last, fontSize });
+    const target = balloonTargetRef.current;
+    if (!page || !target) return;
+    const panel = page.panels.find((pn) => pn.id === target.panelId);
+    const layer = panel?.layers.find(
+      (l) => l.id === target.layerId && l.kind === "text",
+    ) as TextLayer | undefined;
+    if (!panel || !layer) return;
+    const spec = balloonSpecOf(layer);
+    applyBalloonSpec(panel.id, layer.id, {
+      ...spec,
+      params: { ...spec.params, fontSize },
+    });
   };
 
   const onPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -1446,18 +1662,74 @@ export function MangaPane(props: {
     // Second finger: pinch takes over (drag already cancelled
     // and reverted via onPinchStart); never start a panel drag.
     if (activePointersRef.current.size > 1) {
-      objectTapRef.current = null;
       return;
     }
     if (!page) return;
-    if (tool === "object") {
-      // Placement is on tap release; drags stay zoom pans
-      // and never select / move panels in this tool.
-      objectTapRef.current = {
+    if (tool === "balloon") {
+      // Balloon function (keim 2026-12-30): drags operate
+      // balloons / create one in the pointerdown panel;
+      // pinch still zooms. New creation is フキダシ tool
+      // only, and drag-only (a tap creates nothing).
+      const pt = pagePointAt(e.clientX, e.clientY);
+      if (!pt) return;
+      const hit = balloonHitAt(pt);
+      const base = {
         pointerId: e.pointerId,
-        startX: e.clientX,
-        startY: e.clientY,
+        startClientX: e.clientX,
+        startClientY: e.clientY,
+        startPage: pt,
+        origPage: page,
+        armed: false,
       };
+      if (balloonEraser) {
+        if (!hit) return;
+        balloonDragRef.current = {
+          ...base, kind: "tap", panelId: hit.panel.id,
+          layerId: hit.layer.id, lobeIndex: hit.lobeIndex,
+          startSpec: hit.specPt, origLayer: hit.layer,
+        };
+      } else if (balloonTool === "balloon") {
+        if (hit) {
+          balloonDragRef.current = {
+            ...base, kind: "move", panelId: hit.panel.id,
+            layerId: hit.layer.id, lobeIndex: hit.lobeIndex,
+            startSpec: hit.specPt, origLayer: hit.layer,
+          };
+        } else {
+          const panel = panelAtPoint(page, pt.x, pt.y);
+          if (!panel) {
+            setBalloonMessage("コマの中をドラッグしてください。");
+            return;
+          }
+          balloonDragRef.current = {
+            ...base, kind: "create", panelId: panel.id,
+            layerId: null, lobeIndex: -1,
+            startSpec: null, origLayer: null,
+          };
+        }
+      } else if (balloonTool === "text") {
+        if (!hit) return;
+        balloonDragRef.current = {
+          ...base, kind: "text", panelId: hit.panel.id,
+          layerId: hit.layer.id, lobeIndex: hit.lobeIndex,
+          startSpec: hit.specPt, origLayer: hit.layer,
+        };
+      } else {
+        const tip = balloonTipAt(pt);
+        const target = tip ?? hit;
+        if (!target) return;
+        balloonDragRef.current = {
+          ...base, kind: tip ? "tailTip" : "tail",
+          panelId: target.panel.id, layerId: target.layer.id,
+          lobeIndex: target.lobeIndex, startSpec: target.specPt,
+          origLayer: target.layer,
+        };
+      }
+      try {
+        e.currentTarget.setPointerCapture?.(e.pointerId);
+      } catch {
+        // Synthetic / already-released pointer.
+      }
       return;
     }
     const target = e.target as Element;
@@ -1544,11 +1816,56 @@ export function MangaPane(props: {
         startY: e.clientY,
         timer: window.setTimeout(() => {
           if (longPressRef.current?.pointerId !== pointerId) return;
+          const pressX = longPressRef.current.startX;
+          const pressY = longPressRef.current.startY;
           longPressRef.current = null;
           if (!activePointersRef.current.has(pointerId)) return;
           const currentDoc = docRef.current;
           if (!currentDoc) return;
           dragRef.current = null;
+          // The finger is still down when the process pane
+          // replaces this pane (keim 2026-12-30): without
+          // suppression the browser's own long-press
+          // defaults (context menu / callout / selection /
+          // drag) fire on the new pane, and the release
+          // click can hit whatever is under the finger.
+          // Swallow them at window capture until the
+          // pointer is released and its click consumed.
+          const suppress = (ev: Event) => {
+            ev.preventDefault();
+            ev.stopPropagation();
+          };
+          const cleanup = () => {
+            window.removeEventListener("contextmenu", suppress, true);
+            window.removeEventListener("selectstart", suppress, true);
+            window.removeEventListener("dragstart", suppress, true);
+            window.removeEventListener("click", onClick, true);
+            window.removeEventListener("pointerup", onRelease, true);
+            window.removeEventListener("pointercancel", onRelease, true);
+          };
+          const onClick = (ev: Event) => {
+            // Only the release click at the long-press
+            // point is swallowed; a deliberate tap
+            // elsewhere (e.g. the back button) passes.
+            const me = ev as MouseEvent;
+            const near =
+              Math.hypot(me.clientX - pressX, me.clientY - pressY) <=
+                DRAG_HIT_HALF_PX * 2;
+            if (near) suppress(ev);
+            cleanup();
+          };
+          const onRelease = () => {
+            // The click follows the release; keep the
+            // suppressors until it is consumed, with a
+            // timeout so they never linger.
+            window.setTimeout(cleanup, 50);
+          };
+          window.addEventListener("contextmenu", suppress, true);
+          window.addEventListener("selectstart", suppress, true);
+          window.addEventListener("dragstart", suppress, true);
+          window.addEventListener("click", onClick, true);
+          window.addEventListener("pointerup", onRelease, true);
+          window.addEventListener("pointercancel", onRelease, true);
           flushPendingSave();
           props.onEditPanel(currentDoc, panel, captureView());
         }, 500),
@@ -1583,14 +1900,114 @@ export function MangaPane(props: {
 
   const onPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     zoom.handlers.onPointerMove(e);
-    const tap = objectTapRef.current;
-    if (
-      tap &&
-      tap.pointerId === e.pointerId &&
-      Math.hypot(e.clientX - tap.startX, e.clientY - tap.startY) >=
-        DRAG_ARM_PX
-    ) {
-      objectTapRef.current = null;
+    const balloonDrag = balloonDragRef.current;
+    if (balloonDrag && balloonDrag.pointerId === e.pointerId) {
+      if (
+        !balloonDrag.armed &&
+        Math.hypot(
+          e.clientX - balloonDrag.startClientX,
+          e.clientY - balloonDrag.startClientY,
+        ) >= DRAG_ARM_PX
+      )
+        balloonDrag.armed = true;
+      if (balloonDrag.armed && activePointersRef.current.size <= 1) {
+        const pt = pagePointAt(e.clientX, e.clientY);
+        if (pt) {
+          if (balloonDrag.kind === "create") {
+            setBalloonDragRect({
+              minX: Math.min(balloonDrag.startPage.x, pt.x),
+              minY: Math.min(balloonDrag.startPage.y, pt.y),
+              maxX: Math.max(balloonDrag.startPage.x, pt.x),
+              maxY: Math.max(balloonDrag.startPage.y, pt.y),
+            });
+          } else if (balloonDrag.origLayer && balloonDrag.startSpec) {
+            const orig = balloonDrag.origLayer;
+            const spec = balloonSpecOf(orig);
+            const cur = specPointOf(orig, pt);
+            if (cur) {
+              const dx = cur.x - balloonDrag.startSpec.x;
+              const dy = cur.y - balloonDrag.startSpec.y;
+              const lobe =
+                balloonLobes(spec)[balloonDrag.lobeIndex + 1];
+              let next: DrawTextSpec | null = null;
+              if (balloonDrag.kind === "move") {
+                next = balloonLobeMoved(
+                  spec, balloonDrag.lobeIndex, dx, dy);
+              } else if (balloonDrag.kind === "text" && lobe) {
+                const offsetX = lobe.offsetX + dx;
+                const offsetY = lobe.offsetY + dy;
+                next =
+                  balloonDrag.lobeIndex < 0
+                    ? {
+                        ...spec,
+                        params: { ...spec.params, offsetX, offsetY },
+                      }
+                    : {
+                        ...spec,
+                        extraBalloons: (spec.extraBalloons ?? []).map(
+                          (b, i) =>
+                            i === balloonDrag.lobeIndex
+                              ? { ...b, offsetX, offsetY }
+                              : b),
+                      };
+              } else if (balloonDrag.kind === "tail" && lobe) {
+                const tail = tailFromDrag(
+                  lobe, balloonDrag.startSpec, cur);
+                if (tail) {
+                  next =
+                    balloonDrag.lobeIndex < 0
+                      ? {
+                          ...spec,
+                          balloon: spec.balloon
+                            ? { ...spec.balloon, tail }
+                            : null,
+                        }
+                      : {
+                          ...spec,
+                          extraBalloons: (spec.extraBalloons ?? []).map(
+                            (b, i) =>
+                              i === balloonDrag.lobeIndex
+                                ? { ...b, tail }
+                                : b),
+                        };
+                }
+              } else if (
+                balloonDrag.kind === "tailTip" && lobe?.tail
+              ) {
+                const tail = {
+                  ...lobe.tail,
+                  x: lobe.tail.x + dx,
+                  y: lobe.tail.y + dy,
+                };
+                next =
+                  balloonDrag.lobeIndex < 0
+                    ? {
+                        ...spec,
+                        balloon: spec.balloon
+                          ? { ...spec.balloon, tail }
+                          : null,
+                      }
+                    : {
+                        ...spec,
+                        extraBalloons: (spec.extraBalloons ?? []).map(
+                          (b, i) =>
+                            i === balloonDrag.lobeIndex
+                              ? { ...b, tail }
+                              : b),
+                      };
+              }
+              if (next && balloonDrag.layerId) {
+                balloonTargetRef.current = {
+                  panelId: balloonDrag.panelId,
+                  layerId: balloonDrag.layerId,
+                };
+                applyBalloonSpec(
+                  balloonDrag.panelId, balloonDrag.layerId, next);
+              }
+            }
+          }
+        }
+      }
     }
     const lp = longPressRef.current;
     if (
@@ -1761,11 +2178,51 @@ export function MangaPane(props: {
   const onPointerEnd = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.type === "pointercancel") zoom.handlers.onPointerCancel(e);
     else zoom.handlers.onPointerUp(e);
-    const tap = objectTapRef.current;
-    if (tap && tap.pointerId === e.pointerId) {
-      objectTapRef.current = null;
-      if (e.type !== "pointercancel" && tool === "object") {
-        placeBalloonAt(e.clientX, e.clientY);
+    const balloonDrag = balloonDragRef.current;
+    if (balloonDrag && balloonDrag.pointerId === e.pointerId) {
+      balloonDragRef.current = null;
+      setBalloonDragRect(null);
+      if (e.type === "pointercancel") {
+        if (balloonDrag.armed) updatePage(balloonDrag.origPage);
+      } else if (!balloonDrag.armed) {
+        // Tap: eraser deletes the lobe; フキダシ / テキスト
+        // tool opens that balloon's text input. A create
+        // tap adds nothing (drag-only generation).
+        if (balloonDrag.layerId && balloonDrag.origLayer && page) {
+          if (balloonEraser) {
+            applyBalloonSpec(
+              balloonDrag.panelId,
+              balloonDrag.layerId,
+              balloonLobeRemoved(
+                balloonSpecOf(balloonDrag.origLayer),
+                balloonDrag.lobeIndex,
+              ),
+            );
+            setBalloonText(null);
+          } else if (balloonTool !== "tail") {
+            openBalloonText(
+              balloonDrag.panelId,
+              balloonDrag.origLayer,
+              balloonDrag.lobeIndex,
+            );
+          }
+        }
+      } else if (balloonDrag.kind === "create" && page) {
+        const pt = pagePointAt(e.clientX, e.clientY);
+        const panel = page.panels.find(
+          (pn) => pn.id === balloonDrag.panelId);
+        if (pt && panel) {
+          const placed = createBalloonLayerInPanel(
+            panel, balloonDrag.startPage, pt,
+            balloonShape, balloonFontSize);
+          if (!placed) {
+            setBalloonMessage("レイヤー上限（10枚）に達しています。");
+          } else {
+            updatePage(replacePanel(page, placed.panel));
+            setSelectedPanelId(panel.id);
+            openBalloonText(panel.id, placed.layer, -1);
+          }
+        }
       }
     }
     if (longPressRef.current?.pointerId === e.pointerId) {
@@ -1990,7 +2447,7 @@ export function MangaPane(props: {
       setPageIndex(0);
       clearSelection();
       setTool(null);
-      setObjectText(null);
+      setBalloonText(null);
       props.onArchiveOriginReset?.();
       setImportText("");
       setImportMessage(
@@ -2148,7 +2605,12 @@ export function MangaPane(props: {
         data-manga-zoom-area="true"
         data-manga-zoom-scale={zoom.scale}
         className="relative flex min-h-0 items-center justify-center overflow-hidden bg-[var(--surface-alt)]"
-        style={{ touchAction: "none" }}
+        style={{
+          touchAction: "none",
+          userSelect: "none",
+          WebkitUserSelect: "none",
+          WebkitTouchCallout: "none",
+        }}
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
         onPointerUp={onPointerEnd}
@@ -2290,6 +2752,20 @@ export function MangaPane(props: {
                 </g>
               );
             })}
+            {balloonDragRect && (
+              <rect
+                data-manga-balloon-drag-rect="true"
+                x={balloonDragRect.minX}
+                y={balloonDragRect.minY}
+                width={Math.max(0, balloonDragRect.maxX - balloonDragRect.minX)}
+                height={Math.max(0, balloonDragRect.maxY - balloonDragRect.minY)}
+                fill="rgba(255,0,0,0.12)"
+                stroke="#ff0000"
+                strokeWidth={2 / Math.max(scale, 0.01)}
+                strokeDasharray={`${8 / Math.max(scale, 0.01)} ${6 / Math.max(scale, 0.01)}`}
+                pointerEvents="none"
+              />
+            )}
             {page.pageLayers.map((layer) =>
               layer.kind === "text" && layer.visible ? (
                 <text
@@ -2610,7 +3086,7 @@ export function MangaPane(props: {
       {/* Bottom capsule (keim 2026-12-22, reordered
           2026-12-27, save rework 2026-12-28): 1 row x 7
           columns, no blanks — 分割 / 画像挿入 /
-          オブジェクト挿入 / json読込 / ページ設定
+          フキダシ / json読込 / ページ設定
           (page + gear; replaced the 保存 button) /
           コマ編集 / サーバ保存 (save icon; opens the
           two-row save popup; red dot = unsaved edits).
@@ -2931,19 +3407,23 @@ export function MangaPane(props: {
             onPickEdit={() => void placeEditLayers()}
           />
         )}
-        {tool === "object" && (
+        {tool === "balloon" && (
           <div
             className="absolute inset-x-0 z-20 grid border-t bg-[var(--surface)]"
             role="group"
-            aria-label="オブジェクト挿入パネル"
+            aria-label="フキダシパネル"
             style={{ bottom: "4.25rem" }}
           >
-            {/* Object insertion (keim 2026-12-27): only the
-                吹き出し button for now. Tapping the preview
-                places the balloon in the tapped panel; the
-                text input then appears above this popup and
-                edits the placed layer live. */}
-            {objectText && (
+            {/* Balloon function (keim 2026-12-30): operation
+                panel フキダシ / テキスト / しっぽ / 種類 /
+                サイズ / モード. The first three are toggle
+                tools (exactly one selected, default
+                フキダシ); new creation is フキダシ tool
+                only, by dragging on a panel. 種類 / サイズ
+                are the creation shape / font size (also
+                applied to the last touched balloon layer,
+                judgment); モード is the eraser toggle. */}
+            {balloonText && (
               <div
                 className="grid items-center gap-2 px-2 py-2"
                 style={{ gridTemplateColumns: "1fr auto" }}
@@ -2951,11 +3431,11 @@ export function MangaPane(props: {
                 <input
                   type="text"
                   aria-label="吹き出しテキスト"
-                  value={objectText.text}
+                  value={balloonText.text}
                   autoFocus
-                  onChange={(e) => updateObjectText(e.target.value)}
+                  onChange={(e) => updateBalloonText(e.target.value)}
                   onKeyDown={(e) => {
-                    if (e.key === "Enter") setObjectText(null);
+                    if (e.key === "Enter") setBalloonText(null);
                   }}
                   placeholder="セリフ"
                   className="min-w-0 border border-[var(--border)] bg-[var(--surface)] px-2 text-base text-[var(--text)] rounded-[var(--radius)]"
@@ -2964,7 +3444,7 @@ export function MangaPane(props: {
                 <button
                   type="button"
                   aria-label="吹き出しテキスト確定"
-                  onClick={() => setObjectText(null)}
+                  onClick={() => setBalloonText(null)}
                   className="rounded-full border border-[var(--border)] px-4 text-sm font-semibold"
                   style={{
                     minHeight: "2.75rem",
@@ -2976,33 +3456,171 @@ export function MangaPane(props: {
                 </button>
               </div>
             )}
-            {objectMessage && (
+            {balloonMessage && (
               <p
                 role="status"
-                data-manga-object-message="true"
+                data-manga-balloon-message="true"
                 className="px-2 pt-2 text-sm text-[var(--text)]"
               >
-                {objectMessage}
+                {balloonMessage}
               </p>
             )}
-            <div className="grid" style={{ gridTemplateColumns: "1fr" }}>
+            {balloonPopup === "kind" && (
+              <div
+                className="grid"
+                role="group"
+                aria-label="吹き出しの種類の選択"
+                style={{ gridTemplateColumns: "repeat(5, minmax(0, 1fr))" }}
+              >
+                {(
+                  [
+                    ["normal", "通常"],
+                    ["cloud", "雲"],
+                    ["jagged", "ギザ"],
+                    ["rect", "四角"],
+                    [null, "なし"],
+                  ] as [BalloonSpec["shape"] | null, string][]
+                ).map(([shape, label]) => (
+                  <button
+                    key={label}
+                    type="button"
+                    aria-label={`吹き出し種類${label}`}
+                    aria-pressed={balloonShape === shape}
+                    onClick={() => applyBalloonKind(shape)}
+                    className="flex items-center justify-center px-1 py-0 text-xs font-semibold whitespace-nowrap"
+                    style={{
+                      minHeight: "3.25rem",
+                      ...(balloonShape === shape
+                        ? {
+                            backgroundColor: "var(--accent)",
+                            color: "var(--accent-text)",
+                          }
+                        : {}),
+                    }}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            )}
+            {balloonPopup === "size" && (
+              <label className="flex flex-col justify-center gap-1 px-2 py-1 text-[var(--text)]">
+                <span className="flex items-baseline justify-between text-[10px] leading-none">
+                  <span>文字サイズ</span>
+                  <span>{balloonFontSize}px</span>
+                </span>
+                <input
+                  type="range"
+                  aria-label="文字サイズ"
+                  min={0}
+                  max={BALLOON_FONT_SIZE_STOPS.length - 1}
+                  step={1}
+                  value={fontSizeStopIndex(
+                    BALLOON_FONT_SIZE_STOPS, balloonFontSize)}
+                  onChange={(e) =>
+                    applyBalloonFontSize(
+                      BALLOON_FONT_SIZE_STOPS[Number(e.target.value)] ??
+                        balloonFontSize)}
+                  className="w-full"
+                />
+              </label>
+            )}
+            <div
+              className="grid"
+              style={{ gridTemplateColumns: "repeat(6, minmax(0, 1fr))" }}
+            >
+              {(
+                [
+                  ["balloon", "フキダシ", "M4 4h16v12H9l-5 4z"],
+                  ["text", "テキスト", "M5 5h14M12 5v14"],
+                  ["tail", "しっぽ", "M4 4h13v10H9l-5 5zM17 14l4 6"],
+                ] as const
+              ).map(([key, label, d]) => (
+                <button
+                  key={key}
+                  type="button"
+                  aria-label={label}
+                  aria-pressed={balloonTool === key && !balloonEraser}
+                  disabled={!page}
+                  onClick={() => {
+                    setBalloonTool(key);
+                    setBalloonEraser(false);
+                    setBalloonMessage(null);
+                  }}
+                  className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 text-[10px] font-semibold whitespace-nowrap disabled:opacity-50"
+                  style={{
+                    minHeight: "3.25rem",
+                    ...(balloonTool === key && !balloonEraser
+                      ? {
+                          backgroundColor: "var(--accent)",
+                          color: "var(--accent-text)",
+                        }
+                      : {}),
+                  }}
+                >
+                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d={d} />
+                  </svg>
+                  {label}
+                </button>
+              ))}
               <button
                 type="button"
-                aria-label="吹き出し"
-                aria-pressed={true}
+                aria-label="吹き出しの種類"
+                aria-pressed={balloonPopup === "kind"}
                 disabled={!page}
-                onClick={() => setObjectMessage(null)}
+                onClick={() =>
+                  setBalloonPopup(balloonPopup === "kind" ? null : "kind")}
+                className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 text-[10px] font-semibold whitespace-nowrap disabled:opacity-50"
+                style={{ minHeight: "3.25rem" }}
+              >
+                <span className="text-xs">
+                  {balloonShape
+                    ? { normal: "通常", cloud: "雲", jagged: "ギザ", rect: "四角" }[
+                        balloonShape
+                      ]
+                    : "なし"}
+                </span>
+                種類
+              </button>
+              <button
+                type="button"
+                aria-label="サイズ"
+                aria-pressed={balloonPopup === "size"}
+                disabled={!page}
+                onClick={() =>
+                  setBalloonPopup(balloonPopup === "size" ? null : "size")}
+                className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 text-[10px] font-semibold whitespace-nowrap disabled:opacity-50"
+                style={{ minHeight: "3.25rem" }}
+              >
+                <span className="text-xs">{balloonFontSize}px</span>
+                サイズ
+              </button>
+              <button
+                type="button"
+                aria-label="モード"
+                aria-pressed={balloonEraser}
+                disabled={!page}
+                onClick={() => setBalloonEraser(!balloonEraser)}
                 className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 text-[10px] font-semibold whitespace-nowrap disabled:opacity-50"
                 style={{
                   minHeight: "3.25rem",
-                  backgroundColor: "var(--accent)",
-                  color: "var(--accent-text)",
+                  ...(balloonEraser
+                    ? {
+                        backgroundColor: "var(--accent)",
+                        color: "var(--accent-text)",
+                      }
+                    : {}),
                 }}
               >
-                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <path d="M4 4h16v12H9l-5 4z" />
-                </svg>
-                吹き出し
+                <span className="text-xs">
+                  {balloonEraser
+                    ? "消しゴム"
+                    : { balloon: "フキダシ", text: "テキスト", tail: "しっぽ" }[
+                        balloonTool
+                      ]}
+                </span>
+                モード
               </button>
             </div>
           </div>
@@ -3160,7 +3778,7 @@ export function MangaPane(props: {
             [
               ["split", "分割", "M4 4h16v16H4zM12 4v16"],
               ["image", "画像挿入", "M4 5h16v14H4zM4 16l5-5 3 3 3-3 5 5M9 9h.01"],
-              ["object", "オブジェクト挿入", "M4 4h16v12H9l-5 4z"],
+              ["balloon", "フキダシ", "M4 4h16v12H9l-5 4z"],
               ["json", "json読込", "M8 4c-2 0-3 1-3 3v3c0 1-1 2-2 2 1 0 2 1 2 2v3c0 2 1 3 3 3M16 4c2 0 3 1 3 3v3c0 1 1 2 2 2-1 0-2 1-2 2v3c0 2-1 3-3 3"],
             ] as const
           ).map(([key, label, d]) => (

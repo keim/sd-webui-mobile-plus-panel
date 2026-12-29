@@ -8,7 +8,7 @@ import {
   placeMangaImageInPanel,
   placeEditLayersInPanel,
   editLayersForNewPanel,
-  placeBalloonLayerInPanel,
+  createBalloonLayerInPanel,
   initialBalloonLettering,
   initialTextLettering,
   recordLastBalloonSettings,
@@ -1653,17 +1653,23 @@ describe("EDIT structure placement (keim 2026-12-28)", () => {
   });
 });
 
-describe("object insertion balloon placement (keim 2026-12-27)", () => {
-  it("centers on the tap, clamps inside the frame bbox, defaults vertical 32px white", () => {
+describe("manga-pane balloon drag creation (keim 2026-12-30)", () => {
+  it("creates a balloon layer with the drag rect, shape and font size", () => {
     const panel = createPanel({ minX: 100, minY: 100, maxX: 900, maxY: 1300 }, seqIds());
-    const placed = placeBalloonLayerInPanel(panel, 500, 700, seqIds())!;
+    const placed = createBalloonLayerInPanel(
+      panel, { x: 600, y: 800 }, { x: 400, y: 500 }, "cloud", 44, seqIds())!;
     expect(placed.panel.layers).toHaveLength(1);
-    expect(placed.layer.rect).toEqual({ minX: 382, minY: 522, maxX: 618, maxY: 878 });
-    expect(placed.layer.params).toMatchObject({ text: "", fontSize: 32, writingMode: "vertical-rl" });
-    expect(placed.layer.balloon).toEqual({ shape: "normal", tail: null, fill: "#ffffff" });
-    const edge = placeBalloonLayerInPanel(panel, 120, 120, seqIds())!;
-    expect(edge.layer.rect.minX).toBe(100);
-    expect(edge.layer.rect.minY).toBe(100);
+    expect(placed.layer.rect).toEqual({ minX: 400, minY: 500, maxX: 600, maxY: 800 });
+    expect(placed.layer.params).toMatchObject({ text: "", fontSize: 44, writingMode: "vertical-rl" });
+    expect(placed.layer.balloon).toEqual({ shape: "cloud", tail: null, fill: "#ffffff" });
+    // A side under 40px expands in the drag direction.
+    const small = createBalloonLayerInPanel(
+      panel, { x: 500, y: 700 }, { x: 490, y: 690 }, "normal", undefined, seqIds())!;
+    expect(small.layer.rect).toEqual({ minX: 460, minY: 660, maxX: 500, maxY: 700 });
+    // Shape null = balloon-none layer.
+    const none = createBalloonLayerInPanel(
+      panel, { x: 400, y: 500 }, { x: 600, y: 800 }, null, undefined, seqIds())!;
+    expect(none.layer.balloon).toBeNull();
   });
   it("returns null at the layer cap", () => {
     const panel = createPanel({ minX: 0, minY: 0, maxX: 900, maxY: 1300 }, seqIds());
@@ -1672,7 +1678,8 @@ describe("object insertion balloon placement (keim 2026-12-27)", () => {
       layers: Array.from({ length: MANGA_LAYER_MAX }, () =>
         createTextLayer({ ...DEFAULT_BALLOON_PARAMS }, { minX: 0, minY: 0, maxX: 10, maxY: 10 }, null, seqIds())),
     };
-    expect(placeBalloonLayerInPanel(full, 100, 100, seqIds())).toBeNull();
+    expect(createBalloonLayerInPanel(
+      full, { x: 100, y: 100 }, { x: 300, y: 300 }, "normal", undefined, seqIds())).toBeNull();
   });
 });
 

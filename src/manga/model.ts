@@ -1172,38 +1172,46 @@ export function withTextParams(layer: TextLayer, params: TextLayerParams): TextL
   };
 }
 
-// Object insertion (keim 2026-12-27): a balloon placed by
-// tapping the manga preview lands as a layer of the tapped
-// panel, centered on the tap at the process pane's default
-// balloon size (236x356, vertical 32px, white balloon).
-// The rect is clamped inside the panel frame bbox when it
-// fits; a smaller panel keeps the tap-centered rect (the
-// frame clip cuts it in the composite). Null at the layer
-// cap.
-export function placeBalloonLayerInPanel(
+// Manga-pane balloon function (keim 2026-12-30): a drag
+// on a panel creates a NEW balloon layer in the panel the
+// pointer went down on, with the drag rect as the balloon
+// rect (each side at least 40px, expanded in the drag
+// direction, like the process pane's balloon tool). The
+// shape / font size come from the operation panel; the
+// rest of the lettering follows the last-used settings.
+// Null at the layer cap. This replaces the former object
+// insertion tap placement (keim 2026-12-27).
+export function createBalloonLayerInPanel(
   panel: PanelGroup,
-  x: number,
-  y: number,
+  start: { x: number; y: number },
+  point: { x: number; y: number },
+  shape: BalloonSpec["shape"] | null = "normal",
+  fontSize?: number,
   idGen: IdGen = defaultIdGen,
 ): { panel: PanelGroup; layer: TextLayer } | null {
   if (!canAddLayer(panel)) return null;
-  const w = 236;
-  const h = 356;
-  const bb = frameBBox(panel.frame);
-  let minX = x - w / 2;
-  let minY = y - h / 2;
-  if (bb.maxX - bb.minX >= w) {
-    minX = Math.min(Math.max(minX, bb.minX), bb.maxX - w);
+  const rect: DrawBBox = {
+    minX: Math.min(start.x, point.x),
+    minY: Math.min(start.y, point.y),
+    maxX: Math.max(start.x, point.x),
+    maxY: Math.max(start.y, point.y),
+  };
+  if (rect.maxX - rect.minX < 40) {
+    if (point.x >= start.x) rect.maxX = rect.minX + 40;
+    else rect.minX = rect.maxX - 40;
   }
-  if (bb.maxY - bb.minY >= h) {
-    minY = Math.min(Math.max(minY, bb.minY), bb.maxY - h);
+  if (rect.maxY - rect.minY < 40) {
+    if (point.y >= start.y) rect.maxY = rect.minY + 40;
+    else rect.minY = rect.maxY - 40;
   }
-  const rect = { minX, minY, maxX: minX + w, maxY: minY + h };
   const initial = initialBalloonLettering(rect, "");
   const layer = createTextLayer(
-    initial.params,
+    {
+      ...initial.params,
+      ...(fontSize != null ? { fontSize } : {}),
+    },
     rect,
-    { shape: "normal", tail: null, fill: initial.fill },
+    shape ? { shape, tail: null, fill: initial.fill } : null,
     idGen,
     "吹き出し",
     "balloon",
