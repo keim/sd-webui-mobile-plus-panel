@@ -5769,13 +5769,15 @@ function confirmInpaint() {
     }
     markProcessModified();
     // 確定 creates the layer and hides the popup; the panel
-    // stays (keim 2026-12-14).
+    // stays (keim 2026-12-14). Outpaint alone keeps its
+    // function selected after 確定 so it can run again
+    // immediately (keim 2026-12-30).
     if (inpaintResultRef.current) discardDrawPreview();
     inpaintResultRef.current = null;
     inpaintRunRef.current = null;
     setInpaintHasResult(false);
     setOutpaintPreview(null);
-    setInpaintFunc(null);
+    if (!run?.outpaint) setInpaintFunc(null);
     setFilterFunc("inpaint");
   }
 
