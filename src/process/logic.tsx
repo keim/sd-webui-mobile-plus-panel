@@ -35,6 +35,8 @@ import {
   translateQuad,
   type AffineMatrix,
   DRAG_HIT_HALF_PX,
+  VERTEX_OUTWARD_HIT_PX,
+  outwardCornerHit,
   DRAG_ARM_PX,
   SNAP_PX,
   ROT_HANDLE_DIST_PX,
@@ -2558,6 +2560,42 @@ function textSpecToCanvas(point: { x: number; y: number }) {
   return affineApply(m, point.x - bb.minX, point.y - bb.minY);
 }
 
+// Balloon vertex resize grab (keim trial 2026-12-29):
+// shared by the フキダシ and テキスト tools. The hit zone
+// reaches VERTEX_OUTWARD_HIT_PX display px outward of the
+// lobe bbox corner (usual half-zone inward), topmost lobe
+// first on ties, nearest vertex wins.
+function balloonVertexAt(
+  spec: DrawTextSpec,
+  point: { x: number; y: number; scale: number },
+): { lobeIndex: number; corner: number } | null {
+  const scale = point.scale || 1;
+  const lobes = balloonLobes(spec);
+  let best: { lobeIndex: number; corner: number } | null = null;
+  let bestDist = Infinity;
+  for (let i = lobes.length - 1; i >= 0; i--) {
+    const r = lobes[i]!.rect;
+    const corners = [
+      { x: r.minX, y: r.minY },
+      { x: r.maxX, y: r.minY },
+      { x: r.maxX, y: r.maxY },
+      { x: r.minX, y: r.maxY },
+    ].map((c) => textSpecToCanvas(c));
+    if (corners.some((c) => !c)) continue;
+    const hit = outwardCornerHit(
+      corners as LayerQuad,
+      point,
+      VERTEX_OUTWARD_HIT_PX * scale,
+      DRAG_HIT_HALF_PX * scale,
+    );
+    if (hit && hit.dist < bestDist) {
+      bestDist = hit.dist;
+      best = { lobeIndex: i - 1, corner: hit.corner };
+    }
+  }
+  return best;
+}
+
 function applyBalloonSpec(spec: DrawTextSpec) {
   updateActiveTextLayer({
     rect: spec.rect,
@@ -2706,6 +2744,28 @@ function onCropPointerDown(e: ReactPointerEvent<HTMLElement>) {
         }
         if (balloonTextToolActive()) {
           cropTapRef.current = null;
+          // Vertex resize grab (keim trial 2026-12-29): the
+          // テキスト tool resizes a lobe from its bbox
+          // vertices too (outward-extended zone); inside
+          // drags still move the lettering.
+          if (startSpec && !activeLayerLocked()) {
+            const vertex = balloonVertexAt(balloonSpec, point);
+            if (vertex) {
+              setDrawBalloonLobeIndex(vertex.lobeIndex);
+              balloonLobeDragRef.current = {
+                pointerId: e.pointerId,
+                startCanvas: { x: point.x, y: point.y },
+                startSpec,
+                lobeIndex: vertex.lobeIndex,
+                mode: "resize",
+                corner: vertex.corner,
+                spec0: JSON.parse(JSON.stringify(balloonSpec)) as DrawTextSpec,
+                active: false,
+              };
+              renderDrawBBoxOverlay();
+              return;
+            }
+          }
           if (lobeIndex != null && !activeLayerLocked()) {
             setDrawBalloonLobeIndex(lobeIndex);
             const params = lobeParams(balloonSpec, lobeIndex);
@@ -2786,46 +2846,20 @@ function onCropPointerDown(e: ReactPointerEvent<HTMLElement>) {
         // フキダシ tool. A bbox-vertex grab wins over
         // inside / outside: vertices sit on the rect
         // corners, where the balloon body itself is often
-        // transparent. Topmost lobe first, nearest vertex.
+        // transparent. The zone reaches 40 display px
+        // outward of the corner (keim trial 2026-12-29).
         cropTapRef.current = null;
         if (!activeLayerLocked() && startSpec) {
-          const tol = DRAG_HIT_HALF_PX * (point.scale || 1);
-          const lobes = balloonLobes(balloonSpec);
-          let vertex: { lobeIndex: number; corner: number } | null = null;
-          let vertexDist = Infinity;
-          for (let i = lobes.length - 1; i >= 0; i--) {
-            const r = lobes[i]!.rect;
-            const corners = [
-              { x: r.minX, y: r.minY },
-              { x: r.maxX, y: r.minY },
-              { x: r.maxX, y: r.maxY },
-              { x: r.minX, y: r.maxY },
-            ];
-            corners.forEach((c, corner) => {
-              const canvas = textSpecToCanvas(c);
-              if (!canvas) return;
-              if (
-                Math.abs(canvas.x - point.x) <= tol &&
-                Math.abs(canvas.y - point.y) <= tol
-              ) {
-                const d = Math.hypot(canvas.x - point.x, canvas.y - point.y);
-                if (d < vertexDist) {
-                  vertexDist = d;
-                  vertex = { lobeIndex: i - 1, corner };
-                }
-              }
-            });
-          }
+          const vertex = balloonVertexAt(balloonSpec, point);
           if (vertex) {
-            const v: { lobeIndex: number; corner: number } = vertex;
-            setDrawBalloonLobeIndex(v.lobeIndex);
+            setDrawBalloonLobeIndex(vertex.lobeIndex);
             balloonLobeDragRef.current = {
               pointerId: e.pointerId,
               startCanvas: { x: point.x, y: point.y },
               startSpec,
-              lobeIndex: v.lobeIndex,
+              lobeIndex: vertex.lobeIndex,
               mode: "resize",
-              corner: v.corner,
+              corner: vertex.corner,
               spec0: JSON.parse(JSON.stringify(balloonSpec)) as DrawTextSpec,
               active: false,
             };

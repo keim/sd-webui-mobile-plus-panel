@@ -588,6 +588,54 @@ export const DRAG_ARM_PX = 12;
 // Rotation handle distance: beyond the top midpoint
 // handle's hit zone plus its own, with margin.
 export const ROT_HANDLE_DIST_PX = DRAG_HIT_HALF_PX * 2 + 8;
+// Balloon フキダシ / テキスト tool vertex resize hit zone
+// (keim trial 2026-12-29): from the vertex center the zone
+// reaches 40 display px OUTWARD of the bbox (the usual
+// DRAG_HIT_HALF_PX inward reach is kept), so the resize
+// grab is easy to catch from outside the balloon.
+export const VERTEX_OUTWARD_HIT_PX = 40;
+
+// Outward-extended corner hit test for a quad (TL, TR,
+// BR, BL): along both edge directions the press may sit
+// up to tolOut (same units as the points) outside the
+// corner and up to tolIn inside it. The nearest such
+// corner wins; dist is in point units.
+export function outwardCornerHit(
+  quad: LayerQuad,
+  point: QuadPoint,
+  tolOut: number,
+  tolIn: number,
+): { corner: number; dist: number } | null {
+  let best: { corner: number; dist: number } | null = null;
+  for (let i = 0; i < 4; i++) {
+    const c = quad[i] as QuadPoint;
+    const next = quad[(i + 1) % 4] as QuadPoint;
+    const prev = quad[(i + 3) % 4] as QuadPoint;
+    const rel = { x: point.x - c.x, y: point.y - c.y };
+    let ok = true;
+    let dist2 = 0;
+    for (const nb of [next, prev]) {
+      const ex = nb.x - c.x;
+      const ey = nb.y - c.y;
+      const len = Math.hypot(ex, ey);
+      if (len <= 0) {
+        ok = false;
+        break;
+      }
+      // Outward component along this edge's direction.
+      const out = -(rel.x * ex + rel.y * ey) / len;
+      if (out < -tolIn || out > tolOut) {
+        ok = false;
+        break;
+      }
+      dist2 += out * out;
+    }
+    if (!ok) continue;
+    const dist = Math.sqrt(dist2);
+    if (!best || dist < best.dist) best = { corner: i, dist };
+  }
+  return best;
+}
 
 export function affineIdentity(): AffineMatrix {
   return { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };

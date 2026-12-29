@@ -6079,8 +6079,11 @@ export function App() {
     ctx.clearRect(0, 0, aw, ah);
     const quad = activeLayerFrameQuad();
     if (!quad || disp.width <= 0) return;
-    // Balloon フキダシ / しっぽ tool: every lobe's bbox is
-    // dashed (keim 2026-12-28), not just the last-touched.
+    // Balloon フキダシ / テキスト / しっぽ tool: every
+    // lobe's bbox is dashed (keim 2026-12-28; テキスト
+    // tool joined 2026-12-29 when its vertex resize grab
+    // was added), not just the last-touched. The テキスト
+    // tool also keeps the lettering-block frame.
     const balloonData = drawLayerDataRef.current.get(
       drawActiveLayerRef.current,
     );
@@ -6090,8 +6093,7 @@ export function App() {
       balloonData?.text &&
       balloonData.text.variant !== "text" &&
       balloonData.text.balloon &&
-      balloonData.cutout &&
-      balloonTool !== "text"
+      balloonData.cutout
         ? (() => {
             const spec = balloonData.text!;
             const bb = textBitmapBBox(spec);
@@ -6109,7 +6111,11 @@ export function App() {
             });
           })()
         : null;
-    const quads = balloonDrawQuads ?? [quad];
+    const quads = balloonDrawQuads
+      ? balloonTool === "text"
+        ? [...balloonDrawQuads, quad]
+        : balloonDrawQuads
+      : [quad];
     const aRect = area.getBoundingClientRect();
     const cRect = disp.getBoundingClientRect();
     if (cRect.width <= 0) return;
@@ -6154,8 +6160,9 @@ export function App() {
     };
     // Corner squares: layer frame corners, plain-text
     // transform corners, lettering-block corners, and —
-    // in the balloon フキダシ tool — every lobe's bbox
-    // vertices (the resize grabs). The しっぽ tool shows
+    // in the balloon フキダシ / テキスト tools — every
+    // lobe's bbox vertices (the resize grabs). The しっぽ
+    // tool shows
     // no vertex squares, only a square at each tail tip.
     const balloonTailTool = !!balloonDrawQuads && balloonTool === "tail";
     if (!balloonTailTool) {
