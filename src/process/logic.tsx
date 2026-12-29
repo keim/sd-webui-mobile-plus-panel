@@ -1552,13 +1552,16 @@ function onLayerDragPointerDown(
     cand.timer = window.setTimeout(() => {
       if (layerDragRef.current !== cand) return;
       if (surface === "rail") {
-        // Long-press on a rail thumbnail toggles that
-        // layer's lock (keim 2026-12-25; replaces the old
-        // open-layer-tool long-press). The following click
-        // is swallowed so selection does not also change.
+        // Long-press on a rail thumbnail selects that
+        // layer and moves to the layer tool (keim
+        // 2026-12-30; replaces the lock toggle). The
+        // following click is swallowed so it does not
+        // re-select / toggle anything. selectProcessTool
+        // toggles, so only call it when layer is closed.
         layerDragRef.current = null;
         layerDragSwallowRef.current = true;
-        toggleDrawLayerLocked(id);
+        selectDrawLayer(id);
+        if (!layerOpen) selectProcessTool("layer");
       } else {
         cand.armed = true;
         setLayerDragId(id);

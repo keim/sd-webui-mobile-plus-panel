@@ -862,6 +862,14 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
     setAlphaPopupOpen(false);
     setLayerCellPopup(null);
   };
+  // Layer operation-panel popups (sliders etc.) close
+  // when the current layer changes (keim 2026-12-30):
+  // they edit the previous layer's parameters, so keeping
+  // them open across a selection change is misleading.
+  useEffect(() => {
+    closeLayerPopups();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeDrawLayerId]);
   const toggleLayerCellPopup = (name: string) => {
     setBlendPopupOpen(false);
     setAlphaPopupOpen(false);
@@ -1523,9 +1531,10 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                     >
                       {(() => {
                         // Panel frame in every tool preview
-                        // except layer (keim 2026-12-29):
-                        // no drag points, 3 display-px
-                        // black line at 75% alpha. Without
+                        // except layer (keim 2026-12-29,
+                        // 5px / 50% since 2026-12-30):
+                        // no drag points, 5 display-px
+                        // black line at 50% alpha. Without
                         // a panel mask the source-image
                         // rect is the frame (same basis as
                         // the layer preview).
@@ -1546,8 +1555,8 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                               .join(" ")}
                             fill="none"
                             stroke="#000"
-                            strokeOpacity={0.75}
-                            strokeWidth={displayScale > 0 ? 3 / displayScale : 3}
+                            strokeOpacity={0.5}
+                            strokeWidth={displayScale > 0 ? 5 / displayScale : 5}
                             pointerEvents="none"
                           />
                         );
