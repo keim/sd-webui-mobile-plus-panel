@@ -1451,6 +1451,64 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                   </svg>
                   </div>
                 )}
+                {(drawOpen || cropOpen || filterOpen || inpaintOpen || downloadOpen) &&
+                  drawRect && drawNatural && (
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-0 overflow-hidden"
+                    style={{ zIndex: 15 }}
+                  >
+                    <svg
+                      data-panel-frame-overlay="true"
+                      aria-label="コマ枠"
+                      viewBox={`0 0 ${panelCapacity.w} ${panelCapacity.h}`}
+                      preserveAspectRatio="none"
+                      className="absolute"
+                      style={{
+                        left: contentRect.left,
+                        top: contentRect.top,
+                        width: contentRect.w,
+                        height: contentRect.h,
+                        transform: processZoom.transform,
+                        transformOrigin: zoomOrigin(contentRect.left, contentRect.top),
+                        overflow: "visible",
+                        pointerEvents: "none",
+                      }}
+                    >
+                      {(() => {
+                        // Panel frame in every tool preview
+                        // except layer (keim 2026-12-29):
+                        // no drag points, 3 display-px
+                        // black line at 75% alpha. Without
+                        // a panel mask the source-image
+                        // rect is the frame (same basis as
+                        // the layer preview).
+                        const points = panelMask ?? [
+                          { x: 0, y: 0 },
+                          { x: drawNatural.w, y: 0 },
+                          { x: drawNatural.w, y: drawNatural.h },
+                          { x: 0, y: drawNatural.h },
+                        ];
+                        const displayScale =
+                          (contentRect.w / panelCapacity.w) *
+                          (processZoom.scale || 1);
+                        return (
+                          <polygon
+                            data-panel-frame-line="true"
+                            points={points
+                              .map((pt) => `${pt.x},${pt.y}`)
+                              .join(" ")}
+                            fill="none"
+                            stroke="#000"
+                            strokeOpacity={0.75}
+                            strokeWidth={displayScale > 0 ? 3 / displayScale : 3}
+                            pointerEvents="none"
+                          />
+                        );
+                      })()}
+                    </svg>
+                  </div>
+                )}
                 <canvas
                   ref={drawBBoxOverlayRef}
                   data-draw-bbox-overlay="true"
