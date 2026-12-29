@@ -2154,7 +2154,14 @@ export function App() {
     if (view) setPanelDisplayAnchor(null);
     drawLayerOrderRef.current = order;
     drawLayerDataRef.current = data;
-    drawActiveLayerRef.current = order[order.length - 1] as number;
+    // Initial selection (keim 2026-12-29): the background
+    // image layer (mangaPlaced) when the panel has one,
+    // otherwise the topmost layer. Several flagged layers
+    // (duplication keeps the flag) select the topmost
+    // flagged one, matching the image-replace target.
+    drawActiveLayerRef.current =
+      [...order].reverse().find((id) => data.get(id)?.mangaPlaced) ??
+      (order[order.length - 1] as number);
     drawBBoxRef.current =
       data.get(drawActiveLayerRef.current)?.bbox ?? null;
     drawThumbsRef.current = new Map(order.map((id) => [id, null]));
