@@ -143,6 +143,34 @@ export async function moveStampPatterns(
   return res;
 }
 
+// Rename a stamp folder (keim 2026-12-29): pattern ids
+// are unchanged; cached views/images follow to the new
+// folder URL so layers keep painting.
+export async function renameStampFolder(
+  folder: string,
+  newName: string,
+): Promise<{ ok: boolean; error: string | null; folder: string }> {
+  const res = await api.renameStampFolder({ folder, newName });
+  if (res.ok && res.folder !== folder) {
+    for (const view of [...patternViews.values()]) {
+      if (view.folder !== folder) continue;
+      const oldUrl = view.imageUrl;
+      const newUrl = `files/stamps/${res.folder}/${view.id}.png`;
+      patternViews.set(view.id, {
+        ...view, folder: res.folder, imageUrl: newUrl,
+      });
+      const img = patternImages.get(oldUrl);
+      if (img) {
+        patternImages.delete(oldUrl);
+        patternImages.set(newUrl, img);
+      }
+      patternLoading.delete(oldUrl);
+    }
+    patternListPromise = null;
+  }
+  return res;
+}
+
 export function ensureStampPatternImage(
   patternId: string,
   patternUrl?: string | null,

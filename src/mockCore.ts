@@ -1578,6 +1578,31 @@ const ACTIONS: Record<string, (args: Rec) => Promise<unknown>> = {
     }
     return { ok: true, error: null, moved, folder };
   },
+  renameStampFolder: async (args) => {
+    const folder = stampFolderName(args.folder);
+    const newName = stampFolderName(args.newName);
+    if (!folder || !newName) {
+      return { ok: false, error: "フォルダ名が不正です。", folder: folder ?? "" };
+    }
+    if (folder === newName) return { ok: true, error: null, folder: newName };
+    seedStampDefaults();
+    if (!state.stampFolders.includes(folder)) {
+      return { ok: false, error: "フォルダが見つかりません。", folder };
+    }
+    if (state.stampFolders.includes(newName)) {
+      return { ok: false, error: "同名のフォルダが既にあります。", folder };
+    }
+    state.stampFolders = state.stampFolders.map((f: string) =>
+      f === folder ? newName : f);
+    for (const key of [...files.keys()]) {
+      if (!key.startsWith(`stamps/${folder}/`)) continue;
+      const bytes = files.get(key);
+      if (!bytes) continue;
+      putFile(`stamps/${newName}/${key.slice(folder.length + 8)}`, bytes);
+      deleteFile(key);
+    }
+    return { ok: true, error: null, folder: newName };
+  },
   listFonts: async () => {
     const fonts = [...files.keys()]
       .filter((k) => k.startsWith("fonts/") &&

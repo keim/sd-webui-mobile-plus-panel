@@ -89,6 +89,7 @@ import {
   ensureStampPatterns,
   listStampLibrary,
   moveStampPatterns,
+  renameStampFolder,
   paintStampLayer,
   stampLayerBBox,
   uploadStampPattern,
@@ -645,6 +646,13 @@ export function App() {
   const [stampNewFolderOpen, setStampNewFolderOpen] = useState(false);
   const [stampNewFolderName, setStampNewFolderName] = useState("");
   const [stampMoveError, setStampMoveError] = useState<string | null>(null);
+  // Folder rename (keim 2026-12-29): pencil on the folder
+  // list item opens a rename dialog.
+  const [stampRenameFolder, setStampRenameFolder] =
+    useState<string | null>(null);
+  const [stampRenameName, setStampRenameName] = useState("");
+  const [stampRenameError, setStampRenameError] =
+    useState<string | null>(null);
   // Upload library (the History pane's 「アップロード」 tab, and
   // half of the Editor side preview column's merged list): one
   // record per uploaded image, accumulated server-side.
@@ -10351,6 +10359,25 @@ export function App() {
       void queryClient.invalidateQueries({ queryKey: ["stampPatterns"] });
     },
   });
+  const renameStampFolderMut = useMutation({
+    mutationFn: (args: { folder: string; newName: string }) =>
+      renameStampFolder(args.folder, args.newName),
+    onSuccess: (res) => {
+      if (res.ok) {
+        setStampRenameFolder(null);
+        setStampRenameError(null);
+      } else {
+        setStampRenameError(res.error ?? "改名できませんでした。");
+      }
+    },
+    onError: () => {
+      setStampRenameError(
+        "改名できませんでした。通信状態を確認してください。");
+    },
+    onSettled: () => {
+      void queryClient.invalidateQueries({ queryKey: ["stampPatterns"] });
+    },
+  });
   // Check scope is the folder being shown, like the
   // generation list's group scope.
   const visibleStampPatterns = stampPatterns.filter(
@@ -15425,6 +15452,18 @@ export function App() {
                         </span>
                         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="shrink-0 text-[var(--dim)]"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z" /></svg>
                       </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setStampRenameFolder(folder);
+                          setStampRenameName(folder);
+                          setStampRenameError(null);
+                        }}
+                        className="flex h-11 w-11 shrink-0 items-center justify-center text-[var(--dim)]"
+                        aria-label={`スタンプフォルダ ${folder} を改名`}
+                      >
+                        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z" /><path d="m15 5 4 4" /></svg>
+                      </button>
                     </div>
                   </li>
                   );
@@ -16984,6 +17023,62 @@ export function App() {
                 style={{ backgroundColor: "var(--err)" }}
               >
                 {deleteDownloaded.isPending ? "削除中…" : "削除する"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {stampRenameFolder !== null && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4"
+          style={{ backgroundColor: "rgba(38,24,58,0.55)" }}
+          role="dialog"
+          aria-modal="true"
+          aria-label="スタンプフォルダの改名"
+          onClick={() => setStampRenameFolder(null)}
+        >
+          <div
+            className="w-full max-w-sm border border-[var(--border)] bg-[var(--surface)] p-5 rounded-[var(--radius)]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h3 className="text-base font-semibold">フォルダ名を変更</h3>
+            <input
+              type="text"
+              value={stampRenameName}
+              onChange={(e) => setStampRenameName(e.target.value)}
+              placeholder="フォルダ名"
+              aria-label="新しいフォルダ名"
+              autoFocus
+              className="mt-3 w-full border border-[var(--border)] bg-[var(--surface)] px-2 py-2 text-sm text-[var(--text)] rounded-[var(--radius)]"
+            />
+            {stampRenameError && (
+              <p className="mt-2 text-sm" style={{ color: "var(--err)" }} role="alert">{stampRenameError}</p>
+            )}
+            <div className="mt-4 flex gap-2">
+              <button
+                type="button"
+                onClick={() => setStampRenameFolder(null)}
+                className="flex-1 border border-[var(--border)] bg-[var(--surface-alt)] px-4 py-2.5 text-sm font-medium rounded-[var(--radius)]"
+              >
+                キャンセル
+              </button>
+              <button
+                type="button"
+                disabled={
+                  renameStampFolderMut.isPending ||
+                  !stampRenameName.trim() ||
+                  stampRenameName.trim() === stampRenameFolder
+                }
+                onClick={() =>
+                  renameStampFolderMut.mutate({
+                    folder: stampRenameFolder,
+                    newName: stampRenameName.trim(),
+                  })}
+                className="flex-1 px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-50 rounded-[var(--radius)]"
+                style={{ backgroundColor: "var(--accent)", color: "var(--accent-text)" }}
+                aria-label="改名する"
+              >
+                {renameStampFolderMut.isPending ? "改名中…" : "改名する"}
               </button>
             </div>
           </div>

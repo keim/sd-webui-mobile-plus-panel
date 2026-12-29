@@ -13,7 +13,7 @@
 // State is reseeded on every server start; files live in mock/.data/.
 
 import { existsSync } from "node:fs";
-import { mkdir, readFile, writeFile, copyFile, rm, readdir } from "node:fs/promises";
+import { mkdir, readFile, writeFile, copyFile, rm, readdir, rename } from "node:fs/promises";
 import { join, extname } from "node:path";
 import { inflateSync } from "node:zlib";
 import { spawn } from "node:child_process";
@@ -1651,6 +1651,25 @@ const ACTIONS = {
       moved++;
     }
     return { ok: true, error: null, moved, folder };
+  },
+  renameStampFolder: async (args) => {
+    const folder = stampFolderName(args.folder);
+    const newName = stampFolderName(args.newName);
+    if (!folder || !newName) {
+      return { ok: false, error: "フォルダ名が不正です。", folder: folder ?? "" };
+    }
+    if (folder === newName) return { ok: true, error: null, folder: newName };
+    await seedStampDefaults();
+    const src = join(FILES, "stamps", folder);
+    const dest = join(FILES, "stamps", newName);
+    if (!existsSync(src)) {
+      return { ok: false, error: "フォルダが見つかりません。", folder };
+    }
+    if (existsSync(dest)) {
+      return { ok: false, error: "同名のフォルダが既にあります。", folder };
+    }
+    await rename(src, dest);
+    return { ok: true, error: null, folder: newName };
   },
   listFonts: async () => {
     const names = await readdir(join(FILES, "fonts")).catch(() => []);

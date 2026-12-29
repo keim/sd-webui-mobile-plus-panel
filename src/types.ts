@@ -674,6 +674,10 @@ export interface Actions {
       folder: string;
     };
   };
+  renameStampFolder: {
+    request: { folder: string; newName: string };
+    response: { ok: boolean; error: string | null; folder: string };
+  };
   // Fonts (keim 2026-12-28): server-kept font files under
   // files/fonts/, managed in the settings フォント tab.
   listFonts: {
