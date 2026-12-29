@@ -43,6 +43,10 @@ export type DrawLayerRow = {
   image: DrawImageSpec | null;
   // Stamp spec (keim 2026-12-28); null = not stamp.
   stamp: DrawStampSpec | null;
+  // Manga-pane placed image (keim 2026-12-29): thumbnail
+  // badge shows BG instead of IMG, kept after the layer
+  // rasterizes to normal.
+  mangaPlaced: boolean;
 };
 
 type Setter<T> = (value: SetStateAction<T>) => void;
@@ -320,7 +324,7 @@ export const useProcessStore = create<ProcessState>()((set, get) => ({
   setMaskBlurPopupOpen: makeSetter<boolean>(set, get, "maskBlurPopupOpen"),
   drawPainted: false,
   setDrawPainted: makeSetter<boolean>(set, get, "drawPainted"),
-  drawLayers: [{ id: 1, thumb: null, visible: true, locked: false, blend: "source-over", alpha: 100, painted: false, outline: null, outlineGeom: null, text: null, effect: null, gradient: null, image: null, stamp: null }],
+  drawLayers: [{ id: 1, thumb: null, visible: true, locked: false, blend: "source-over", alpha: 100, painted: false, outline: null, outlineGeom: null, text: null, effect: null, gradient: null, image: null, stamp: null, mangaPlaced: false }],
   setDrawLayers: makeSetter<DrawLayerRow[]>(set, get, "drawLayers"),
   activeDrawLayerId: 1,
   setActiveDrawLayerId: makeSetter<number>(set, get, "activeDrawLayerId"),

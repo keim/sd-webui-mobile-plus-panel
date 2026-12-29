@@ -1861,9 +1861,9 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                               )}
                             </span>
                           )}
-                          {(layer.image || layer.text || layer.effect || layer.gradient || layer.stamp) && (
+                          {(layer.mangaPlaced || layer.image || layer.text || layer.effect || layer.gradient || layer.stamp) && (
                             <span
-                              data-layer-kind-badge={layer.stamp ? "STP" : layer.image ? "IMG" : layer.text ? (layer.text.variant === "text" ? "TXT" : "BAL") : layer.effect ? "EFF" : "FIL"}
+                              data-layer-kind-badge={layer.mangaPlaced ? "BG" : layer.stamp ? "STP" : layer.image ? "IMG" : layer.text ? (layer.text.variant === "text" ? "TXT" : "BAL") : layer.effect ? "EFF" : "FIL"}
                               aria-hidden="true"
                               style={{
                                 position: "absolute",
@@ -1877,7 +1877,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                                 color: "var(--accent-text)",
                               }}
                             >
-                              {layer.stamp ? "STP" : layer.image ? "IMG" : layer.text ? (layer.text.variant === "text" ? "TXT" : "BAL") : layer.effect ? "EFF" : "FIL"}
+                              {layer.mangaPlaced ? "BG" : layer.stamp ? "STP" : layer.image ? "IMG" : layer.text ? (layer.text.variant === "text" ? "TXT" : "BAL") : layer.effect ? "EFF" : "FIL"}
                             </span>
                           )}
                         </button>

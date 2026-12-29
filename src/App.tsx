@@ -5325,6 +5325,7 @@ export function App() {
         gradient: drawLayerDataRef.current.get(id)?.gradient ?? null,
         stamp: drawLayerDataRef.current.get(id)?.stamp ?? null,
         image: drawLayerDataRef.current.get(id)?.image ?? null,
+        mangaPlaced: drawLayerDataRef.current.get(id)?.mangaPlaced ?? false,
         outlineGeom: (() => {
           const e = drawOutlineCacheRef.current.get(id);
           return e
