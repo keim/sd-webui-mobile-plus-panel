@@ -271,6 +271,10 @@ export interface SaveImageResponse {
 export type StampPatternView = {
   id: string;
   name: string;
+  // One level of folders under files/stamps/ (keim
+  // 2026-12-29): "" is the root. The id is the basename
+  // and does not change when the pattern moves folders.
+  folder: string;
   imageUrl: string;
   width: number;
   height: number;
@@ -641,15 +645,16 @@ export interface Actions {
     };
   };
   // Stamp patterns (keim 2026-12-28): white single-color
-  // alpha PNGs kept on the server under files/stamps/.
-  // The nine bundled defaults are seeded there on first
-  // list; uploads add more.
+  // alpha PNGs kept on the server under files/stamps/,
+  // with one level of folders (keim 2026-12-29). The
+  // bundled defaults are seeded there on first list;
+  // uploads add more.
   listStampPatterns: {
     request: Record<string, never>;
-    response: { patterns: StampPatternView[] };
+    response: { patterns: StampPatternView[]; folders: string[] };
   };
   uploadStampPattern: {
-    request: { dataBase64: string; fileName?: string };
+    request: { dataBase64: string; fileName?: string; folder?: string };
     response: {
       ok: boolean;
       error: string | null;
@@ -659,6 +664,15 @@ export interface Actions {
   deleteStampPatterns: {
     request: { ids: string[] };
     response: { ok: boolean; deleted: number };
+  };
+  moveStampPatterns: {
+    request: { ids: string[]; folder: string };
+    response: {
+      ok: boolean;
+      error: string | null;
+      moved: number;
+      folder: string;
+    };
   };
   // Fonts (keim 2026-12-28): server-kept font files under
   // files/fonts/, managed in the settings フォント tab.

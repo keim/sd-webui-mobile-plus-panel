@@ -5,7 +5,7 @@
 // handlers/derived values) arrives through the ctx prop,
 // typed loosely for now and narrowed as logic moves in
 // phase 5.
-import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useState, type CSSProperties } from "react";
 import { HexColorPicker } from "react-colorful";
 import { DEFAULT_BALLOON_OUTLINE_EFFECT, DEFAULT_OUTLINE_EFFECT, DEFAULT_TEXT_OUTLINE_EFFECT, type LayerOutlineEffect } from "../outline";
 import { temperatureGains } from "../constants";
@@ -21,11 +21,7 @@ import {
   usableStampPatterns,
   fontSizeStopIndex as stampSizeStopIndex,
 } from "../geometry";
-import {
-  listStampPatterns,
-  uploadStampPattern,
-} from "../manga/stampRender";
-import { fileToBase64 } from "../api";
+import { listStampLibrary } from "../manga/stampRender";
 import type { FontView, StampPatternView } from "../types";
 import { loadInstalledFonts } from "../fonts";
 import { lobeParams } from "../manga/textRender";
@@ -130,6 +126,13 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
     "stamp" | "outline"
   >("stamp");
   const [stampPatterns, setStampPatterns] = useState<StampPatternView[]>([]);
+  const [stampFolders, setStampFolders] = useState<string[]>([]);
+  // Layer-property stamp popup (keim 2026-12-29): starts
+  // on the 2-column folder list; picking a folder shows
+  // the 5-column pattern preview. null = folder list.
+  const [stampPopupFolder, setStampPopupFolder] = useState<
+    { archived: true } | { folder: string } | null
+  >(null);
   // Installed fonts (keim 2026-12-28) for the text /
   // balloon font list popup; loaded when it opens so a
   // just-installed font appears.
@@ -146,7 +149,6 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
   const [drawColorTarget, setDrawColorTarget] = useState<
     "color" | "outline"
   >("color");
-  const stampUploadRef = useRef<HTMLInputElement | null>(null);
   const {
     createEditedJob,
     editorCanSaveEdited,
@@ -639,18 +641,27 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
   };
   useEffect(() => {
     if (layerCellPopup === "stampPattern" || drawStampPatternOpen) {
-      void listStampPatterns().then(setStampPatterns);
+      void listStampLibrary().then((lib) => {
+        setStampPatterns(lib.patterns);
+        setStampFolders(lib.folders);
+      });
+    }
+    if (layerCellPopup === "stampPattern") {
+      setStampPopupFolder(null);
     }
   }, [layerCellPopup, drawStampPatternOpen]);
 
   // Stamp lists (keim 2026-12-28, multi-stamp): the
   // layer-edit list checkbox-selects (top-left) which
-  // stamps this layer can use — archived copies of the
-  // current manga page above, global files/stamps/ below,
-  // upload at the end. The draw-type list selects among
-  // the layer's usable stamps, with ランダム at the head;
-  // new pastes adopt the selected (or a random usable)
-  // stamp.
+  // stamps this layer can use. Since 2026-12-29 it opens
+  // on a 2-column folder list (アーカイブ / ルート / each
+  // files/stamps/ folder); picking one shows the 5-column
+  // preview, with a back button at the top-left. Upload
+  // from the layer property is gone (keim 2026-12-29) —
+  // the list pane's stamp tab is the upload route. The
+  // draw-type list selects among the layer's usable
+  // stamps, with ランダム at the head; new pastes adopt
+  // the selected (or a random usable) stamp.
   const renderStampPatternPopup = (
     mode: "layer" | "draw",
     onPicked?: () => void,
@@ -696,11 +707,6 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
         </button>
       );
     };
-    const sectionLabel = (text: string) => (
-      <div className="px-0.5 pb-0.5 text-[10px] font-semibold text-[var(--dim)]">
-        {text}
-      </div>
-    );
     if (mode === "draw") {
       const usable = usableStampPatterns(activeStamp);
       const typeCell = (
@@ -746,68 +752,79 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
         </div>
       );
     }
+    if (stampPopupFolder === null) {
+      const folderCell = (
+        label: string,
+        count: number,
+        target: { archived: true } | { folder: string },
+      ) => (
+        <button
+          key={label}
+          type="button"
+          aria-label={`スタンプフォルダ ${label}`}
+          onClick={() => setStampPopupFolder(target)}
+          className="flex items-center gap-2 border border-[var(--border)] bg-[var(--surface-alt)] px-2 py-1 text-left"
+          style={{ minHeight: "3.25rem" }}
+        >
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="shrink-0"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z" /></svg>
+          <span className="min-w-0 flex-1">
+            <span className="block truncate text-sm font-semibold leading-tight">{label}</span>
+            <span className="block text-[10px] leading-tight text-[var(--dim)]">{`${count}種`}</span>
+          </span>
+        </button>
+      );
+      return (
+        <div style={{ maxHeight: "40vh", overflowY: "auto" }}>
+          <div className="grid grid-cols-2 gap-1">
+            {archivedStampPatterns.length > 0 &&
+              folderCell("アーカイブ", archivedStampPatterns.length, { archived: true })}
+            {folderCell(
+              "ルート",
+              stampPatterns.filter((sp) => sp.folder === "").length,
+              { folder: "" },
+            )}
+            {stampFolders.map((folder) =>
+              folderCell(
+                folder,
+                stampPatterns.filter((sp) => sp.folder === folder).length,
+                { folder },
+              ),
+            )}
+          </div>
+        </div>
+      );
+    }
+    const inArchived = "archived" in stampPopupFolder;
+    const shownPatterns = inArchived
+      ? archivedStampPatterns
+      : stampPatterns.filter(
+          (sp) => sp.folder === (stampPopupFolder as { folder: string }).folder,
+        );
     return (
       <div style={{ maxHeight: "40vh", overflowY: "auto" }}>
-        {archivedStampPatterns.length > 0 && (
-          <>
-            {sectionLabel("アーカイブ")}
-            <div className="grid grid-cols-5 gap-1">
-              {archivedStampPatterns.map((pattern) => cell(pattern, true))}
-            </div>
-            {sectionLabel("グローバル")}
-          </>
-        )}
-        <div className="grid grid-cols-5 gap-1">
-          {stampPatterns.map((pattern) => cell(pattern, false))}
+        <div className="flex items-center gap-1 pb-1">
           <button
             type="button"
-            aria-label="スタンプパターンをアップロード"
-            onClick={() => stampUploadRef.current?.click()}
-            className="flex flex-col items-center justify-center gap-0.5 p-1 text-[10px] font-semibold text-white"
-            style={{ minHeight: "3.25rem", backgroundColor: "#000000" }}
+            aria-label="フォルダ一覧に戻る"
+            onClick={() => setStampPopupFolder(null)}
+            className="flex items-center gap-1 border border-[var(--border)] bg-[var(--surface-alt)] px-2 py-1 text-xs font-semibold rounded-[var(--radius)]"
           >
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 16V4M6 10l6-6 6 6M4 20h16" /></svg>
-            upload
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6" /></svg>
+            フォルダ
           </button>
+          <span className="min-w-0 truncate text-xs font-semibold text-[var(--dim)]">
+            {inArchived
+              ? "アーカイブ"
+              : (stampPopupFolder as { folder: string }).folder || "ルート"}
+          </span>
         </div>
-        <input
-          ref={stampUploadRef}
-          type="file"
-          multiple
-          aria-label="スタンプパターンの画像"
-          className="hidden"
-          onChange={(e) => {
-            const files = Array.from(e.target.files ?? []);
-            e.target.value = "";
-            if (files.length === 0) return;
-            void (async () => {
-              // Multi-file (keim 2026-12-29): upload each in
-              // turn and enable it on this layer, like the
-              // single-file flow did. A failed file is
-              // skipped (popup side has no error row, as
-              // before).
-              let uploaded = false;
-              for (const file of files) {
-                try {
-                  const { dataBase64 } = await fileToBase64(file);
-                  const pattern = await uploadStampPattern(
-                    dataBase64,
-                    file.name,
-                  );
-                  if (pattern) {
-                    uploaded = true;
-                    await toggleStampPattern(pattern);
-                  }
-                } catch {
-                  // skip this file
-                }
-              }
-              if (uploaded) {
-                setStampPatterns(await listStampPatterns(true));
-              }
-            })();
-          }}
-        />
+        {shownPatterns.length === 0 ? (
+          <p className="px-1 py-2 text-sm text-[var(--dim)]">このフォルダにはスタンプがありません。</p>
+        ) : (
+          <div className="grid grid-cols-5 gap-1">
+            {shownPatterns.map((pattern) => cell(pattern, inArchived))}
+          </div>
+        )}
       </div>
     );
   };

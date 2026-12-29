@@ -179,6 +179,46 @@ const SAMPLES = ["sample-1", "sample-2", "sample-3"];
 const STAMP_DEFAULTS = [
   "star", "circle", "flower", "note", "sparkle",
 ];
+// Stamp folders (keim 2026-12-29): one level under
+// files/stamps/; the pattern id is the basename and does
+// not change on a move. Empty folders live in
+// state.stampFolders (the in-memory file map has no dirs).
+function stampFolderName(raw: unknown): string | null {
+  if (raw == null) return "";
+  const name = String(raw).trim();
+  if (!name) return "";
+  if (name.length > 64 || name.startsWith(".")) return null;
+  if (/[\/\\:*?"<>|]/.test(name)) return null;
+  if ([...name].some((c) => (c.codePointAt(0) ?? 0) < 32)) return null;
+  return name;
+}
+function stampKey(id: string, folder: string): string {
+  return folder ? `stamps/${folder}/${id}.png` : `stamps/${id}.png`;
+}
+function stampFolders(): string[] {
+  const names = new Set<string>(state.stampFolders ?? []);
+  for (const k of files.keys()) {
+    const m = /^stamps\/([^/]+)\/[^/]+\.png$/.exec(k);
+    if (m?.[1]) names.add(m[1]);
+  }
+  return [...names].sort();
+}
+function findStampKey(id: string): string | null {
+  if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(id ?? "")) return null;
+  for (const folder of ["", ...stampFolders()]) {
+    const key = stampKey(id, folder);
+    if (files.has(key)) return key;
+  }
+  return null;
+}
+function seedStampDefaults() {
+  if (state.stampSeeded) return;
+  state.stampSeeded = true;
+  for (const name of STAMP_DEFAULTS) {
+    const key = `stamps/${name}.png`;
+    if (!files.has(key)) copyFixtureTo(key, key);
+  }
+}
 const MODEL_STEPS: Record<string, number> = {
   "Template A": 20,
   "Template B": 20,
@@ -206,6 +246,7 @@ const state: Rec = {
   prompt: "",
   saveIndex: 12719,
   stampSeeded: false,
+  stampFolders: [] as string[],
 };
 
 function seedJob(
@@ -1094,7 +1135,11 @@ const ACTIONS: Record<string, (args: Rec) => Promise<unknown>> = {
       if (item.kind === "job") state.jobs.set(item.snapshot.id, item.snapshot);
       else if (item.kind === "upload") state.uploads.set(item.snapshot.id, item.snapshot);
       else if (item.kind === "stamp" && item.snapshot?.bytes) {
-        putFile(`stamps/${item.snapshot.id}.png`, item.snapshot.bytes);
+        const folder = item.snapshot.folder ?? "";
+        if (folder && !state.stampFolders.includes(folder)) {
+          state.stampFolders.push(folder);
+        }
+        putFile(stampKey(item.snapshot.id, folder), item.snapshot.bytes);
       }
       restored++;
     }
@@ -1254,14 +1299,9 @@ const ACTIONS: Record<string, (args: Rec) => Promise<unknown>> = {
               if (bytes) { plan.push([keyFor(name), bytes]); copied.push(layer.id); }
               else { missing.push({ panelId: group, layerId: layer.id, ref: patternId }); layerMissing = true; continue; }
             } else {
-              if (!state.stampSeeded) {
-                state.stampSeeded = true;
-                for (const dn of STAMP_DEFAULTS) {
-                  const key = `stamps/${dn}.png`;
-                  if (!files.has(key)) copyFixtureTo(key, key);
-                }
-              }
-              const bytes = files.get(`stamps/${patternId}.png`) ?? null;
+              seedStampDefaults();
+              const globalKey = findStampKey(patternId);
+              const bytes = globalKey ? files.get(globalKey) ?? null : null;
               if (bytes) { plan.push([keyFor(name), bytes]); copied.push(layer.id); }
               else { missing.push({ panelId: group, layerId: layer.id, ref: patternId }); layerMissing = true; continue; }
             }
@@ -1432,32 +1472,32 @@ const ACTIONS: Record<string, (args: Rec) => Promise<unknown>> = {
     }
     return { ok: true, deleted };
   },
-  // Stamp patterns (keim 2026-12-28): the nine bundled
-  // defaults seeded from fixtures, uploads added in memory.
+  // Stamp patterns (keim 2026-12-28): the bundled
+  // defaults seeded from fixtures, uploads added in
+  // memory; one level of folders (keim 2026-12-29).
   listStampPatterns: async () => {
-    if (!state.stampSeeded) {
-      state.stampSeeded = true;
-      for (const name of STAMP_DEFAULTS) {
-        const key = `stamps/${name}.png`;
-        if (!files.has(key)) copyFixtureTo(key, key);
+    seedStampDefaults();
+    const folders = stampFolders();
+    const patterns: Rec[] = [];
+    for (const folder of ["", ...folders]) {
+      const prefix = folder ? `stamps/${folder}/` : "stamps/";
+      const ids = [...files.keys()]
+        .filter((k) => k.startsWith(prefix) && k.endsWith(".png") &&
+          !k.slice(prefix.length).includes("/"))
+        .map((k) => k.slice(prefix.length, -4));
+      const ordered = [
+        ...STAMP_DEFAULTS.filter((n) => ids.includes(n)),
+        ...ids.filter((n) => !STAMP_DEFAULTS.includes(n)).sort(),
+      ];
+      for (const id of ordered) {
+        const size = imageSizeFromBytes(files.get(stampKey(id, folder)));
+        patterns.push({
+          id, name: id, folder, imageUrl: fileUrl(stampKey(id, folder)),
+          width: size?.w ?? 256, height: size?.h ?? 256,
+        });
       }
     }
-    const ids = [...files.keys()]
-      .filter((k) => k.startsWith("stamps/") && k.endsWith(".png"))
-      .map((k) => k.slice("stamps/".length, -4));
-    const ordered = [
-      ...STAMP_DEFAULTS.filter((n) => ids.includes(n)),
-      ...ids.filter((n) => !STAMP_DEFAULTS.includes(n)).sort(),
-    ];
-    return {
-      patterns: ordered.map((id) => {
-        const size = imageSizeFromBytes(files.get(`stamps/${id}.png`));
-        return {
-          id, name: id, imageUrl: fileUrl(`stamps/${id}.png`),
-          width: size?.w ?? 256, height: size?.h ?? 256,
-        };
-      }),
-    };
+    return { patterns, folders };
   },
   uploadStampPattern: async (args) => {
     const bytes = b64Decode(String(args.dataBase64 ?? ""));
@@ -1473,13 +1513,20 @@ const ACTIONS: Record<string, (args: Rec) => Promise<unknown>> = {
     if (!converted) {
       return { ok: false, error: "スタンプパターンを読み取れませんでした。", pattern: null };
     }
+    const folder = stampFolderName(args.folder);
+    if (folder === null) {
+      return { ok: false, error: "フォルダ名が不正です。", pattern: null };
+    }
+    if (folder && !state.stampFolders.includes(folder)) {
+      state.stampFolders.push(folder);
+    }
     const id = `upload-${Date.now().toString(16)}-${Math.random().toString(36).slice(2, 8)}`;
-    putFile(`stamps/${id}.png`, converted);
+    putFile(stampKey(id, folder), converted);
     const size = imageSizeFromBytes(converted);
     return {
       ok: true, error: null,
       pattern: {
-        id, name: id, imageUrl: fileUrl(`stamps/${id}.png`),
+        id, name: id, folder, imageUrl: fileUrl(stampKey(id, folder)),
         width: size?.w ?? 256, height: size?.h ?? 256,
       },
     };
@@ -1488,10 +1535,11 @@ const ACTIONS: Record<string, (args: Rec) => Promise<unknown>> = {
     let deleted = 0;
     for (const raw of args.ids ?? []) {
       const id = String(raw);
-      if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(id)) continue;
-      const key = `stamps/${id}.png`;
+      const key = findStampKey(id);
+      if (!key) continue;
       const bytes = files.get(key);
       if (!bytes) continue;
+      const folder = key.split("/").length > 2 ? key.split("/")[1] : "";
       state.trash.push({
         id: state.trashSeq++, kind: "stamp",
         fileName: `${id}.png`, prompt: null,
@@ -1499,13 +1547,38 @@ const ACTIONS: Record<string, (args: Rec) => Promise<unknown>> = {
           new Blob([bytes as BlobPart], { type: "image/png" }),
         ),
         deletedAt: new Date().toISOString(),
-        snapshot: { id, bytes },
+        snapshot: { id, folder, bytes },
       });
       deleteFile(key);
       deleted++;
     }
     return { ok: true, deleted };
-  },  listFonts: async () => {
+  },
+  moveStampPatterns: async (args) => {
+    const folder = stampFolderName(args.folder);
+    if (folder === null) {
+      return { ok: false, error: "フォルダ名が不正です。", moved: 0, folder: "" };
+    }
+    seedStampDefaults();
+    if (folder && !state.stampFolders.includes(folder)) {
+      state.stampFolders.push(folder);
+    }
+    let moved = 0;
+    for (const raw of args.ids ?? []) {
+      const id = String(raw);
+      const key = findStampKey(id);
+      if (!key) continue;
+      const destKey = stampKey(id, folder);
+      if (key === destKey || files.has(destKey)) continue;
+      const bytes = files.get(key);
+      if (!bytes) continue;
+      putFile(destKey, bytes);
+      deleteFile(key);
+      moved++;
+    }
+    return { ok: true, error: null, moved, folder };
+  },
+  listFonts: async () => {
     const fonts = [...files.keys()]
       .filter((k) => k.startsWith("fonts/") &&
         /\.(ttf|otf|woff|woff2|ttc)$/i.test(k))

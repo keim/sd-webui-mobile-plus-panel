@@ -39,36 +39,49 @@ const patternLoading = new Map<string, Promise<HTMLImageElement | null>>();
 function patternKey(patternId: string, patternUrl?: string | null): string {
   return patternUrl ?? stampPatternUrlOf(patternId);
 }
-let patternListPromise: Promise<StampPatternView[]> | null = null;
+export type StampLibrary = {
+  patterns: StampPatternView[];
+  folders: string[];
+};
+let patternListPromise: Promise<StampLibrary> | null = null;
 
 export function stampPatternUrlOf(patternId: string): string {
   return patternViews.get(patternId)?.imageUrl ?? `files/stamps/${patternId}.png`;
 }
 
-export async function listStampPatterns(
+export async function listStampLibrary(
   force = false,
-): Promise<StampPatternView[]> {
+): Promise<StampLibrary> {
   if (force) patternListPromise = null;
   if (!patternListPromise) {
     patternListPromise = api
       .listStampPatterns({})
       .then((res) => {
         for (const p of res.patterns) patternViews.set(p.id, p);
-        return res.patterns;
+        return { patterns: res.patterns, folders: res.folders ?? [] };
       })
       .catch(() => {
         patternListPromise = null;
-        return [...patternViews.values()];
+        return { patterns: [...patternViews.values()], folders: [] };
       });
   }
   return patternListPromise;
 }
 
+export async function listStampPatterns(
+  force = false,
+): Promise<StampPatternView[]> {
+  return (await listStampLibrary(force)).patterns;
+}
+
 export async function uploadStampPattern(
   dataBase64: string,
   fileName?: string,
+  folder?: string,
 ): Promise<StampPatternView | null> {
-  const res = await api.uploadStampPattern({ dataBase64, fileName });
+  const res = await api.uploadStampPattern({
+    dataBase64, fileName, folder,
+  });
   if (!res.ok || !res.pattern) return null;
   patternViews.set(res.pattern.id, res.pattern);
   patternListPromise = null;
@@ -94,6 +107,36 @@ export async function deleteStampPatterns(
       for (const key of [...renderCache.keys()]) {
         if (key.includes(JSON.stringify(url))) renderCache.delete(key);
       }
+    }
+    patternListPromise = null;
+  }
+  return res;
+}
+
+// Move patterns into a folder (keim 2026-12-29): the id
+// is unchanged, only the file's folder (and so its URL)
+// changes. Cached images follow to the new URL key so
+// layers referencing the pattern keep painting.
+export async function moveStampPatterns(
+  ids: string[],
+  folder: string,
+): Promise<{ ok: boolean; error: string | null; moved: number }> {
+  const res = await api.moveStampPatterns({ ids, folder });
+  if (res.ok) {
+    for (const id of ids) {
+      const view = patternViews.get(id);
+      if (!view || view.folder === folder) continue;
+      const oldUrl = view.imageUrl;
+      const newUrl = folder
+        ? `files/stamps/${folder}/${id}.png`
+        : `files/stamps/${id}.png`;
+      patternViews.set(id, { ...view, folder, imageUrl: newUrl });
+      const img = patternImages.get(oldUrl);
+      if (img) {
+        patternImages.delete(oldUrl);
+        patternImages.set(newUrl, img);
+      }
+      patternLoading.delete(oldUrl);
     }
     patternListPromise = null;
   }

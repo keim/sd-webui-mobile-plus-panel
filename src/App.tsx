@@ -87,7 +87,8 @@ import { paintGradient } from "./manga/gradientRender";
 import {
   deleteStampPatterns,
   ensureStampPatterns,
-  listStampPatterns as listStampPatternsCached,
+  listStampLibrary,
+  moveStampPatterns,
   paintStampLayer,
   stampLayerBBox,
   uploadStampPattern,
@@ -626,12 +627,24 @@ export function App() {
   // is the same registry the stamp layer paints from.
   const stampPatternsQuery = useQuery({
     queryKey: ["stampPatterns"],
-    queryFn: () => listStampPatternsCached(true),
+    queryFn: () => listStampLibrary(true),
   });
   const stampPatterns = useMemo(
-    () => stampPatternsQuery.data ?? [],
+    () => stampPatternsQuery.data?.patterns ?? [],
     [stampPatternsQuery.data],
   );
+  const stampFolders = useMemo(
+    () => stampPatternsQuery.data?.folders ?? [],
+    [stampPatternsQuery.data],
+  );
+  // Stamp folders (keim 2026-12-29): one level under
+  // files/stamps/; "" is the root view. The move popup
+  // lists the folders plus 新規フォルダ.
+  const [stampFolder, setStampFolder] = useState("");
+  const [stampMoveOpen, setStampMoveOpen] = useState(false);
+  const [stampNewFolderOpen, setStampNewFolderOpen] = useState(false);
+  const [stampNewFolderName, setStampNewFolderName] = useState("");
+  const [stampMoveError, setStampMoveError] = useState<string | null>(null);
   // Upload library (the History pane's 「アップロード」 tab, and
   // half of the Editor side preview column's merged list): one
   // record per uploaded image, accumulated server-side.
@@ -2733,7 +2746,8 @@ export function App() {
       patch(key, { status: "uploading", progress: 0 });
       try {
         const { dataBase64 } = await fileToBase64(file);
-        const pattern = await uploadStampPattern(dataBase64, file.name);
+        const pattern = await uploadStampPattern(
+          dataBase64, file.name, stampFolder);
         if (pattern) {
           done += 1;
           patch(key, { progress: 1 });
@@ -10306,17 +10320,49 @@ export function App() {
       void queryClient.invalidateQueries({ queryKey: ["trash"] });
     },
   });
+  // Move selected stamps into a folder (keim 2026-12-29);
+  // a new folder name creates it. Ids are unchanged, so
+  // layer references survive.
+  const moveStamps = useMutation({
+    mutationFn: (folder: string) =>
+      moveStampPatterns([...checkedStampIds], folder),
+    onSuccess: (res) => {
+      if (res.ok) {
+        setCheckedStampIds([]);
+        setStampMoveError(null);
+        setStampMoveOpen(false);
+        setStampNewFolderOpen(false);
+        setStampNewFolderName("");
+      } else {
+        setStampMoveError(res.error ?? "移動できませんでした。");
+      }
+    },
+    onError: () => {
+      setStampMoveError("移動できませんでした。通信状態を確認してください。");
+    },
+    onSettled: () => {
+      void queryClient.invalidateQueries({ queryKey: ["stampPatterns"] });
+    },
+  });
+  // Check scope is the folder being shown, like the
+  // generation list's group scope.
+  const visibleStampPatterns = stampPatterns.filter(
+    (sp) => sp.folder === stampFolder,
+  );
   const allStampsSelected =
-    stampPatterns.length > 0 &&
-    stampPatterns.every((sp) => checkedStampIds.includes(sp.id));
+    visibleStampPatterns.length > 0 &&
+    visibleStampPatterns.every((sp) => checkedStampIds.includes(sp.id));
   function toggleCheckedStamp(id: string, checked: boolean) {
     setCheckedStampIds((prev) =>
       checked ? [...prev, id] : prev.filter((x) => x !== id),
     );
   }
   function toggleSelectAllStamps() {
-    setCheckedStampIds(
-      allStampsSelected ? [] : stampPatterns.map((sp) => sp.id),
+    const visibleIds = visibleStampPatterns.map((sp) => sp.id);
+    setCheckedStampIds((prev) =>
+      allStampsSelected
+        ? prev.filter((id) => !visibleIds.includes(id))
+        : [...new Set([...prev, ...visibleIds])],
     );
   }
   const filteredPromptHistory = useMemo(() => {
@@ -15142,6 +15188,25 @@ export function App() {
                   <span className="text-[var(--dim)]">{`グループ（${groupRootLabel}）`}</span>
                 </nav>
               )}
+              {historyTab === "stamps" && (
+                <nav aria-label="パンくずリスト" className="mt-1.5 flex items-center gap-1 text-sm">
+                  {stampFolder ? (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => setStampFolder("")}
+                        className="font-medium underline"
+                      >
+                        スタンプ
+                      </button>
+                      <span aria-hidden="true">＞</span>
+                      <span className="text-[var(--dim)]">{stampFolder}</span>
+                    </>
+                  ) : (
+                    <span className="text-[var(--dim)]">スタンプ</span>
+                  )}
+                </nav>
+              )}
               {historyTab === "output" && deleteError && (
                 <p className="mt-1 text-sm" style={{ color: "var(--err)" }} role="alert">{deleteError}</p>
               )}
@@ -15154,8 +15219,8 @@ export function App() {
               {historyTab === "downloaded" && downloadedDeleteError && (
                 <p className="mt-1 text-sm" style={{ color: "var(--err)" }} role="alert">{downloadedDeleteError}</p>
               )}
-              {historyTab === "stamps" && stampDeleteError && (
-                <p className="mt-1 text-sm" style={{ color: "var(--err)" }} role="alert">{stampDeleteError}</p>
+              {historyTab === "stamps" && (stampDeleteError || stampMoveError) && (
+                <p className="mt-1 text-sm" style={{ color: "var(--err)" }} role="alert">{stampDeleteError ?? stampMoveError}</p>
               )}
               {(saveNotice || saveError) && (
                 <p
@@ -15296,10 +15361,67 @@ export function App() {
                   <button type="button" onClick={() => void stampPatternsQuery.refetch()} className="ml-2 underline">再読み込み</button>
                 </p>
               )}
-              {stampPatternsQuery.data && stampPatterns.length === 0 && listStampUploadItems.length === 0 && (
-                <p className="px-3 py-2 text-sm text-[var(--dim)]">まだスタンプがありません。</p>
+              {stampPatternsQuery.data && visibleStampPatterns.length === 0 && listStampUploadItems.length === 0 && (stampFolder !== "" || stampFolders.length === 0) && (
+                <p className="px-3 py-2 text-sm text-[var(--dim)]">{stampFolder ? "このフォルダにはスタンプがありません。" : "まだスタンプがありません。"}</p>
               )}
               <ul>
+                {stampFolder === "" && stampFolders.map((folder) => {
+                  const members = stampPatterns.filter((sp) => sp.folder === folder);
+                  const allChecked = members.length > 0 && members.every((sp) => checkedStampIds.includes(sp.id));
+                  const someChecked = members.some((sp) => checkedStampIds.includes(sp.id));
+                  return (
+                  <li key={`stamp-folder-${folder}`} className="border-b border-[var(--border)]">
+                    <div className="flex w-full items-center gap-2 px-3">
+                      <label
+                        className={`flex shrink-0 items-center gap-2 px-1 ${members.length > 0 ? "cursor-pointer" : ""}`}
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={allChecked}
+                          disabled={members.length === 0}
+                          ref={(el) => {
+                            if (el) el.indeterminate = someChecked && !allChecked;
+                          }}
+                          onChange={(e) => {
+                            const ids = members.map((sp) => sp.id);
+                            setCheckedStampIds((prev) =>
+                              e.target.checked
+                                ? [...new Set([...prev, ...ids])]
+                                : prev.filter((id) => !ids.includes(id)),
+                            );
+                          }}
+                          className={`h-5 w-5 ${members.length > 0 ? "" : "opacity-40"}`}
+                          style={{ accentColor: "var(--accent)" }}
+                          aria-label={`スタンプフォルダ ${folder} を選択`}
+                        />
+                        <span className="flex h-16 w-16 shrink-0 items-center justify-center bg-black">
+                          {members[0] ? (
+                            <img src={members[0].imageUrl} loading="lazy" alt="" className="block max-h-16 max-w-16 object-contain" />
+                          ) : (
+                            <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#ffffff" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z" /></svg>
+                          )}
+                        </span>
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => setStampFolder(folder)}
+                        className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                        aria-label={`スタンプフォルダを開く（${folder}・${members.length}件）`}
+                      >
+                        <span className="min-w-0 flex-1">
+                          <span className="block truncate text-base font-bold leading-tight">{folder}</span>
+                          <span className="block text-[10px] leading-tight text-[var(--dim)]">
+                            <span className="block truncate">フォルダ</span>
+                            <span className="block truncate">{`${members.length} 件`}</span>
+                          </span>
+                        </span>
+                        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="shrink-0 text-[var(--dim)]"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z" /></svg>
+                      </button>
+                    </div>
+                  </li>
+                  );
+                })}
                 {listStampUploadItems.map((it) => (
                   <li key={`stamp-uploading-${it.key}`} className="border-b border-[var(--border)]">
                     <div
@@ -15351,7 +15473,7 @@ export function App() {
                     </div>
                   </li>
                 ))}
-                {stampPatterns.map((sp) => {
+                {visibleStampPatterns.map((sp) => {
                   const isChecked = checkedStampIds.includes(sp.id);
                   return (
                   <li key={sp.id} className="border-b border-[var(--border)]">
@@ -15931,7 +16053,7 @@ export function App() {
                         : historyTab === "uploads"
                           ? uploadImages.length === 0
                           : historyTab === "stamps"
-                            ? stampPatterns.length === 0
+                            ? visibleStampPatterns.length === 0
                             : historyTab === "trash"
                               ? trashItems.length === 0
                             : historyTab === "prompt"
@@ -15992,6 +16114,11 @@ export function App() {
                       saveSelected.mutate(historyTab);
                     } else if (historyTab === "trash") {
                       restoreTrash.mutate(checkedTrashIds);
+                    } else if (historyTab === "stamps") {
+                      setStampMoveError(null);
+                      setStampNewFolderOpen(false);
+                      setStampNewFolderName("");
+                      setStampMoveOpen(true);
                     }
                   }}
                   disabled={
@@ -16006,14 +16133,20 @@ export function App() {
                         ? checkedUploadIds.length === 0
                         : historyTab === "trash"
                           ? checkedTrashIds.length === 0
-                          : true)
+                          : historyTab === "stamps"
+                            ? checkedStampIds.length === 0 || moveStamps.isPending
+                            : true)
                   }
                   className="flex h-full flex-1 flex-col items-center justify-center gap-0.5 rounded-full px-2 text-[10px] font-medium whitespace-nowrap disabled:opacity-50"
                   style={{ color: "var(--text)" }}
-                  aria-label={historyTab === "trash" ? `復帰（${checkedTrashIds.length}）` : `アーカイブ（${historyTab === "output" ? checkedIds.length : historyTab === "uploads" ? checkedUploadIds.length : 0}）`}
+                  aria-label={historyTab === "trash" ? `復帰（${checkedTrashIds.length}）` : historyTab === "stamps" ? `移動（${checkedStampIds.length}）` : `アーカイブ（${historyTab === "output" ? checkedIds.length : historyTab === "uploads" ? checkedUploadIds.length : 0}）`}
                 >
-                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><path d="M17 21v-8H7v8"/><path d="M7 3v5h8"/></svg>
-                  <span>{historyTab === "trash" ? `復帰（${checkedTrashIds.length}）` : `アーカイブ（${historyTab === "output" ? checkedIds.length : historyTab === "uploads" ? checkedUploadIds.length : 0}）`}</span>
+                  {historyTab === "stamps" ? (
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/><path d="M12 10v6"/><path d="m9 13 3 3 3-3"/></svg>
+                  ) : (
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><path d="M17 21v-8H7v8"/><path d="M7 3v5h8"/></svg>
+                  )}
+                  <span>{historyTab === "trash" ? `復帰（${checkedTrashIds.length}）` : historyTab === "stamps" ? `移動（${checkedStampIds.length}）` : `アーカイブ（${historyTab === "output" ? checkedIds.length : historyTab === "uploads" ? checkedUploadIds.length : 0}）`}</span>
                 </button>
                 <button
                   type="button"
@@ -16844,6 +16977,94 @@ export function App() {
                 style={{ backgroundColor: "var(--err)" }}
               >
                 {deleteDownloaded.isPending ? "削除中…" : "削除する"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {stampMoveOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4"
+          style={{ backgroundColor: "rgba(38,24,58,0.55)" }}
+          role="dialog"
+          aria-modal="true"
+          aria-label="スタンプの移動先"
+          onClick={() => setStampMoveOpen(false)}
+        >
+          <div
+            className="w-full max-w-sm border border-[var(--border)] bg-[var(--surface)] p-5 rounded-[var(--radius)]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h3 className="text-base font-semibold">移動先フォルダ</h3>
+            <p className="mt-2 text-sm text-[var(--text)]">
+              {`選択した ${checkedStampIds.length} 件のスタンプを移動します。`}
+            </p>
+            <div className="mt-3 flex max-h-[50dvh] flex-col gap-1 overflow-y-auto">
+              <button
+                type="button"
+                disabled={moveStamps.isPending}
+                onClick={() => moveStamps.mutate("")}
+                className="flex items-center gap-2 border border-[var(--border)] bg-[var(--surface-alt)] px-3 py-2.5 text-left text-sm font-medium disabled:opacity-50 rounded-[var(--radius)]"
+                aria-label="ルートへ移動"
+              >
+                ルート（フォルダなし）
+              </button>
+              {stampFolders.map((folder) => (
+                <button
+                  key={folder}
+                  type="button"
+                  disabled={moveStamps.isPending}
+                  onClick={() => moveStamps.mutate(folder)}
+                  className="flex items-center gap-2 border border-[var(--border)] bg-[var(--surface-alt)] px-3 py-2.5 text-left text-sm font-medium disabled:opacity-50 rounded-[var(--radius)]"
+                  aria-label={`フォルダ ${folder} へ移動`}
+                >
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="shrink-0"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z" /></svg>
+                  <span className="min-w-0 truncate">{folder}</span>
+                </button>
+              ))}
+              {!stampNewFolderOpen ? (
+                <button
+                  type="button"
+                  disabled={moveStamps.isPending}
+                  onClick={() => setStampNewFolderOpen(true)}
+                  className="flex items-center gap-2 border border-dashed border-[var(--border)] px-3 py-2.5 text-left text-sm font-medium disabled:opacity-50 rounded-[var(--radius)]"
+                  aria-label="新規フォルダ"
+                >
+                  ＋ 新規フォルダ
+                </button>
+              ) : (
+                <div className="flex gap-1">
+                  <input
+                    type="text"
+                    value={stampNewFolderName}
+                    onChange={(e) => setStampNewFolderName(e.target.value)}
+                    placeholder="フォルダ名"
+                    aria-label="新規フォルダ名"
+                    className="min-w-0 flex-1 border border-[var(--border)] bg-[var(--surface)] px-2 py-2 text-sm text-[var(--text)] rounded-[var(--radius)]"
+                  />
+                  <button
+                    type="button"
+                    disabled={moveStamps.isPending || !stampNewFolderName.trim()}
+                    onClick={() => moveStamps.mutate(stampNewFolderName.trim())}
+                    className="shrink-0 px-3 py-2 text-sm font-semibold text-white disabled:opacity-50 rounded-[var(--radius)]"
+                    style={{ backgroundColor: "var(--accent)", color: "var(--accent-text)" }}
+                    aria-label="新規フォルダを作成して移動"
+                  >
+                    {moveStamps.isPending ? "移動中…" : "作成して移動"}
+                  </button>
+                </div>
+              )}
+            </div>
+            {stampMoveError && (
+              <p className="mt-2 text-sm" style={{ color: "var(--err)" }} role="alert">{stampMoveError}</p>
+            )}
+            <div className="mt-4 flex gap-2">
+              <button
+                type="button"
+                onClick={() => setStampMoveOpen(false)}
+                className="flex-1 border border-[var(--border)] bg-[var(--surface-alt)] px-4 py-2.5 text-sm font-medium rounded-[var(--radius)]"
+              >
+                キャンセル
               </button>
             </div>
           </div>

@@ -676,6 +676,7 @@ export type Layer = ImageLayer | TextLayer | EffectLinesLayer | GradientLayer | 
 export type ArchivedStampPattern = {
   id: string;
   name: string;
+  folder: string;
   imageUrl: string;
   width: number;
   height: number;
@@ -699,6 +700,7 @@ export function archivedStampPatternsOf(
           out.push({
             id: pat.id,
             name: pat.id,
+            folder: "",
             imageUrl: pat.url ?? "",
             width: pat.width,
             height: pat.height,

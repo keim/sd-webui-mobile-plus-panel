@@ -14,6 +14,7 @@
 // the document folder).
 import { api } from "../api";
 import { getAssetLocal } from "./localStore";
+import { listStampPatterns, stampPatternUrlOf } from "./stampRender";
 import {
   expandStoredDocument,
   stripDerivableDocument,
@@ -148,11 +149,17 @@ export async function savePageToArchive(
         layer?.kind === "stamp" && typeof miss.ref === "string"
           ? layer.patterns.find((pat) => pat.id === miss.ref)
           : undefined;
+      // A global pattern may live in a folder (keim
+      // 2026-12-29); resolve its URL through the registry.
+      if (layer?.kind === "stamp" && !stampPat?.url &&
+          typeof miss.ref === "string") {
+        await listStampPatterns(true);
+      }
       const url =
         layer?.kind === "stamp"
           ? (stampPat?.url ??
             (typeof miss.ref === "string"
-              ? `files/stamps/${miss.ref}.png`
+              ? stampPatternUrlOf(miss.ref)
               : null))
           : layer?.kind === "image" && layer.source.type === "server"
             ? layer.source.imageUrl

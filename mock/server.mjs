@@ -122,6 +122,47 @@ const SAMPLES = ["sample-1", "sample-2", "sample-3"];
 const STAMP_DEFAULTS = [
   "star", "circle", "flower", "note", "sparkle",
 ];
+// Stamp folders (keim 2026-12-29): one level under
+// files/stamps/; the pattern id is the basename and does
+// not change on a move.
+const stampFolderName = (raw) => {
+  if (raw == null) return "";
+  const name = String(raw).trim();
+  if (!name) return "";
+  if (name.length > 64 || name.startsWith(".")) return null;
+  if (/[\/\\:*?"<>|]/.test(name)) return null;
+  if ([...name].some((c) => c.codePointAt(0) < 32)) return null;
+  return name;
+};
+const stampKey = (id, folder) =>
+  folder ? `stamps/${folder}/${id}.png` : `stamps/${id}.png`;
+async function stampFolders() {
+  const { readdir: rd } = await import("node:fs/promises");
+  const entries = await rd(join(FILES, "stamps"), { withFileTypes: true })
+    .catch(() => []);
+  return entries
+    .filter((e) => e.isDirectory() && !e.name.startsWith("."))
+    .map((e) => e.name)
+    .sort();
+}
+async function findStampKey(id) {
+  if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(id ?? "")) return null;
+  for (const folder of ["", ...(await stampFolders())]) {
+    const key = stampKey(id, folder);
+    if (existsSync(join(FILES, key))) return key;
+  }
+  return null;
+}
+async function seedStampDefaults() {
+  if (state.stampSeeded) return;
+  state.stampSeeded = true;
+  for (const name of STAMP_DEFAULTS) {
+    const key = `stamps/${name}.png`;
+    if (!existsSync(join(FILES, key))) {
+      await copyFixtureTo(key, key);
+    }
+  }
+}
 
 // --- state ---------------------------------------------------------------
 const state = {
@@ -1170,7 +1211,9 @@ const ACTIONS = {
       if (item.kind === "job") state.jobs.set(item.snapshot.id, item.snapshot);
       else if (item.kind === "upload") state.uploads.set(item.snapshot.id, item.snapshot);
       else if (item.kind === "stamp" && item.snapshot?.bytes) {
-        await putFile(`stamps/${item.snapshot.id}.png`, item.snapshot.bytes);
+        await putFile(
+          stampKey(item.snapshot.id, item.snapshot.folder ?? ""),
+          item.snapshot.bytes);
       }
       restored++;
     }
@@ -1331,14 +1374,11 @@ const ACTIONS = {
               if (bytes) { plan.push([keyFor(name), bytes]); copied.push(layer.id); }
               else { missing.push({ panelId: group, layerId: layer.id, ref: patternId }); layerMissing = true; continue; }
             } else {
-              if (!state.stampSeeded) {
-                state.stampSeeded = true;
-                for (const dn of STAMP_DEFAULTS) {
-                  const key = `stamps/${dn}.png`;
-                  if (!existsSync(join(FILES, key))) await copyFixtureTo(key, key);
-                }
-              }
-              const bytes = await readFile(join(FILES, `stamps/${patternId}.png`)).catch(() => null);
+              await seedStampDefaults();
+              const globalKey = await findStampKey(patternId);
+              const bytes = globalKey
+                ? await readFile(join(FILES, globalKey)).catch(() => null)
+                : null;
               if (bytes) { plan.push([keyFor(name), bytes]); copied.push(layer.id); }
               else { missing.push({ panelId: group, layerId: layer.id, ref: patternId }); layerMissing = true; continue; }
             }
@@ -1511,35 +1551,32 @@ const ACTIONS = {
     }
     return { ok: true, deleted };
   },
-  // Stamp patterns (keim 2026-12-28): nine bundled
-  // defaults seeded from fixtures, uploads stored.
+  // Stamp patterns (keim 2026-12-28): bundled defaults
+  // seeded from fixtures, uploads stored; one level of
+  // folders (keim 2026-12-29).
   listStampPatterns: async () => {
-    if (!state.stampSeeded) {
-      state.stampSeeded = true;
-      for (const name of STAMP_DEFAULTS) {
-        const key = `stamps/${name}.png`;
-        if (!existsSync(join(FILES, key))) {
-          await copyFixtureTo(key, key);
-        }
+    await seedStampDefaults();
+    const folders = await stampFolders();
+    const patterns = [];
+    for (const folder of ["", ...folders]) {
+      const dir = folder ? join(FILES, "stamps", folder) : join(FILES, "stamps");
+      const names = await readdir(dir).catch(() => []);
+      const ids = names.filter((n) => n.endsWith(".png")).map((n) => n.slice(0, -4));
+      const ordered = [
+        ...STAMP_DEFAULTS.filter((n) => ids.includes(n)),
+        ...ids.filter((n) => !STAMP_DEFAULTS.includes(n)).sort(),
+      ];
+      for (const id of ordered) {
+        const bytes = await readFile(join(FILES, stampKey(id, folder))).catch(() => null);
+        if (!bytes) continue;
+        const size = imageSizeFromBytes(bytes);
+        patterns.push({
+          id, name: id, folder, imageUrl: `files/${stampKey(id, folder)}`,
+          width: size?.w ?? 256, height: size?.h ?? 256,
+        });
       }
     }
-    const { readdir } = await import("node:fs/promises");
-    const names = await readdir(join(FILES, "stamps")).catch(() => []);
-    const ids = names.filter((n) => n.endsWith(".png")).map((n) => n.slice(0, -4));
-    const ordered = [
-      ...STAMP_DEFAULTS.filter((n) => ids.includes(n)),
-      ...ids.filter((n) => !STAMP_DEFAULTS.includes(n)).sort(),
-    ];
-    const patterns = [];
-    for (const id of ordered) {
-      const bytes = await readFile(join(FILES, `stamps/${id}.png`)).catch(() => null);
-      const size = bytes ? imageSizeFromBytes(bytes) : null;
-      patterns.push({
-        id, name: id, imageUrl: `files/stamps/${id}.png`,
-        width: size?.w ?? 256, height: size?.h ?? 256,
-      });
-    }
-    return { patterns };
+    return { patterns, folders };
   },
   uploadStampPattern: async (args) => {
     const bytes = Buffer.from(String(args.dataBase64 ?? ""), "base64");
@@ -1555,13 +1592,17 @@ const ACTIONS = {
     if (!converted) {
       return { ok: false, error: "スタンプパターンを読み取れませんでした。", pattern: null };
     }
+    const folder = stampFolderName(args.folder);
+    if (folder === null) {
+      return { ok: false, error: "フォルダ名が不正です。", pattern: null };
+    }
     const id = `upload-${Date.now().toString(16)}-${Math.random().toString(36).slice(2, 8)}`;
-    await putFile(`stamps/${id}.png`, converted);
+    await putFile(stampKey(id, folder), converted);
     const size = imageSizeFromBytes(converted);
     return {
       ok: true, error: null,
       pattern: {
-        id, name: id, imageUrl: `files/stamps/${id}.png`,
+        id, name: id, folder, imageUrl: `files/${stampKey(id, folder)}`,
         width: size?.w ?? 256, height: size?.h ?? 256,
       },
     };
@@ -1570,10 +1611,11 @@ const ACTIONS = {
     let deleted = 0;
     for (const raw of args.ids ?? []) {
       const id = String(raw);
-      if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(id)) continue;
-      const key = `stamps/${id}.png`;
+      const key = await findStampKey(id);
+      if (!key) continue;
       const bytes = await readFile(join(FILES, key)).catch(() => null);
       if (!bytes) continue;
+      const folder = key.split("/").length > 2 ? key.split("/")[1] : "";
       const trashId = state.trashSeq++;
       await putFile(`trashbox/${trashId}/${id}.png`, bytes);
       state.trash.push({
@@ -1581,13 +1623,36 @@ const ACTIONS = {
         fileName: `${id}.png`, prompt: null,
         thumbUrl: fileUrl(`trashbox/${trashId}/${id}.png`),
         deletedAt: new Date().toISOString(),
-        snapshot: { id, bytes },
+        snapshot: { id, folder, bytes },
       });
       await deleteFile(key);
       deleted++;
     }
     return { ok: true, deleted };
-  },  listFonts: async () => {
+  },
+  moveStampPatterns: async (args) => {
+    const folder = stampFolderName(args.folder);
+    if (folder === null) {
+      return { ok: false, error: "フォルダ名が不正です。", moved: 0, folder: "" };
+    }
+    await seedStampDefaults();
+    if (folder) await mkdir(join(FILES, "stamps", folder), { recursive: true });
+    let moved = 0;
+    for (const raw of args.ids ?? []) {
+      const id = String(raw);
+      const key = await findStampKey(id);
+      if (!key) continue;
+      const destKey = stampKey(id, folder);
+      if (key === destKey || existsSync(join(FILES, destKey))) continue;
+      const bytes = await readFile(join(FILES, key)).catch(() => null);
+      if (!bytes) continue;
+      await putFile(destKey, bytes);
+      await deleteFile(key);
+      moved++;
+    }
+    return { ok: true, error: null, moved, folder };
+  },
+  listFonts: async () => {
     const names = await readdir(join(FILES, "fonts")).catch(() => []);
     const fonts = [];
     for (const fn of names.filter((n) => /\.(ttf|otf|woff|woff2|ttc)$/i.test(n))) {
