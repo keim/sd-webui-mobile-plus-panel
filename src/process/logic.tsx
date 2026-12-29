@@ -93,7 +93,7 @@ import {
   snapGradientPoint,
   type GradientPoints,
 } from "../gradient";
-import { balloonItemFromPress, balloonLobeMoved, balloonLobeRemoved, balloonLobeResized, balloonLobes, lobeIndexAt, lobeParams, renderTextBitmap, tailFromDrag, textBitmapBBox, textScaleDrag } from "../manga/textRender";
+import { balloonItemFromPress, balloonLobeMoved, balloonLobeRemoved, balloonLobeResized, balloonLobes, lobeIndexAt, lobeParams, renderTextBitmap, tailFromDrag, textAnchorOf, textBitmapBBox, textItemIndexAt, textItemRemoved, textScaleDrag } from "../manga/textRender";
 import { paintEffectLines } from "../manga/effectRender";
 import { paintGradient } from "../manga/gradientRender";
 import {
@@ -107,7 +107,6 @@ import type { ImageCandidate } from "../ImageCandidateGrid";
 import {
   initialBalloonLettering,
   initialTextLettering,
-  lastBalloonSettings,
   recordLastBalloonSettings,
   recordLastTextSettings,
 } from "../manga/model";
@@ -128,6 +127,7 @@ import {
   balloonLobeDragRef,
   balloonTailDragRef,
   balloonTextDragRef,
+  textItemDragRef,
   dofDepthRef,
   dofDragRef,
   dofFocalRef,
@@ -827,43 +827,20 @@ function updateActiveTextLayer(patch: Partial<DrawTextSpec>) {
       });
     }
   } else {
-    // The changed lobe (primary or one extra) supplies
-    // the lettering values; the outline is layer-common.
-    let changedParams: DrawTextSpec["params"] | null = null;
-    let changedFill: string | null = null;
+    // Shared balloon properties (keim 2026-12-29): the
+    // layer params / balloon fill are the only values.
     if (
       prev.params.fontFamily !== spec.params.fontFamily ||
       prev.params.fontSize !== spec.params.fontSize ||
-      prev.params.color !== spec.params.color
+      prev.params.color !== spec.params.color ||
+      (prev.balloon?.fill ?? null) !== (spec.balloon?.fill ?? null) ||
+      outlineChanged
     ) {
-      changedParams = spec.params;
-    }
-    if ((prev.balloon?.fill ?? null) !== (spec.balloon?.fill ?? null)) {
-      changedFill = spec.balloon?.fill ?? null;
-    }
-    const prevExtras = prev.extraBalloons ?? [];
-    (spec.extraBalloons ?? []).forEach((extra, i) => {
-      const before = prevExtras[i];
-      if (!before || !extra.params) return;
-      if (
-        before.params?.fontFamily !== extra.params.fontFamily ||
-        before.params?.fontSize !== extra.params.fontSize ||
-        before.params?.color !== extra.params.color
-      ) {
-        changedParams = extra.params;
-        changedFill = extra.fill;
-      } else if (before.fill !== extra.fill) {
-        changedFill = extra.fill;
-        changedParams = extra.params;
-      }
-    });
-    if (changedParams || changedFill != null || outlineChanged) {
-      const params = changedParams ?? spec.params;
       recordLastBalloonSettings({
-        fontFamily: params.fontFamily,
-        fontSize: params.fontSize,
-        color: params.color,
-        fill: changedFill ?? spec.balloon?.fill ?? "#ffffff",
+        fontFamily: spec.params.fontFamily,
+        fontSize: spec.params.fontSize,
+        color: spec.params.color,
+        fill: spec.balloon?.fill ?? "#ffffff",
         outline: spec.outline ?? { ...DEFAULT_BALLOON_OUTLINE_EFFECT },
       });
     }
@@ -2634,9 +2611,40 @@ function cancelBalloonAddDrag() {
   }
 }
 
-// Write one lobe's lettering params (keim 2026-12-28):
-// -1 = primary params, otherwise that extra balloon's
-// own params.
+function cancelTextItemDrag() {
+  const tid = textItemDragRef.current;
+  textItemDragRef.current = null;
+  if (tid?.active) {
+    if (tid.mode === "add") {
+      updateActiveTextLayer({ extraTexts: tid.extra0 ?? [] });
+    } else if (tid.itemIndex < 0) {
+      const spec = drawLayerDataRef.current.get(
+        drawActiveLayerRef.current,
+      )?.text;
+      if (spec)
+        updateActiveTextLayer({
+          params: { ...spec.params, offsetX: tid.x0, offsetY: tid.y0 },
+        });
+    } else {
+      const spec = drawLayerDataRef.current.get(
+        drawActiveLayerRef.current,
+      )?.text;
+      if (spec)
+        updateActiveTextLayer({
+          extraTexts: (spec.extraTexts ?? []).map((t, i) =>
+            i === tid.itemIndex ? { ...t, x: tid.x0, y: tid.y0 } : t,
+          ),
+        });
+    }
+    renderDrawBBoxOverlay();
+  }
+}
+
+// Write one lobe's lettering params (keim 2026-12-28;
+// shared properties 2026-12-29): shared fields go to the
+// layer params (every balloon / text follows), only the
+// text and its offset stay on that lobe / item. -1 =
+// primary, otherwise the extraBalloons / extraTexts index.
 function updateLobeParams(
   lobeIndex: number,
   params: DrawTextSpec["params"],
@@ -2647,10 +2655,33 @@ function updateLobeParams(
   if (!spec) return;
   if (lobeIndex < 0) {
     updateActiveTextLayer({ params });
+    return;
+  }
+  const shared: DrawTextSpec["params"] = {
+    ...params,
+    text: spec.params.text,
+    offsetX: spec.params.offsetX,
+    offsetY: spec.params.offsetY,
+  };
+  if (spec.variant === "text") {
+    updateActiveTextLayer({
+      params: shared,
+      extraTexts: (spec.extraTexts ?? []).map((t, i) =>
+        i === lobeIndex ? { ...t, text: params.text } : t,
+      ),
+    });
   } else {
     updateActiveTextLayer({
+      params: shared,
       extraBalloons: (spec.extraBalloons ?? []).map((b, i) =>
-        i === lobeIndex ? { ...b, params } : b,
+        i === lobeIndex
+          ? {
+              ...b,
+              text: params.text,
+              offsetX: params.offsetX,
+              offsetY: params.offsetY,
+            }
+          : b,
       ),
     });
   }
@@ -2675,6 +2706,7 @@ function onCropPointerDown(e: ReactPointerEvent<HTMLElement>) {
       cancelBalloonLobeDrag();
       cancelBalloonTailDrag();
       cancelBalloonAddDrag();
+      cancelTextItemDrag();
       cropPointDragRef.current = null;
       if (cropMoveDragRef.current?.active) cancelCropMoveDrag();
       else cropMoveDragRef.current = null;
@@ -2892,6 +2924,76 @@ function onCropPointerDown(e: ReactPointerEvent<HTMLElement>) {
             active: false,
           };
           return;
+        }
+        return;
+      }
+      // Plain text layer draw (keim 2026-12-29): several
+      // texts share the layer properties; each carries
+      // only xy + text. Inside a text block: tap edits
+      // that text, drag moves it. Outside: drag adds a
+      // new text at the drag point (tap adds nothing, as
+      // balloons). 消しゴム mode: tap inside deletes that
+      // text (primary deletion promotes the first extra).
+      // The whole-layer move / scale / rotate stays in
+      // the layer tool.
+      const textSpec = drawLayerDataRef.current.get(
+        drawActiveLayerRef.current,
+      )?.text;
+      if (
+        drawTextTransformActive() &&
+        textSpec &&
+        textSpec.variant === "text"
+      ) {
+        cropTapRef.current = null;
+        const startSpec = canvasToTextSpec(point);
+        if (startSpec && !activeLayerLocked()) {
+          const itemIndex = textItemIndexAt(textSpec, startSpec);
+          if (drawBalloonEraser) {
+            if (itemIndex != null) {
+              balloonEraseTapRef.current = {
+                pointerId: e.pointerId,
+                startCanvas: { x: point.x, y: point.y },
+                lobeIndex: itemIndex,
+              };
+            }
+            return;
+          }
+          if (itemIndex != null) {
+            setDrawBalloonLobeIndex(itemIndex);
+            const anchor =
+              itemIndex < 0
+                ? {
+                    x: textSpec.params.offsetX ?? 0,
+                    y: textSpec.params.offsetY ?? 0,
+                  }
+                : textAnchorOf(textSpec, itemIndex);
+            textItemDragRef.current = {
+              pointerId: e.pointerId,
+              startCanvas: { x: point.x, y: point.y },
+              startSpec,
+              itemIndex,
+              mode: "move",
+              x0: anchor.x,
+              y0: anchor.y,
+              extra0: undefined,
+              active: false,
+            };
+          } else {
+            textItemDragRef.current = {
+              pointerId: e.pointerId,
+              startCanvas: { x: point.x, y: point.y },
+              startSpec,
+              itemIndex: (textSpec.extraTexts?.length ?? 0),
+              mode: "add",
+              x0: startSpec.x,
+              y0: startSpec.y,
+              extra0: textSpec.extraTexts
+                ? JSON.parse(JSON.stringify(textSpec.extraTexts))
+                : undefined,
+              active: false,
+            };
+          }
+          renderDrawBBoxOverlay();
         }
         return;
       }
@@ -3242,24 +3344,10 @@ function onCropPointerMove(e: ReactPointerEvent<HTMLElement>) {
         odx = (m.d * dx - m.c * dy) / det;
         ody = (-m.b * dx + m.a * dy) / det;
       }
-      const last = lastBalloonSettings();
-      const item = balloonItemFromPress(
-        spec,
-        addDrag.startSpec,
-        {
-          x: addDrag.startSpec.x + odx,
-          y: addDrag.startSpec.y + ody,
-        },
-        {
-          params: {
-            ...spec.params,
-            fontFamily: last.fontFamily,
-            fontSize: last.fontSize,
-            color: last.color,
-          },
-          fill: last.fill,
-        },
-      );
+      const item = balloonItemFromPress(spec, addDrag.startSpec, {
+        x: addDrag.startSpec.x + odx,
+        y: addDrag.startSpec.y + ody,
+      });
       const extras = [...(addDrag.extra0 ?? []), item];
       setDrawBalloonLobeIndex(extras.length - 1);
       updateActiveTextLayer({ extraBalloons: extras });
@@ -3318,6 +3406,63 @@ function onCropPointerMove(e: ReactPointerEvent<HTMLElement>) {
           i === tailDrag.lobeIndex ? { ...b, tail } : b,
         );
         updateActiveTextLayer({ extraBalloons: extras });
+      }
+      renderDrawBBoxOverlay();
+      return;
+    }
+    // Plain-text item drag (keim 2026-12-29): canvas
+    // delta -> spec delta through the inverse cutout
+    // rotation, as balloon lettering.
+    const tid = textItemDragRef.current;
+    if (tid && tid.pointerId === e.pointerId) {
+      if (!tid.active) {
+        const moved =
+          Math.hypot(point.x - tid.startCanvas.x, point.y - tid.startCanvas.y) /
+          (point.scale || 1);
+        if (moved <= DRAG_ARM_PX) return;
+        tid.active = true;
+        cropTapRef.current = null;
+      }
+      const data = drawLayerDataRef.current.get(drawActiveLayerRef.current);
+      const spec = data?.text;
+      if (!spec) return;
+      const m = data?.cutout?.affine;
+      const dx = point.x - tid.startCanvas.x;
+      const dy = point.y - tid.startCanvas.y;
+      let odx = dx;
+      let ody = dy;
+      if (m) {
+        const det = m.a * m.d - m.b * m.c || 1;
+        odx = (m.d * dx - m.c * dy) / det;
+        ody = (-m.b * dx + m.a * dy) / det;
+      }
+      if (tid.mode === "add") {
+        const extras = [
+          ...(tid.extra0 ?? []),
+          {
+            text: "",
+            x: Math.round(tid.startSpec.x + odx),
+            y: Math.round(tid.startSpec.y + ody),
+          },
+        ];
+        setDrawBalloonLobeIndex(extras.length - 1);
+        updateActiveTextLayer({ extraTexts: extras });
+      } else if (tid.itemIndex < 0) {
+        updateActiveTextLayer({
+          params: {
+            ...spec.params,
+            offsetX: Math.round(tid.x0 + odx),
+            offsetY: Math.round(tid.y0 + ody),
+          },
+        });
+      } else {
+        updateActiveTextLayer({
+          extraTexts: (spec.extraTexts ?? []).map((t, i) =>
+            i === tid.itemIndex
+              ? { ...t, x: Math.round(tid.x0 + odx), y: Math.round(tid.y0 + ody) }
+              : t,
+          ),
+        });
       }
       renderDrawBBoxOverlay();
       return;
@@ -3520,7 +3665,16 @@ function onCropPointerUp(e: ReactPointerEvent<HTMLElement>) {
         const spec = drawLayerDataRef.current.get(
           drawActiveLayerRef.current,
         )?.text;
-        if (spec?.balloon) {
+        if (spec?.variant === "text") {
+          const next = textItemRemoved(spec, eraseUp.lobeIndex);
+          updateActiveTextLayer({
+            rect: next.rect,
+            params: next.params,
+            extraTexts: next.extraTexts ?? [],
+          });
+          setDrawBalloonLobeIndex(-1);
+          renderDrawBBoxOverlay();
+        } else if (spec?.balloon) {
           const next = balloonLobeRemoved(spec, eraseUp.lobeIndex);
           updateActiveTextLayer({
             rect: next.rect,
@@ -3566,6 +3720,24 @@ function onCropPointerUp(e: ReactPointerEvent<HTMLElement>) {
       balloonTailDragRef.current = null;
       cropTapRef.current = null;
       release();
+      return;
+    }
+    // Plain-text item drag settle (keim 2026-12-29): a
+    // tap inside opens that text's edit; an add drag
+    // opens the new text's edit; a move drag just lands.
+    const tidUp = textItemDragRef.current;
+    if (tidUp && tidUp.pointerId === e.pointerId) {
+      textItemDragRef.current = null;
+      cropTapRef.current = null;
+      release();
+      if (!activeLayerLocked()) {
+        if (tidUp.mode === "add") {
+          if (tidUp.active) setDrawTextEditOpen(true);
+        } else if (!tidUp.active) {
+          setDrawBalloonLobeIndex(tidUp.itemIndex);
+          setDrawTextEditOpen(true);
+        }
+      }
       return;
     }
     // Balloon テキスト tool drag settle: a tap (never
@@ -3725,6 +3897,9 @@ function onCropPointerCancel(e: ReactPointerEvent<HTMLElement>) {
     }
     if (balloonAddDragRef.current?.pointerId === e.pointerId) {
       cancelBalloonAddDrag();
+    }
+    if (textItemDragRef.current?.pointerId === e.pointerId) {
+      cancelTextItemDrag();
     }
     const drag = cropDragRef.current;
     if (drag && drag.pointerId === e.pointerId) {

@@ -264,16 +264,33 @@ export function stampPlacementsBBox(
 }
 
 // One additional balloon lobe of a balloon layer (keim
-// 2026-12-28): a balloon layer can carry several balloons;
-// the primary one is DrawTextSpec.rect + balloon + params,
-// extras carry their own rect and their own lettering
-// params (absent = no lettering, shape only). Overlapping
-// lobes render as one union shape, so the outline follows
-// the merged outer contour with no line on the internal
-// boundary.
-export type BalloonItem = BalloonSpec & {
+// 2026-12-28; shared properties 2026-12-29): a balloon
+// layer can carry several balloons, and every layer
+// property (shape, balloon color, font, size, colors,
+// outline, writing mode) is shared by all of them — the
+// primary one is DrawTextSpec.rect + balloon + params,
+// extras carry only their rect, tail, lettering text and
+// lettering offset. Overlapping lobes render as one union
+// shape, so the outline follows the merged outer contour
+// with no line on the internal boundary.
+export type BalloonItem = {
   rect: DrawBBox;
-  params?: TextLayerParams;
+  tail: BalloonTail | null;
+  text?: string;
+  offsetX?: number;
+  offsetY?: number;
+};
+// One additional plain text of a text layer (keim
+// 2026-12-29): like balloons, a text layer can carry
+// several texts and every layer property is shared; an
+// extra carries only its xy anchor and its text. The
+// anchor is the lettering block origin: horizontal
+// writing x = left edge, y = block center; vertical
+// writing x = block center, y = top edge.
+export type TextItem = {
+  text: string;
+  x: number;
+  y: number;
 };
 
 export type DrawTextSpec = {
@@ -285,6 +302,9 @@ export type DrawTextSpec = {
   // Additional balloon lobes (keim 2026-12-28); absent /
   // empty = single balloon, as before.
   extraBalloons?: BalloonItem[];
+  // Additional plain texts (keim 2026-12-29, text variant
+  // only); absent / empty = single text, as before.
+  extraTexts?: TextItem[];
   // Per-kind outline (keim 2026-12-27): balloon outline line
   // (BAL) / glyph border (TXT), baked into the rendered
   // bitmap. Null = no outline.

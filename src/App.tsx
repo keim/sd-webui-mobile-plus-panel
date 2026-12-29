@@ -79,7 +79,7 @@ import {
   stampSpecOf,
   archivedStampPatternsOf,
 } from "./manga/model";
-import { balloonLobes, renderTextBitmap, textBitmapBBox, textBlockBBox } from "./manga/textRender";
+import { balloonLobes, renderTextBitmap, textBitmapBBox, textBlockBBox, textItemCount } from "./manga/textRender";
 import { loadInstalledFonts } from "./fonts";
 import type { FontView } from "./types";
 import { paintEffectLines } from "./manga/effectRender";
@@ -1946,6 +1946,7 @@ export function App() {
           rect: layer.rect,
           balloon: layer.variant === "text" ? null : layer.balloon,
           extraBalloons: layer.variant === "text" ? [] : (layer.extraBalloons ?? []),
+          extraTexts: layer.variant === "text" ? (layer.extraTexts ?? []) : [],
           outline: layer.outline ? { ...layer.outline } : null,
         }));
         const { canvas, bbox } = renderTextBitmap(spec);
@@ -2388,6 +2389,11 @@ export function App() {
                     ...(lobe.tail.base ? { base: { x: lobe.tail.base.x - origin.x, y: lobe.tail.base.y - origin.y } } : {}) }
                 : null,
             })),
+            extraTexts: spec.variant === "text"
+              ? (spec.extraTexts ?? []).map((t) => ({
+                  ...t, x: t.x - origin.x, y: t.y - origin.y,
+                }))
+              : [],
           } satisfies TextLayer);
           continue;
         }
@@ -5976,14 +5982,9 @@ export function App() {
     // frames its lettering block, and nothing in the
     // しっぽ tool. Spec points reach canvas space through
     // the cutout affine over bitmap-local coordinates.
-    if (
-      drawOpen &&
-      data?.text &&
-      data.text.variant !== "text" &&
-      data.cutout
-    ) {
+    if (drawOpen && data?.text && data.cutout) {
       const tool = useProcessStore.getState().drawBalloonTool;
-      if (!data.text.balloon && tool === "tail") return null;
+      if (data.text.variant !== "text" && !data.text.balloon && tool === "tail") return null;
       const bb = textBitmapBBox(data.text);
       const m = data.cutout.affine;
       const toCanvas = (x: number, y: number) =>
@@ -5996,7 +5997,7 @@ export function App() {
         toCanvas(r.maxX, r.maxY),
         toCanvas(r.minX, r.maxY),
       ];
-      if (tool === "text" || !data.text.balloon) {
+      if (data.text.variant === "text" || tool === "text" || !data.text.balloon) {
         return rectQuad(
           textBlockBBox(
             data.text,
@@ -6091,28 +6092,35 @@ export function App() {
     const balloonDrawQuads: LayerQuad[] | null =
       drawOpen &&
       balloonData?.text &&
-      balloonData.text.variant !== "text" &&
-      balloonData.text.balloon &&
-      balloonData.cutout
+      balloonData.cutout &&
+      (balloonData.text.variant === "text" || balloonData.text.balloon)
         ? (() => {
             const spec = balloonData.text!;
             const bb = textBitmapBBox(spec);
             const m = balloonData.cutout!.affine;
             const toCanvas = (x: number, y: number) =>
               affineApply(m, x - bb.minX, y - bb.minY);
-            return balloonLobes(spec).map((lobe) => {
-              const r = lobe.rect;
-              return [
-                toCanvas(r.minX, r.minY),
-                toCanvas(r.maxX, r.minY),
-                toCanvas(r.maxX, r.maxY),
-                toCanvas(r.minX, r.maxY),
-              ] as LayerQuad;
-            });
+            const rectQuad = (r: {
+              minX: number; minY: number; maxX: number; maxY: number;
+            }): LayerQuad => [
+              toCanvas(r.minX, r.minY),
+              toCanvas(r.maxX, r.minY),
+              toCanvas(r.maxX, r.maxY),
+              toCanvas(r.minX, r.maxY),
+            ];
+            // Plain text (keim 2026-12-29): every text
+            // block is dashed, like balloon lobes.
+            if (spec.variant === "text") {
+              return Array.from(
+                { length: textItemCount(spec) },
+                (_, i) => rectQuad(textBlockBBox(spec, i - 1)),
+              );
+            }
+            return balloonLobes(spec).map((lobe) => rectQuad(lobe.rect));
           })()
         : null;
     const quads = balloonDrawQuads
-      ? balloonTool === "text"
+      ? balloonData?.text?.variant !== "text" && balloonTool === "text"
         ? [...balloonDrawQuads, quad]
         : balloonDrawQuads
       : [quad];
@@ -6184,10 +6192,7 @@ export function App() {
     // in draw-mode plain-text transform only (keim
     // 2026-12-28): balloon draw has no layer move / scale
     // / rotate operation, so no edge / rotation handles.
-    const activeTextSpec =
-      drawLayers.find((l) => l.id === activeDrawLayerId)?.text;
-    const drawTextTransform =
-      drawOpen && activeTextSpec?.variant === "text";
+    const drawTextTransform = false;
     if (layerOpen || drawTextTransform) {
       // Rotation distance in natural px: display distance
       // divided by the display scale (kx = display/natural).
@@ -8010,6 +8015,11 @@ export function App() {
                   ...(lobe.tail.base ? { base: { x: lobe.tail.base.x - origin.x, y: lobe.tail.base.y - origin.y } } : {}) }
               : null,
           })),
+          extraTexts: spec.variant === "text"
+            ? (spec.extraTexts ?? []).map((t) => ({
+                ...t, x: t.x - origin.x, y: t.y - origin.y,
+              }))
+            : [],
           outline: spec.outline ? { ...spec.outline } : null,
         } satisfies TextLayer);
         continue;

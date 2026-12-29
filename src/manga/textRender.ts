@@ -19,41 +19,143 @@ import {
   type DrawBBox,
   type DrawTextSpec,
   type LayerQuad,
+  type TextItem,
   type TextLayerParams,
 } from "../geometry";
 
-// Every balloon lobe of the layer (keim 2026-12-28): the
-// primary (rect + balloon, lettering anchor) plus any
-// extra lobes. Empty when the layer has no balloon.
-export function balloonLobes(spec: DrawTextSpec): BalloonItem[] {
+// Every balloon lobe of the layer (keim 2026-12-28;
+// shared properties 2026-12-29): the primary (rect +
+// balloon, lettering anchor) plus any extra lobes. Shape
+// and balloon color come from the shared layer balloon
+// spec for every lobe. Empty when the layer has no
+// balloon.
+export type BalloonLobe = BalloonSpec & {
+  rect: DrawBBox;
+  text: string;
+  offsetX: number;
+  offsetY: number;
+};
+export function balloonLobes(spec: DrawTextSpec): BalloonLobe[] {
   if (spec.variant === "text" || !spec.balloon) return [];
+  const shared = { shape: spec.balloon.shape, fill: spec.balloon.fill };
   return [
-    { ...spec.balloon, rect: spec.rect, params: spec.params },
-    ...(spec.extraBalloons ?? []),
+    {
+      ...shared,
+      tail: spec.balloon.tail,
+      rect: spec.rect,
+      text: spec.params.text,
+      offsetX: spec.params.offsetX ?? 0,
+      offsetY: spec.params.offsetY ?? 0,
+    },
+    ...(spec.extraBalloons ?? []).map((b) => ({
+      ...shared,
+      tail: b.tail,
+      rect: b.rect,
+      text: b.text ?? "",
+      offsetX: b.offsetX ?? 0,
+      offsetY: b.offsetY ?? balloonInitialOffsetY(b.rect),
+    })),
   ];
 }
 
-// Lettering params of one lobe (keim 2026-12-28): index
-// -1 = primary balloon (spec.params), otherwise the
-// extraBalloons index. An extra without params has no
-// lettering yet; editing it starts from the primary
-// params with an empty string.
+// Lettering params of one lobe (keim 2026-12-28; shared
+// 2026-12-29): index -1 = primary balloon, otherwise the
+// extraBalloons index. Every property except the text
+// and its offset is the shared layer params.
 export function lobeParams(
   spec: DrawTextSpec,
   lobeIndex: number,
 ): TextLayerParams {
+  if (spec.variant === "text") {
+    // Plain text items (keim 2026-12-29): -1 = primary,
+    // otherwise the extraTexts index; shared properties,
+    // own text.
+    if (lobeIndex < 0) return spec.params;
+    const item = spec.extraTexts?.[lobeIndex];
+    return { ...spec.params, text: item?.text ?? "" };
+  }
   if (lobeIndex < 0) return spec.params;
-  const extra = spec.extraBalloons?.[lobeIndex];
-  return (
-    extra?.params ?? {
-      ...spec.params,
-      text: "",
-      offsetX: 0,
-      // Initial lettering sits 10% of the balloon height
-      // lower (keim 2026-12-29).
-      offsetY: extra ? balloonInitialOffsetY(extra.rect) : 0,
-    }
-  );
+  const lobe = balloonLobes(spec)[lobeIndex + 1];
+  if (!lobe) return spec.params;
+  return {
+    ...spec.params,
+    text: lobe.text,
+    offsetX: lobe.offsetX,
+    offsetY: lobe.offsetY,
+  };
+}
+
+// Plain-text items of a text layer (keim 2026-12-29): the
+// primary anchored to spec.rect + offset, plus extras by
+// their xy anchor. Index -1 = primary in the helpers
+// below, otherwise the extraTexts index.
+export function textAnchorOf(
+  spec: DrawTextSpec,
+  itemIndex: number,
+): { x: number; y: number } {
+  if (itemIndex >= 0) {
+    const item = spec.extraTexts?.[itemIndex];
+    if (item) return { x: item.x, y: item.y };
+  }
+  const r = spec.rect;
+  const ox = spec.params.offsetX ?? 0;
+  const oy = spec.params.offsetY ?? 0;
+  return spec.params.writingMode === "vertical-rl"
+    ? { x: (r.minX + r.maxX) / 2 + ox, y: r.minY + oy }
+    : { x: r.minX + ox, y: (r.minY + r.maxY) / 2 + oy };
+}
+export function textItemCount(spec: DrawTextSpec): number {
+  return 1 + (spec.variant === "text" ? (spec.extraTexts?.length ?? 0) : 0);
+}
+// Topmost plain-text item whose block contains a spec
+// point (keim 2026-12-29); -1 = primary, otherwise the
+// extraTexts index, null = outside every block. An empty
+// text still gets a font-size square block so it can be
+// tapped and edited.
+export function textItemIndexAt(
+  spec: DrawTextSpec,
+  p: { x: number; y: number },
+): number | null {
+  for (let i = textItemCount(spec) - 2; i >= -1; i--) {
+    const bb = textBlockBBox(spec, i);
+    if (p.x >= bb.minX && p.x <= bb.maxX && p.y >= bb.minY && p.y <= bb.maxY)
+      return i;
+  }
+  return null;
+}
+// Eraser-mode plain-text removal (keim 2026-12-29):
+// deleting an extra drops it; deleting the primary
+// promotes the first extra (its xy anchor becomes the
+// primary rect position with zero offset); deleting the
+// last text leaves an empty primary.
+export function textItemRemoved(
+  spec: DrawTextSpec,
+  itemIndex: number,
+): DrawTextSpec {
+  const extras = spec.extraTexts ?? [];
+  if (itemIndex >= 0)
+    return { ...spec, extraTexts: extras.filter((_, i) => i !== itemIndex) };
+  const [first, ...rest] = extras;
+  if (!first)
+    return { ...spec, params: { ...spec.params, text: "" }, extraTexts: [] };
+  const w = spec.rect.maxX - spec.rect.minX;
+  const h = spec.rect.maxY - spec.rect.minY;
+  const rect =
+    spec.params.writingMode === "vertical-rl"
+      ? {
+          minX: first.x - w / 2, minY: first.y,
+          maxX: first.x + w / 2, maxY: first.y + h,
+        }
+      : {
+          minX: first.x, minY: first.y - h / 2,
+          maxX: first.x + w, maxY: first.y + h / 2,
+        };
+  return {
+    ...spec,
+    rect,
+    params: { ...spec.params, text: first.text, offsetX: 0, offsetY: 0 },
+    extraTexts: rest,
+  };
 }
 
 // Topmost lobe containing a spec point (keim 2026-12-28):
@@ -93,15 +195,17 @@ export function textBitmapBBox(spec: DrawTextSpec): DrawBBox {
   let minY = r.minY - ry * over - 2;
   let maxX = r.maxX + rx * over + 2;
   let maxY = r.maxY + ry * over + 2;
-  // Every lobe's lettering (keim 2026-12-28): the primary
-  // params anchored to spec.rect, plus each extra lobe's
-  // own params anchored to its rect.
-  const letterings: { params: TextLayerParams; rect: DrawBBox }[] = [
-    { params: spec.params, rect: r },
-    ...(spec.extraBalloons ?? [])
-      .filter((b) => b.params)
-      .map((b) => ({ params: b.params!, rect: b.rect })),
-  ];
+  // Every lettering (keim 2026-12-28; shared properties
+  // 2026-12-29): balloon lobes share the layer params
+  // with their own text / offset anchored to their rect;
+  // plain-text extras anchor by xy (handled below).
+  const letterings: { params: TextLayerParams; rect: DrawBBox }[] =
+    spec.variant === "text"
+      ? [{ params: spec.params, rect: r }]
+      : balloonLobes(spec).map((lobe, i) => ({
+          params: lobeParams(spec, i - 1),
+          rect: lobe.rect,
+        }));
   for (const { params, rect: lr } of letterings) {
     const lines = params.text.split("\n");
     const advance = params.fontSize * params.lineHeight;
@@ -125,6 +229,17 @@ export function textBitmapBBox(spec: DrawTextSpec): DrawBBox {
     minY = Math.min(minY, lr.minY + (params.offsetY ?? 0) - 2);
     maxX = Math.max(maxX, lr.minX + (params.offsetX ?? 0) + blockW + 2);
     maxY = Math.max(maxY, lr.minY + (params.offsetY ?? 0) + blockH + 2);
+  }
+  // Plain-text extras (keim 2026-12-29): cover each
+  // item's block by its xy anchor.
+  if (spec.variant === "text") {
+    for (let i = 0; i < (spec.extraTexts?.length ?? 0); i++) {
+      const bb = textBlockBBox(spec, i);
+      minX = Math.min(minX, bb.minX - 2);
+      minY = Math.min(minY, bb.minY - 2);
+      maxX = Math.max(maxX, bb.maxX + 2);
+      maxY = Math.max(maxY, bb.maxY + 2);
+    }
   }
   // Outline band extent (keim 2026-12-27): outside extends
   // the full width past the shape, center half of it.
@@ -183,13 +298,33 @@ export function textBlockBBox(
   lobeIndex = -1,
 ): DrawBBox {
   const params = lobeParams(spec, lobeIndex);
+  const lines = params.text.split("\n");
+  const advance = params.fontSize * params.lineHeight;
+  const maxChars = Math.max(1, ...lines.map((l) => [...l].length));
+  if (spec.variant === "text" && lobeIndex >= 0) {
+    // Extra plain text (keim 2026-12-29): block from its
+    // xy anchor (horizontal: x left edge, y center;
+    // vertical: x center, y top edge).
+    const a = textAnchorOf(spec, lobeIndex);
+    if (params.writingMode === "vertical-rl") {
+      const blockW = lines.length * advance;
+      const blockH = maxChars * params.fontSize;
+      return {
+        minX: a.x - blockW / 2, minY: a.y,
+        maxX: a.x + blockW / 2, maxY: a.y + blockH,
+      };
+    }
+    const blockW = maxChars * params.fontSize;
+    const blockH = lines.length * advance;
+    return {
+      minX: a.x, minY: a.y - blockH / 2,
+      maxX: a.x + blockW, maxY: a.y + blockH / 2,
+    };
+  }
   const rect =
     lobeIndex < 0
       ? spec.rect
       : (spec.extraBalloons?.[lobeIndex]?.rect ?? spec.rect);
-  const lines = params.text.split("\n");
-  const advance = params.fontSize * params.lineHeight;
-  const maxChars = Math.max(1, ...lines.map((l) => [...l].length));
   const ox = params.offsetX ?? 0;
   const oy = params.offsetY ?? 0;
   if (params.writingMode === "vertical-rl") {
@@ -302,6 +437,13 @@ export function textScaleDrag(
         tail: dragTail(lobe.tail),
       };
     }),
+    // Extra plain texts follow the drag transform by
+    // their xy anchor (keim 2026-12-29).
+    extraTexts: (spec0.extraTexts ?? []).map((item) => {
+      const p0 = toCanvas(item);
+      const c = affineApply(m, p0.x, p0.y);
+      return { ...item, x: c.x, y: c.y };
+    }),
   };
   const bb1 = textBitmapBBox(spec);
   const theta = Math.atan2(live.b, live.a);
@@ -385,7 +527,7 @@ function balloonBodyPath(
 // Ellipse for the round shapes (cloud / jagged overshoot
 // ignored), rect for the rect shape.
 export function pointInBalloon(
-  lobe: BalloonItem,
+  lobe: BalloonLobe,
   p: { x: number; y: number },
 ): boolean {
   const { rect } = lobe;
@@ -407,7 +549,7 @@ export function pointInBalloon(
 // drag point, and the base length is 8% of the balloon's
 // long side. A start outside the balloon adds nothing.
 export function tailFromDrag(
-  lobe: BalloonItem,
+  lobe: BalloonLobe,
   start: { x: number; y: number },
   point: { x: number; y: number },
 ): BalloonTail | null {
@@ -428,18 +570,14 @@ export function tailFromDrag(
 // lobe (keim 2026-12-28): generation is drag-only — a
 // tap adds nothing. The drag defines the rect from start
 // to drag point, each side at least 40px (expanded in
-// the drag direction). Shape inherits the primary; the
-// lettering params and fill inherit the last-used
-// balloon settings app-wide (keim 2026-12-29, passed in
-// by the caller; the primary's values when omitted),
-// with an empty string and the initial position lowered
-// 10% of the balloon height, so the new balloon's text
-// edits independently.
+// the drag direction). Every property is shared with the
+// layer (keim 2026-12-29), so the new lobe carries only
+// its rect, an empty text, and the initial lettering
+// position lowered 10% of the balloon height.
 export function balloonItemFromPress(
-  spec: DrawTextSpec,
+  _spec: DrawTextSpec,
   start: { x: number; y: number },
   point: { x: number; y: number },
-  inherit?: { params: TextLayerParams; fill: string },
 ): BalloonItem {
   const rect: DrawBBox = {
     minX: Math.min(start.x, point.x),
@@ -456,16 +594,11 @@ export function balloonItemFromPress(
     else rect.minY = rect.maxY - 40;
   }
   return {
-    shape: spec.balloon?.shape ?? "normal",
     tail: null,
-    fill: inherit?.fill ?? spec.balloon?.fill ?? "#ffffff",
     rect,
-    params: {
-      ...(inherit?.params ?? spec.params),
-      text: "",
-      offsetX: 0,
-      offsetY: balloonInitialOffsetY(rect),
-    },
+    text: "",
+    offsetX: 0,
+    offsetY: balloonInitialOffsetY(rect),
   };
 }
 
@@ -480,16 +613,29 @@ export function balloonItemFromPress(
 function withLobe(
   spec: DrawTextSpec,
   lobeIndex: number,
-  lobe: BalloonItem,
+  lobe: BalloonLobe,
 ): DrawTextSpec {
   if (lobeIndex < 0) {
-    const { rect, params: _params, ...balloon } = lobe;
-    return { ...spec, rect, balloon };
+    return {
+      ...spec,
+      rect: lobe.rect,
+      balloon: spec.balloon
+        ? { ...spec.balloon, tail: lobe.tail }
+        : null,
+    };
   }
   return {
     ...spec,
     extraBalloons: (spec.extraBalloons ?? []).map((b, i) =>
-      i === lobeIndex ? lobe : b,
+      i === lobeIndex
+        ? {
+            rect: lobe.rect,
+            tail: lobe.tail,
+            text: lobe.text,
+            offsetX: lobe.offsetX,
+            offsetY: lobe.offsetY,
+          }
+        : b,
     ),
   };
 }
@@ -565,11 +711,10 @@ export function balloonLobeResized(
 // Eraser-mode lobe removal (keim 2026-12-28): tapping a
 // balloon in 消しゴム mode deletes that lobe. Deleting an
 // extra just drops it. Deleting the primary promotes the
-// first extra into the primary slot (its rect / shape /
-// tail / fill / lettering; an extra without lettering
-// inherits the primary params with an empty string). With
-// no extra left the layer becomes balloon-none and keeps
-// its lettering.
+// first extra into the primary slot (its rect / tail /
+// text / offset; shared properties stay). With no extra
+// left the layer becomes balloon-none and keeps its
+// lettering.
 export function balloonLobeRemoved(
   spec: DrawTextSpec,
   lobeIndex: number,
@@ -583,16 +728,15 @@ export function balloonLobeRemoved(
   }
   const [first, ...rest] = extras;
   if (!first) return { ...spec, balloon: null, extraBalloons: [] };
-  const { rect, params, ...balloon } = first;
   return {
     ...spec,
-    rect,
-    balloon,
-    params: params ?? {
+    rect: first.rect,
+    balloon: spec.balloon ? { ...spec.balloon, tail: first.tail } : null,
+    params: {
       ...spec.params,
-      text: "",
-      offsetX: 0,
-      offsetY: balloonInitialOffsetY(rect),
+      text: first.text ?? "",
+      offsetX: first.offsetX ?? 0,
+      offsetY: first.offsetY ?? balloonInitialOffsetY(first.rect),
     },
     extraBalloons: rest,
   };
@@ -667,23 +811,43 @@ function drawText(
     ? params.fontFamily
     : `"${params.fontFamily.replace(/["\\]/g, "\\$&")}"`;
   ctx.font = `${params.fontWeight} ${params.fontSize}px ${family}`;
-  const lines = text.split("\n");
-  const advance = params.fontSize * params.lineHeight;
   // 文字寄せは左寄せ固定 (keim 2026-12-28): horizontal
   // lines start at the rect's left edge; vertical columns
   // start at the top. The block itself stays centered in
   // the rect on the cross axis.
   const ox = params.offsetX ?? 0;
   const oy = params.offsetY ?? 0;
+  const anchor =
+    params.writingMode === "vertical-rl"
+      ? { x: (rect.minX + rect.maxX) / 2 + ox, y: rect.minY + oy }
+      : { x: rect.minX + ox, y: (rect.minY + rect.maxY) / 2 + oy };
+  drawTextAt(ctx, params, anchor);
+}
+
+// Lettering at an xy anchor (keim 2026-12-29): horizontal
+// x = left edge, y = block center; vertical x = block
+// center, y = top edge. Font setup is drawText's; this
+// only places the glyphs, so params must already carry
+// the shared font / color (drawText sets them before
+// delegating, extra plain texts go through drawTextItem).
+function drawTextAt(
+  ctx: CanvasRenderingContext2D,
+  params: TextLayerParams,
+  anchor: { x: number; y: number },
+): void {
+  const text = params.text;
+  if (!text) return;
+  const lines = text.split("\n");
+  const advance = params.fontSize * params.lineHeight;
   if (params.writingMode === "vertical-rl") {
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     const blockW = lines.length * advance;
-    let colX = (rect.minX + rect.maxX) / 2 + blockW / 2 - advance / 2 + ox;
+    let colX = anchor.x + blockW / 2 - advance / 2;
     for (const line of lines) {
       const chars = [...line];
       chars.forEach((ch, i) => {
-        const y = rect.minY + params.fontSize / 2 + i * params.fontSize + oy;
+        const y = anchor.y + params.fontSize / 2 + i * params.fontSize;
         ctx.fillText(ch, colX, y);
       });
       colX -= advance;
@@ -692,12 +856,28 @@ function drawText(
     ctx.textBaseline = "middle";
     ctx.textAlign = "left";
     const blockH = lines.length * advance;
-    let y = (rect.minY + rect.maxY) / 2 - blockH / 2 + advance / 2 + oy;
+    let y = anchor.y - blockH / 2 + advance / 2;
     for (const line of lines) {
-      ctx.fillText(line, rect.minX + ox, y);
+      ctx.fillText(line, anchor.x, y);
       y += advance;
     }
   }
+}
+
+// One extra plain text (keim 2026-12-29): shared params
+// with the item's own text at its xy anchor. Goes through
+// drawText on a zero-size rect at the anchor so the font
+// setup stays in one place.
+function drawTextItem(
+  ctx: CanvasRenderingContext2D,
+  spec: DrawTextSpec,
+  item: TextItem,
+): void {
+  drawText(
+    ctx,
+    { ...spec.params, text: item.text, offsetX: 0, offsetY: 0 },
+    { minX: item.x, minY: item.y, maxX: item.x, maxY: item.y },
+  );
 }
 
 // Outline band canvas from a subject canvas's alpha (same
@@ -778,9 +958,9 @@ export function renderTextBitmap(spec: DrawTextSpec): {
     ctx.translate(-bbox.minX, -bbox.minY);
     // Each lobe's lettering over the union shape (keim
     // 2026-12-28).
-    for (const lobe of balloonLobes(spec)) {
-      if (lobe.params) drawText(ctx, lobe.params, lobe.rect);
-    }
+    balloonLobes(spec).forEach((lobe, i) => {
+      drawText(ctx, lobeParams(spec, i - 1), lobe.rect);
+    });
     ctx.restore();
   } else if (spec.variant === "text" && outline) {
     const glyphCanvas = document.createElement("canvas");
@@ -790,6 +970,8 @@ export function renderTextBitmap(spec: DrawTextSpec): {
     if (gctx) {
       gctx.translate(-bbox.minX, -bbox.minY);
       drawText(gctx, spec.params, spec.rect);
+      for (const item of spec.extraTexts ?? [])
+        drawTextItem(gctx, spec, item);
     }
     if (outline.position === "outside") paintBand(glyphCanvas);
     ctx.drawImage(glyphCanvas, 0, 0);
@@ -798,6 +980,9 @@ export function renderTextBitmap(spec: DrawTextSpec): {
     ctx.save();
     ctx.translate(-bbox.minX, -bbox.minY);
     drawText(ctx, spec.params, spec.rect);
+    if (spec.variant === "text")
+      for (const item of spec.extraTexts ?? [])
+        drawTextItem(ctx, spec, item);
     ctx.restore();
   }
   return { canvas, bbox };

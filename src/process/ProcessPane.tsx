@@ -520,20 +520,49 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
   // balloon last touched in the draw tools (-1 primary).
   // Layer-panel cells keep acting on the primary.
   const activeLobeIndex =
-    isBalloonLayer && activeText?.balloon ? drawBalloonLobeIndex : -1;
+    (isBalloonLayer && activeText?.balloon) ||
+    activeText?.variant === "text"
+      ? drawBalloonLobeIndex
+      : -1;
   const activeLobeParams = activeText
     ? lobeParams(activeText, activeLobeIndex)
     : null;
+  // Shared properties (keim 2026-12-29): shared fields go
+  // to the layer params so every balloon / text follows;
+  // only text + offset stay on that lobe / item.
   const updateActiveLobeParams = (
     params: NonNullable<typeof activeLobeParams>,
   ) => {
     if (!activeText) return;
     if (activeLobeIndex < 0) {
       updateActiveTextLayer({ params });
+      return;
+    }
+    const shared = {
+      ...params,
+      text: activeText.params.text,
+      offsetX: activeText.params.offsetX,
+      offsetY: activeText.params.offsetY,
+    };
+    if (activeText.variant === "text") {
+      updateActiveTextLayer({
+        params: shared,
+        extraTexts: (activeText.extraTexts ?? []).map((t, i) =>
+          i === activeLobeIndex ? { ...t, text: params.text } : t,
+        ),
+      });
     } else {
       updateActiveTextLayer({
+        params: shared,
         extraBalloons: (activeText.extraBalloons ?? []).map((b, i) =>
-          i === activeLobeIndex ? { ...b, params } : b,
+          i === activeLobeIndex
+            ? {
+                ...b,
+                text: params.text,
+                offsetX: params.offsetX,
+                offsetY: params.offsetY,
+              }
+            : b,
         ),
       });
     }
@@ -2130,7 +2159,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                             ? "しっぽ"
                             : "フキダシ"
                         : activeText
-                          ? "伸縮回転"
+                          ? "テキスト"
                           : activeStamp
                             ? "スタンプ"
                             : drawPenTool === "line"
@@ -2215,10 +2244,9 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                   <button
                     type="button"
                     aria-label="モード"
-                    aria-pressed={isBalloonLayer ? drawBalloonEraser : !activeText && drawTool === "eraser"}
-                    disabled={!!activeText && !isBalloonLayer}
+                    aria-pressed={activeText ? drawBalloonEraser : drawTool === "eraser"}
                     onClick={() =>
-                      isBalloonLayer
+                      activeText
                         ? toggleDrawBalloonEraser()
                         : switchDrawTool(
                             drawTool === "eraser" ? drawPenTool : "eraser",
@@ -2238,7 +2266,9 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                               ? "しっぽ"
                               : "フキダシ"
                         : activeText
-                          ? "伸縮回転"
+                          ? drawBalloonEraser
+                            ? "消しゴム"
+                            : "テキスト"
                           : drawTool === "eraser"
                           ? "消しゴム"
                           : activeStamp
@@ -3418,54 +3448,6 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                                           </div>
                   </div>
                 )}
-                {layerCellPopup === "balloonTail" && activeText && (
-                  <div className="absolute z-30 border border-[var(--border)] bg-[var(--surface)]" role="group" aria-label="しっぽの選択" style={{ bottom: "11.25rem", left: 0, width: "calc(100% * 5 / 6)" }}>
-                    <div className="grid grid-cols-5">
-                      {(
-                        [
-                          ["none", "なし"],
-                          ["top", "上"],
-                          ["bottom", "下"],
-                          ["left", "左"],
-                          ["right", "右"],
-                        ] as const
-                      ).map(([value, label]) => (
-                        <button
-                          key={value}
-                          type="button"
-                          aria-label={`しっぽ${label}`}
-                          aria-pressed={value === "none" ? !activeText.balloon?.tail : false}
-                          disabled={!activeText.balloon}
-                          onClick={() => {
-                            const b = activeText.balloon;
-                            if (!b) return;
-                            const r = activeText.rect;
-                            const cx = (r.minX + r.maxX) / 2;
-                            const cy = (r.minY + r.maxY) / 2;
-                            const tail =
-                              value === "none"
-                                ? null
-                                : value === "top"
-                                  ? { x: cx, y: r.minY - 60 }
-                                  : value === "bottom"
-                                    ? { x: cx, y: r.maxY + 60 }
-                                    : value === "left"
-                                      ? { x: r.minX - 60, y: cy }
-                                      : { x: r.maxX + 60, y: cy };
-                            updateActiveTextLayer({
-                              balloon: { shape: b.shape, tail, fill: b.fill },
-                            });
-                            setLayerCellPopup(null);
-                          }}
-                          className="flex items-center justify-center px-1 py-0 text-xs font-semibold disabled:opacity-50"
-                          style={{ minHeight: "2.5rem" }}
-                        >
-                          {label}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                )}
                 {layerCellPopup === "balloonKind" && activeText && (
                   <div className="absolute z-30 border border-[var(--border)] bg-[var(--surface)]" role="group" aria-label="種類の選択" style={{ bottom: "11.25rem", left: 0, width: "calc(100% * 5 / 6)" }}>
                     <div className="grid grid-cols-5">
@@ -3720,16 +3702,10 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                         () => toggleLayerCellPopup("balloonKind"),
                         { pressed: layerCellPopup === "balloonKind" },
                       )}
-                      {layerCell(
-                        "しっぽ",
-                        activeText.balloon?.tail ? "有" : "なし",
-                        "吹き出しのしっぽ",
-                        () => toggleLayerCellPopup("balloonTail"),
-                        {
-                          pressed: layerCellPopup === "balloonTail",
-                          disabled: activeLocked || !activeText.balloon,
-                        },
-                      )}
+                      {/* しっぽ cell deleted (keim
+                          2026-12-29): the position stays
+                          blank. */}
+                      <div aria-hidden="true" />
                       {layerCell("色", "", "吹き出しの色", () => toggleLayerCellPopup("balloonColor"), {
                         pressed: layerCellPopup === "balloonColor",
                         swatch: activeText.balloon?.fill ?? "#ffffff",

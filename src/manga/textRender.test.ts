@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { balloonItemFromPress, balloonLobeMoved, balloonLobeRemoved, balloonLobeResized, balloonLobes, lobeIndexAt, lobeParams, tailFromDrag, textBitmapBBox, textBlockBBox, textScaleDrag } from "./textRender";
+import { balloonItemFromPress, balloonLobeMoved, balloonLobeRemoved, balloonLobeResized, balloonLobes, lobeIndexAt, lobeParams, tailFromDrag, textBitmapBBox, textBlockBBox, textItemIndexAt, textItemRemoved, textScaleDrag } from "./textRender";
 import {
   affineApply,
   affineCompose,
@@ -187,7 +187,7 @@ describe("multiple balloon lobes (keim 2026-12-28)", () => {
   const multi: DrawTextSpec = {
     ...base,
     extraBalloons: [
-      { shape: "normal", tail: { x: 900, y: 900 }, fill: "#ffffff",
+      { tail: { x: 900, y: 900 },
         rect: { minX: 550, minY: 400, maxX: 750, maxY: 650 } },
     ],
   };
@@ -214,12 +214,12 @@ describe("multiple balloon lobes (keim 2026-12-28)", () => {
     const back = expandStoredDocument(withLayer).pages[0]!.panels[0]!.layers[0] as typeof layer;
     expect(back.extraBalloons).toHaveLength(1);
     expect(back.extraBalloons![0]!.tail).toEqual({ x: 900, y: 900 });
-    expect(back.extraBalloons![0]!.fill).toBe("#ffffff");
+    expect(back.extraBalloons![0]!.text).toBe("");
   });
 });
 
 describe("tailFromDrag (keim 2026-12-28)", () => {
-  const lobe = { shape: "normal" as const, tail: null, fill: "#ffffff", rect: base.rect };
+  const lobe = { shape: "normal" as const, tail: null, fill: "#ffffff", rect: base.rect, text: "", offsetX: 0, offsetY: 0 };
   it("apex at 60% toward drag point, base midpoint = start, base = 8% long side", () => {
     // rect 200x300, long side 300 -> base 24. Start center
     // (500,350), drag to (700,550): apex = start + 0.6*delta.
@@ -251,9 +251,9 @@ describe("per-lobe lettering + add balloon (keim 2026-12-28)", () => {
   const multi: DrawTextSpec = {
     ...base,
     extraBalloons: [
-      { shape: "normal", tail: null, fill: "#ffffff",
+      { tail: null,
         rect: { minX: 550, minY: 400, maxX: 750, maxY: 650 },
-        params: { ...DEFAULT_BALLOON_PARAMS, text: "追加", offsetX: 10 } },
+        text: "追加", offsetX: 10, offsetY: 0 },
     ],
   };
   it("lobeIndexAt picks topmost lobe, null outside", () => {
@@ -267,8 +267,7 @@ describe("per-lobe lettering + add balloon (keim 2026-12-28)", () => {
     expect(lobeParams(multi, -1).text).toBe("セリフ");
     expect(lobeParams(multi, 0).text).toBe("追加");
     const bare: DrawTextSpec = { ...base, extraBalloons: [
-      { shape: "normal", tail: null, fill: "#ffffff",
-        rect: { minX: 0, minY: 0, maxX: 100, maxY: 100 } },
+      { tail: null, rect: { minX: 0, minY: 0, maxX: 100, maxY: 100 } },
     ] };
     expect(lobeParams(bare, 0)).toMatchObject({ text: "", fontSize: 32, offsetY: 10 });
   });
@@ -280,7 +279,7 @@ describe("per-lobe lettering + add balloon (keim 2026-12-28)", () => {
   it("drag defines rect, sides at least 40px (tap generation deleted)", () => {
     const drag = balloonItemFromPress(base, { x: 100, y: 100 }, { x: 400, y: 500 });
     expect(drag.rect).toEqual({ minX: 100, minY: 100, maxX: 400, maxY: 500 });
-    expect(drag.params).toMatchObject({ text: "", fontSize: 32, offsetX: 0, offsetY: 40 });
+    expect(drag).toMatchObject({ text: "", offsetX: 0, offsetY: 40 });
     // A short side expands to 40px in the drag direction.
     const small = balloonItemFromPress(base, { x: 100, y: 100 }, { x: 130, y: 300 });
     expect(small.rect).toEqual({ minX: 100, minY: 100, maxX: 140, maxY: 300 });
@@ -310,10 +309,10 @@ describe("per-lobe lettering + add balloon (keim 2026-12-28)", () => {
     const withLayer = { ...doc, pages: [{ ...doc.pages[0]!, panels: doc.pages[0]!.panels.map((pn, i) => i === 0 ? { ...pn, layers: [layer] } : pn) }] };
     const stripped = stripDerivableDocument(withLayer);
     const sl = stripped.pages[0]!.panels[0]!.layers[0] as typeof layer;
-    expect(sl.extraBalloons![0]!.params?.text).toBe("追加");
-    expect(sl.extraBalloons![0]!.params?.offsetX).toBe(10);
+    expect(sl.extraBalloons![0]!.text).toBe("追加");
+    expect(sl.extraBalloons![0]!.offsetX).toBe(10);
     const back = expandStoredDocument(stripped).pages[0]!.panels[0]!.layers[0] as typeof layer;
-    expect(back.extraBalloons![0]!.params?.text).toBe("追加");
+    expect(back.extraBalloons![0]!.text).toBe("追加");
   });
 });
 
@@ -323,9 +322,9 @@ describe("independent lobe move / resize (keim 2026-12-28)", () => {
     balloon: { shape: "normal", fill: "#ffffff",
       tail: { x: 700, y: 650, base: { x: 500, y: 350 }, baseWidth: 24 } },
     extraBalloons: [
-      { shape: "normal", tail: null, fill: "#ffffff",
+      { tail: null,
         rect: { minX: 550, minY: 400, maxX: 750, maxY: 650 },
-        params: { ...DEFAULT_BALLOON_PARAMS, text: "追加" } },
+        text: "追加" },
     ],
   };
   it("move translates only that lobe, tail follows", () => {
@@ -359,5 +358,70 @@ describe("independent lobe move / resize (keim 2026-12-28)", () => {
     const shrunk = balloonLobeResized(multi, 0, 0, { x: 900, y: 900 });
     expect(shrunk.extraBalloons![0]!.rect).toEqual(
       { minX: 710, minY: 610, maxX: 750, maxY: 650 });
+  });
+});
+
+describe("shared balloon properties + multiple texts (keim 2026-12-29)", () => {
+  it("every lobe shares shape / fill / lettering properties", () => {
+    const spec: DrawTextSpec = {
+      ...base,
+      params: { ...base.params, fontSize: 44, color: "#ff0000" },
+      balloon: { shape: "cloud", tail: null, fill: "#ffee00" },
+      extraBalloons: [
+        { tail: null, rect: { minX: 0, minY: 0, maxX: 100, maxY: 100 }, text: "追加" },
+      ],
+    };
+    const lobes = balloonLobes(spec);
+    expect(lobes[1]).toMatchObject({ shape: "cloud", fill: "#ffee00", text: "追加" });
+    expect(lobeParams(spec, 0)).toMatchObject({
+      text: "追加", fontSize: 44, color: "#ff0000",
+    });
+  });
+  const textSpec: DrawTextSpec = {
+    variant: "text",
+    params: { ...DEFAULT_TEXT_PARAMS, text: "主" },
+    rect: { minX: 100, minY: 100, maxX: 460, maxY: 220 },
+    balloon: null,
+    extraTexts: [{ text: "追加", x: 600, y: 500 }],
+    outline: null,
+  };
+  it("extra text block follows its xy anchor; hit test picks it", () => {
+    const bb = textBlockBBox(textSpec, 0);
+    expect(bb.minX).toBe(600);
+    expect((bb.minY + bb.maxY) / 2).toBe(500);
+    expect(textItemIndexAt(textSpec, { x: 620, y: 500 })).toBe(0);
+    expect(textItemIndexAt(textSpec, { x: 120, y: 160 })).toBe(-1);
+    expect(textItemIndexAt(textSpec, { x: 0, y: 0 })).toBeNull();
+    expect(lobeParams(textSpec, 0).text).toBe("追加");
+    expect(lobeParams(textSpec, 0).fontSize).toBe(textSpec.params.fontSize);
+    const bmp = textBitmapBBox(textSpec);
+    expect(bmp.maxX).toBeGreaterThan(600);
+    expect(bmp.maxY).toBeGreaterThan(500);
+  });
+  it("text removal promotes the first extra, last leaves empty", () => {
+    const promoted = textItemRemoved(textSpec, -1);
+    expect(promoted.params.text).toBe("追加");
+    expect(promoted.extraTexts).toEqual([]);
+    // Horizontal anchor x=600 is the left edge, y=500 center.
+    expect(promoted.rect.minX).toBe(600);
+    expect((promoted.rect.minY + promoted.rect.maxY) / 2).toBe(500);
+    const dropped = textItemRemoved(textSpec, 0);
+    expect(dropped.extraTexts).toEqual([]);
+    expect(dropped.params.text).toBe("主");
+    const empty = textItemRemoved({ ...textSpec, extraTexts: [] }, -1);
+    expect(empty.params.text).toBe("");
+  });
+  it("extra texts survive strip/expand", async () => {
+    const { stripDerivableDocument } = await import("./model");
+    const ids = (() => { let n = 0; return (k: string) => `${k}-${++n}`; })();
+    const doc = createDocument("t", ids, 0, { width: 1000, height: 1200, template: "none" });
+    const layer = {
+      ...createTextLayer(DEFAULT_TEXT_PARAMS, textSpec.rect, null, ids, "テキスト", "text"),
+      extraTexts: textSpec.extraTexts,
+    };
+    const withLayer = { ...doc, pages: [{ ...doc.pages[0]!, panels: doc.pages[0]!.panels.map((pn, i) => i === 0 ? { ...pn, layers: [layer] } : pn) }] };
+    const back = expandStoredDocument(stripDerivableDocument(withLayer))
+      .pages[0]!.panels[0]!.layers[0] as typeof layer;
+    expect(back.extraTexts).toEqual([{ text: "追加", x: 600, y: 500 }]);
   });
 });

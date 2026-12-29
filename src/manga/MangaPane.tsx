@@ -294,6 +294,7 @@ async function renderPanelCanvas(
         rect: layer.rect,
         balloon: layer.variant === "text" ? null : layer.balloon,
         extraBalloons: layer.variant === "text" ? [] : (layer.extraBalloons ?? []),
+        extraTexts: layer.variant === "text" ? (layer.extraTexts ?? []) : [],
         outline: layer.outline,
       });
       // Placement affine maps rect-local to page (keim
@@ -399,6 +400,7 @@ async function renderPageExport(
         rect: layer.rect,
         balloon: layer.variant === "text" ? null : layer.balloon,
         extraBalloons: layer.variant === "text" ? [] : (layer.extraBalloons ?? []),
+        extraTexts: layer.variant === "text" ? (layer.extraTexts ?? []) : [],
         outline: layer.outline,
       });
       // Placement affine maps rect-local to page (keim

@@ -49,6 +49,7 @@ import {
   type StampPlacement,
   type FillType,
   type DrawBBox,
+  type TextItem,
   type TextLayerParams,
   type TextLayerVariant,
   type LayerQuad,
@@ -398,7 +399,7 @@ export type ImageLayer = LayerBase & {
   tile?: boolean;
 };
 
-export type { BalloonItem, BalloonSpec, BalloonTail, DrawEffectSpec, DrawGradientSpec, DrawStampSpec, FillType, TextLayerParams, TextLayerVariant };
+export type { BalloonItem, BalloonSpec, BalloonTail, DrawEffectSpec, DrawGradientSpec, DrawStampSpec, FillType, TextItem, TextLayerParams, TextLayerVariant };
 export { DEFAULT_BALLOON_OUTLINE_EFFECT, DEFAULT_TEXT_OUTLINE_EFFECT };
 
 
@@ -447,12 +448,17 @@ export type TextLayer = LayerBase & {
   // Balloon spec; fill is the balloon color (default white,
   // keim 2026-12-27). Null = no balloon.
   balloon: BalloonSpec | null;
-  // Additional balloon lobes (keim 2026-12-28): balloons
-  // with their own rect and their own lettering params
-  // (absent params = shape only), rendered as one union
-  // with the primary so the outline follows the merged
-  // contour. Absent = single balloon.
+  // Additional balloon lobes (keim 2026-12-28; shared
+  // properties 2026-12-29): every layer property applies
+  // to all balloons; an extra carries only rect / tail /
+  // text / offset, rendered as one union with the primary
+  // so the outline follows the merged contour. Absent =
+  // single balloon.
   extraBalloons?: BalloonItem[];
+  // Additional plain texts (keim 2026-12-29, text variant
+  // only): shared layer properties, each extra carries
+  // only its xy anchor and text. Absent = single text.
+  extraTexts?: TextItem[];
   // Per-kind outline (keim 2026-12-27): for a balloon layer
   // this IS the balloon's own outline line (default outside
   // / black / 100% / 6px / threshold 128, no UI yet); for a
@@ -1274,18 +1280,21 @@ export function expandStoredDocument(doc: MangaDocument): MangaDocument {
         variant === "text"
           ? undefined
           : (filled.extraBalloons ?? []).map((b) => ({
-              ...b,
+              rect: b.rect,
               tail: b.tail ?? null,
-              fill: b.fill ?? "#ffffff",
-              ...(b.params
-                ? {
-                    params: (() => {
-                      const { align: _a, ...params } = b.params as typeof b.params & { align?: string };
-                      return params;
-                    })(),
-                  }
-                : {}),
+              text: b.text ?? "",
+              offsetX: b.offsetX ?? 0,
+              offsetY:
+                b.offsetY ?? balloonInitialOffsetY(b.rect),
             })),
+      extraTexts:
+        variant === "text"
+          ? (filled.extraTexts ?? []).map((t) => ({
+              text: t.text ?? "",
+              x: t.x ?? 0,
+              y: t.y ?? 0,
+            }))
+          : undefined,
       // Per-kind outline (keim 2026-12-27): absent = the
       // kind default (balloon outline line / text glyph
       // border); explicit null = no outline.
@@ -1392,16 +1401,16 @@ export function stripDerivableDocument(doc: MangaDocument): MangaDocument {
         for (const b of layer.extraBalloons) {
           if (b.tail == null)
             delete (b as Record<string, unknown>).tail;
-          if ((b.fill ?? "#ffffff") === "#ffffff")
-            delete (b as Record<string, unknown>).fill;
-          if (b.params) {
-            delete (b.params as Record<string, unknown>).align;
-            if (!b.params.offsetX)
-              delete (b.params as Record<string, unknown>).offsetX;
-            if (!b.params.offsetY)
-              delete (b.params as Record<string, unknown>).offsetY;
-          }
+          if (!b.text) delete (b as Record<string, unknown>).text;
+          if (!b.offsetX)
+            delete (b as Record<string, unknown>).offsetX;
+          if (
+            b.offsetY == null ||
+            b.offsetY === balloonInitialOffsetY(b.rect)
+          )
+            delete (b as Record<string, unknown>).offsetY;
         }
+      if (!layer.extraTexts?.length) delete l.extraTexts;
       if (layer.balloon == null) delete l.balloon;
       else {
         if (layer.balloon.tail == null)
