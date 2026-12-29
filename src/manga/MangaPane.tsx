@@ -371,7 +371,7 @@ function compositePad(panel: PanelGroup): number {
 // drawn at all), then pageLayers on top.
 // The archive display.jpg / thumb.jpg come from this same
 // composite, so they follow the same order.
-async function renderPageExport(
+export async function renderPageExport(
   doc: MangaDocument,
   page: MangaPage,
 ): Promise<HTMLCanvasElement> {

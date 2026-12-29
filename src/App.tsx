@@ -61,7 +61,7 @@ import {
 } from "./geometry";
 import { useProcessStore, type ToneValues } from "./process/store";
 import { ProcessPane } from "./process/ProcessPane";
-import { MangaPane, type MangaCurrentImage, type MangaImageCandidate } from "./manga/MangaPane";
+import { MangaPane, renderPageExport, type MangaCurrentImage, type MangaImageCandidate } from "./manga/MangaPane";
 import { useImageZoom, type PageViewTransfer } from "./imageZoom";
 import {
   frameBBox,
@@ -107,6 +107,7 @@ import {
   loadArchivePageFromServer,
   savePageToArchive,
 } from "./manga/serverSync";
+import { buildArchiveInfotext, embedPngText } from "./pngMeta";
 import { useProcessLogic } from "./process/logic";
 import {
   panelCompositeRef,
@@ -375,6 +376,86 @@ function DownloadButton(props: {
   );
 }
 
+
+// Archive-list download (keim 2026-12-30): full-size PNG
+// composited at page dimensions (not display.jpg). When the
+// archive carries generation data, the SD WebUI infotext is
+// reproduced into a PNG "parameters" chunk. Falls back to
+// the display.jpg download if compositing fails.
+function ArchiveDownloadButton(props: {
+  id: string;
+  fileName: string;
+  fallbackUrl?: string | null;
+  ariaLabel?: string;
+  onSettled?: () => void;
+  className?: string;
+  style?: CSSProperties;
+  children: ReactNode;
+}) {
+  const [busy, setBusy] = useState(false);
+  const queryClient = useQueryClient();
+  return (
+    <button
+      type="button"
+      disabled={busy}
+      aria-label={props.ariaLabel}
+      aria-busy={busy}
+      className={props.className}
+      style={props.style}
+      onClick={() => {
+        if (busy) return;
+        setBusy(true);
+        void (async () => {
+          try {
+            const { doc } = await loadArchivePageFromServer(props.id);
+            const page = doc.pages[0];
+            if (!page) throw new Error("no page");
+            const canvas = await renderPageExport(doc, page);
+            const blob = await new Promise<Blob | null>((resolve) =>
+              canvas.toBlob(resolve, "image/png"),
+            );
+            if (!blob) throw new Error("png encode failed");
+            let bytes = new Uint8Array(await blob.arrayBuffer());
+            const infotext = buildArchiveInfotext(
+              doc.archive,
+              canvas.width,
+              canvas.height,
+            );
+            if (infotext) bytes = embedPngText(bytes, "parameters", infotext);
+            await api.recordDownload({
+              dataBase64: bytesToBase64(bytes),
+              fileName: props.fileName,
+            }).catch(() => undefined);
+            await queryClient.invalidateQueries({ queryKey: ["downloaded"] });
+            const objectUrl = URL.createObjectURL(
+              new Blob([bytes.buffer as ArrayBuffer], { type: "image/png" }),
+            );
+            const a = document.createElement("a");
+            a.href = objectUrl;
+            a.download = props.fileName;
+            a.rel = "noopener";
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            window.setTimeout(() => URL.revokeObjectURL(objectUrl), 60000);
+          } catch {
+            if (props.fallbackUrl) {
+              await fetchBlobDownload(
+                props.fallbackUrl,
+                props.fileName.replace(/\.png$/, ".jpg"),
+              );
+            }
+          } finally {
+            setBusy(false);
+            props.onSettled?.();
+          }
+        })();
+      }}
+    >
+      {props.children}
+    </button>
+  );
+}
 
 // Badge shown at the top-left of the image that is
 // currently adopted as the img2img source (元画像) in the
@@ -15436,9 +15517,10 @@ export function App() {
                         </span>
                       </button>
                       {s.displayUrl && (
-                        <DownloadButton
-                          url={s.displayUrl}
-                          fileName={`${s.sourceKind === "page" ? "s-" : ""}${s.name}.jpg`}
+                        <ArchiveDownloadButton
+                          id={s.id}
+                          fallbackUrl={s.displayUrl}
+                          fileName={`${s.sourceKind === "page" ? "s-" : ""}${s.name}.png`}
                           ariaLabel={`アーカイブページ ${s.name} をダウンロード`}
                           onSettled={reconcileAfterDownload}
                           className="flex shrink-0 items-center justify-center border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] rounded-[var(--radius)] disabled:opacity-50"
@@ -15459,7 +15541,7 @@ export function App() {
                             <path d="M7 11l5 5 5-5" />
                             <path d="M4 20h16" />
                           </svg>
-                        </DownloadButton>
+                        </ArchiveDownloadButton>
                       )}
                     </div>
                   </li>
