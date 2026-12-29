@@ -16,14 +16,10 @@ import sample3PngUrl from "../mock/fixtures/sample-3.png";
 import sample3JpgUrl from "../mock/fixtures/sample-3.display.jpg";
 import seedDictionaryJson from "../mock/fixtures/dictionary.json";
 import stampStarPngUrl from "../mock/fixtures/stamps/star.png";
-import stampHeartPngUrl from "../mock/fixtures/stamps/heart.png";
 import stampCirclePngUrl from "../mock/fixtures/stamps/circle.png";
-import stampSquarePngUrl from "../mock/fixtures/stamps/square.png";
-import stampTrianglePngUrl from "../mock/fixtures/stamps/triangle.png";
 import stampFlowerPngUrl from "../mock/fixtures/stamps/flower.png";
 import stampNotePngUrl from "../mock/fixtures/stamps/note.png";
 import stampSparklePngUrl from "../mock/fixtures/stamps/sparkle.png";
-import stampArrowPngUrl from "../mock/fixtures/stamps/arrow.png";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 type Rec = { [key: string]: any };
@@ -159,14 +155,10 @@ const FIXTURE_URLS: Record<string, string> = {
   "sample-3.png": sample3PngUrl,
   "sample-3.display.jpg": sample3JpgUrl,
   "stamps/star.png": stampStarPngUrl,
-  "stamps/heart.png": stampHeartPngUrl,
   "stamps/circle.png": stampCirclePngUrl,
-  "stamps/square.png": stampSquarePngUrl,
-  "stamps/triangle.png": stampTrianglePngUrl,
   "stamps/flower.png": stampFlowerPngUrl,
   "stamps/note.png": stampNotePngUrl,
   "stamps/sparkle.png": stampSparklePngUrl,
-  "stamps/arrow.png": stampArrowPngUrl,
 };
 const fixtureBytes = new Map<string, Uint8Array>();
 
@@ -185,8 +177,7 @@ function copyFixtureTo(sampleFile: string, key: string) {
 // --- state ------------------------------------------------------------------
 const SAMPLES = ["sample-1", "sample-2", "sample-3"];
 const STAMP_DEFAULTS = [
-  "star", "heart", "circle", "square", "triangle",
-  "flower", "note", "sparkle", "arrow",
+  "star", "circle", "flower", "note", "sparkle",
 ];
 const MODEL_STEPS: Record<string, number> = {
   "Template A": 20,

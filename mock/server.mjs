@@ -120,8 +120,7 @@ const seedDictionary = JSON.parse(
 );
 const SAMPLES = ["sample-1", "sample-2", "sample-3"];
 const STAMP_DEFAULTS = [
-  "star", "heart", "circle", "square", "triangle",
-  "flower", "note", "sparkle", "arrow",
+  "star", "circle", "flower", "note", "sparkle",
 ];
 
 // --- state ---------------------------------------------------------------
