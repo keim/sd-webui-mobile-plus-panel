@@ -1125,6 +1125,11 @@ const ACTIONS = {
     if (!srcJob && !srcUpload) {
       return { ok: false, jobId: null, error: "加工元の画像が見つかりません。" };
     }
+    // drawingFull carries the current logical size (outpaint
+    // expands it); the registered job takes that size, not
+    // the source size (keim 2026-12-30).
+    const fullSize = args.drawingFull && drawing
+      ? imageSizeFromBase64(args.drawing) : null;
     const id = state.nextJobId++;
     const sample = SAMPLES[id % SAMPLES.length];
     const job = {
@@ -1135,7 +1140,7 @@ const ACTIONS = {
       negativePrompt: srcJob?.negativePrompt ?? srcUpload?.negativePrompt,
       generationPrompt: srcJob?.generationPrompt,
       extraNegativePrompt: srcJob?.extraNegativePrompt,
-      width: srcJob?.width ?? srcUpload?.width ?? 768, height: srcJob?.height ?? srcUpload?.height ?? 1024,
+      width: fullSize?.w ?? srcJob?.width ?? srcUpload?.width ?? 768, height: fullSize?.h ?? srcJob?.height ?? srcUpload?.height ?? 1024,
       seedMode: srcJob?.seedMode ?? "random",
       seedInput: srcJob?.seedInput ?? null,
       steps: srcJob?.steps ?? srcUpload?.steps,
