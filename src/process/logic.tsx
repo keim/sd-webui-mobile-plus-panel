@@ -35,6 +35,7 @@ import {
   translateQuad,
   type AffineMatrix,
   DRAG_HIT_HALF_PX,
+  VERTEX_INWARD_HIT_PX,
   VERTEX_OUTWARD_HIT_PX,
   outwardCornerHit,
   DRAG_ARM_PX,
@@ -2548,10 +2549,12 @@ function textSpecToCanvas(point: { x: number; y: number }) {
   return affineApply(m, point.x - bb.minX, point.y - bb.minY);
 }
 
-// Balloon vertex resize grab (keim trial 2026-12-29):
-// shared by the フキダシ and テキスト tools. The hit zone
-// reaches VERTEX_OUTWARD_HIT_PX display px outward of the
-// lobe bbox corner (usual half-zone inward), topmost lobe
+// Balloon vertex resize grab (keim trial 2026-12-29,
+// inward reach 0 since 2026-12-30): shared by the
+// フキダシ and テキスト tools. The hit zone reaches
+// VERTEX_OUTWARD_HIT_PX display px outward of the lobe
+// bbox corner and VERTEX_INWARD_HIT_PX (0) inward, so a
+// press inside the bbox never resizes. Topmost lobe
 // first on ties, nearest vertex wins.
 function balloonVertexAt(
   spec: DrawTextSpec,
@@ -2574,7 +2577,7 @@ function balloonVertexAt(
       corners as LayerQuad,
       point,
       VERTEX_OUTWARD_HIT_PX * scale,
-      DRAG_HIT_HALF_PX * scale,
+      VERTEX_INWARD_HIT_PX * scale,
     );
     if (hit && hit.dist < bestDist) {
       bestDist = hit.dist;
@@ -2888,7 +2891,8 @@ function onCropPointerDown(e: ReactPointerEvent<HTMLElement>) {
         // inside / outside: vertices sit on the rect
         // corners, where the balloon body itself is often
         // transparent. The zone reaches 40 display px
-        // outward of the corner (keim trial 2026-12-29).
+        // outward of the corner and 0px inward (keim
+        // 2026-12-29 trial, inward removed 2026-12-30).
         cropTapRef.current = null;
         if (!activeLayerLocked() && startSpec) {
           const vertex = balloonVertexAt(balloonSpec, point);

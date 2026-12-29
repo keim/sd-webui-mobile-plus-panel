@@ -680,11 +680,13 @@ export const DRAG_ARM_PX = 12;
 // handle's hit zone plus its own, with margin.
 export const ROT_HANDLE_DIST_PX = DRAG_HIT_HALF_PX * 2 + 8;
 // Balloon フキダシ / テキスト tool vertex resize hit zone
-// (keim trial 2026-12-29): from the vertex center the zone
-// reaches 40 display px OUTWARD of the bbox (the usual
-// DRAG_HIT_HALF_PX inward reach is kept), so the resize
-// grab is easy to catch from outside the balloon.
+// (keim trial 2026-12-29, inward reach removed
+// 2026-12-30): from the vertex the zone reaches 40
+// display px OUTWARD of the bbox and 0px inward — at
+// balloon sizes an inward reach eats the move / edit
+// area, so the resize grab is caught from outside only.
 export const VERTEX_OUTWARD_HIT_PX = 40;
+export const VERTEX_INWARD_HIT_PX = 0;
 
 // Outward-extended corner hit test for a quad (TL, TR,
 // BR, BL): along both edge directions the press may sit

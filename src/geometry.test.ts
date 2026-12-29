@@ -28,7 +28,7 @@ import {
   DEFAULT_IMAGE_SPEC,
   outwardCornerHit,
   VERTEX_OUTWARD_HIT_PX,
-  DRAG_HIT_HALF_PX,
+  VERTEX_INWARD_HIT_PX,
 } from "./geometry";
 
 describe("quad basics", () => {
@@ -203,23 +203,32 @@ describe("image layer (keim 2026-12-26)", () => {
   });
 });
 
-describe("outward vertex hit (keim trial 2026-12-29)", () => {
+describe("outward vertex hit (keim trial 2026-12-29, inward 0 since 2026-12-30)", () => {
   const q = quadFromBBox({ minX: 100, minY: 100, maxX: 300, maxY: 260 });
   const hit = (x: number, y: number) =>
-    outwardCornerHit(q, { x, y }, VERTEX_OUTWARD_HIT_PX, DRAG_HIT_HALF_PX);
-  it("reaches 40px outside the corner, 20px inside", () => {
+    outwardCornerHit(q, { x, y }, VERTEX_OUTWARD_HIT_PX, VERTEX_INWARD_HIT_PX);
+  it("reaches 40px outside the corner, 0px inside", () => {
+    expect(VERTEX_INWARD_HIT_PX).toBe(0);
     // SE corner (300,260): 39px outside both axes hits.
     expect(hit(339, 299)?.corner).toBe(2);
     expect(hit(340, 300)?.corner).toBe(2);
+    // On the corner / on the outward edge extension hits.
+    expect(hit(300, 260)?.corner).toBe(2);
+    expect(hit(300, 290)?.corner).toBe(2);
+    expect(hit(330, 260)?.corner).toBe(2);
     // 41px outside misses.
     expect(hit(341, 260)).toBeNull();
     expect(hit(300, 301)).toBeNull();
-    // Inside reach is the usual half zone.
-    expect(hit(281, 241)?.corner).toBe(2);
-    expect(hit(279, 260)).toBeNull();
+    // Any inward component misses, however small: a press
+    // inside the bbox never resizes.
+    expect(hit(299, 260)).toBeNull();
+    expect(hit(300, 259)).toBeNull();
+    expect(hit(290, 250)).toBeNull();
+    expect(hit(281, 241)).toBeNull();
     // NW corner outward is up-left.
     expect(hit(61, 61)?.corner).toBe(0);
     expect(hit(59, 100)).toBeNull();
+    expect(hit(101, 100)).toBeNull();
   });
   it("follows rotation (outward is edge-relative)", () => {
     const rq = rotateQuad(q, { x: 200, y: 180 }, Math.PI / 2);
@@ -227,6 +236,6 @@ describe("outward vertex hit (keim trial 2026-12-29)", () => {
     // further along its outward diagonal still hits it.
     const c = rq[2] as { x: number; y: number };
     const out = { x: c.x + (c.x - 200) * 0.2, y: c.y + (c.y - 180) * 0.2 };
-    expect(outwardCornerHit(rq, out, 40, 20)?.corner).toBe(2);
+    expect(outwardCornerHit(rq, out, 40, 0)?.corner).toBe(2);
   });
 });
