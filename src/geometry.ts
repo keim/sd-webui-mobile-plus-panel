@@ -730,6 +730,43 @@ export function outwardCornerHit(
   return best;
 }
 
+// The hit zone of one corner as a polygon (keim
+// 2026-12-30: visualize the drag point's hit area as
+// the drag-point rectangle itself): the corner plus
+// tolOut along both outward edge directions and tolIn
+// along both inward ones. Exactly the region
+// outwardCornerHit accepts for that corner, in the
+// same units as the quad points.
+export function outwardCornerHitZone(
+  quad: LayerQuad,
+  corner: number,
+  tolOut: number,
+  tolIn: number,
+): QuadPoint[] {
+  const c = quad[corner] as QuadPoint;
+  const next = quad[(corner + 1) % 4] as QuadPoint;
+  const prev = quad[(corner + 3) % 4] as QuadPoint;
+  const unit = (to: QuadPoint) => {
+    const dx = to.x - c.x;
+    const dy = to.y - c.y;
+    const len = Math.hypot(dx, dy) || 1;
+    return { x: dx / len, y: dy / len };
+  };
+  const u = unit(next);
+  const v = unit(prev);
+  const at = (a: number, b: number) => ({
+    x: c.x + u.x * a + v.x * b,
+    y: c.y + u.y * a + v.y * b,
+  });
+  // a / b run -tolOut (outward) .. tolIn (inward).
+  return [
+    at(-tolOut, -tolOut),
+    at(tolIn, -tolOut),
+    at(tolIn, tolIn),
+    at(-tolOut, tolIn),
+  ];
+}
+
 export function affineIdentity(): AffineMatrix {
   return { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
 }

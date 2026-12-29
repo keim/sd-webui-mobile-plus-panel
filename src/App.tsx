@@ -43,6 +43,9 @@ import {
   quadFromBBox,
   type AffineMatrix,
   ROT_HANDLE_DIST_PX,
+  VERTEX_OUTWARD_HIT_PX,
+  VERTEX_INWARD_HIT_PX,
+  outwardCornerHitZone,
   affineCompose,
   affineInvert,
   affineApply,
@@ -6095,6 +6098,7 @@ export function App() {
       drawActiveLayerRef.current,
     );
     const balloonTool = useProcessStore.getState().drawBalloonTool;
+    const drawEraserMode = useProcessStore.getState().drawTool === "eraser";
     const balloonDrawQuads: LayerQuad[] | null =
       drawOpen &&
       balloonData?.text &&
@@ -6178,6 +6182,41 @@ export function App() {
     // lobe's bbox vertices (the resize grabs). The しっぽ
     // tool shows
     // no vertex squares, only a square at each tail tip.
+    // Hit-zone rectangles (keim 2026-12-30): in the
+    // フキダシ / テキスト tools each lobe vertex's
+    // actual hit area (40 display px outward, 0 inward)
+    // is drawn as the drag-point rectangle itself, so
+    // the grabbable area is visible. Screen-space quad
+    // points, so the tol is already in display px.
+    if (
+      balloonDrawQuads &&
+      balloonData?.text?.variant !== "text" &&
+      balloonTool !== "tail" &&
+      !drawEraserMode
+    ) {
+      ctx.fillStyle = "rgba(220, 38, 38, 0.18)";
+      ctx.strokeStyle = "rgba(220, 38, 38, 0.9)";
+      ctx.lineWidth = 1;
+      for (const q of balloonDrawQuads) {
+        const pts = q.map(toScreen) as LayerQuad;
+        for (let i = 0; i < 4; i++) {
+          const zone = outwardCornerHitZone(
+            pts,
+            i,
+            VERTEX_OUTWARD_HIT_PX,
+            VERTEX_INWARD_HIT_PX,
+          );
+          ctx.beginPath();
+          zone.forEach((pt, j) => {
+            if (j === 0) ctx.moveTo(pt.x, pt.y);
+            else ctx.lineTo(pt.x, pt.y);
+          });
+          ctx.closePath();
+          ctx.fill();
+          ctx.stroke();
+        }
+      }
+    }
     const balloonTailTool = !!balloonDrawQuads && balloonTool === "tail";
     if (!balloonTailTool) {
       for (const pts of ptsList)

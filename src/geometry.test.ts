@@ -27,6 +27,7 @@ import {
   imageSpecOf,
   DEFAULT_IMAGE_SPEC,
   outwardCornerHit,
+  outwardCornerHitZone,
   VERTEX_OUTWARD_HIT_PX,
   VERTEX_INWARD_HIT_PX,
 } from "./geometry";
@@ -229,6 +230,23 @@ describe("outward vertex hit (keim trial 2026-12-29, inward 0 since 2026-12-30)"
     expect(hit(61, 61)?.corner).toBe(0);
     expect(hit(59, 100)).toBeNull();
     expect(hit(101, 100)).toBeNull();
+  });
+  it("hit zone polygon is the 40px outward square", () => {
+    // SE corner (300,260): zone spans x 300..340,
+    // y 260..300 exactly (outward 40, inward 0).
+    const zone = outwardCornerHitZone(q, 2, 40, 0);
+    const xs = zone.map((p) => p.x);
+    const ys = zone.map((p) => p.y);
+    expect(Math.min(...xs)).toBe(300);
+    expect(Math.max(...xs)).toBe(340);
+    expect(Math.min(...ys)).toBe(260);
+    expect(Math.max(...ys)).toBe(300);
+    // NW corner zone extends up-left from (100,100).
+    const nw = outwardCornerHitZone(q, 0, 40, 0);
+    expect(Math.min(...nw.map((p) => p.x))).toBe(60);
+    expect(Math.max(...nw.map((p) => p.x))).toBe(100);
+    expect(Math.min(...nw.map((p) => p.y))).toBe(60);
+    expect(Math.max(...nw.map((p) => p.y))).toBe(100);
   });
   it("follows rotation (outward is edge-relative)", () => {
     const rq = rotateQuad(q, { x: 200, y: 180 }, Math.PI / 2);
