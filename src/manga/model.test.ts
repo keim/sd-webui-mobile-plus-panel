@@ -9,6 +9,10 @@ import {
   placeEditLayersInPanel,
   editLayersForNewPanel,
   placeBalloonLayerInPanel,
+  initialBalloonLettering,
+  initialTextLettering,
+  recordLastBalloonSettings,
+  recordLastTextSettings,
   duplicateLayer,
   coverAffine,
   createDocument,
@@ -1669,6 +1673,58 @@ describe("object insertion balloon placement (keim 2026-12-27)", () => {
         createTextLayer({ ...DEFAULT_BALLOON_PARAMS }, { minX: 0, minY: 0, maxX: 10, maxY: 10 }, null, seqIds())),
     };
     expect(placeBalloonLayerInPanel(full, 100, 100, seqIds())).toBeNull();
+  });
+});
+
+describe("last-used lettering settings (keim 2026-12-29)", () => {
+  it("initial balloon text is lowered 10% of the height; settings carry over via localStorage", () => {
+    const store = new Map<string, string>();
+    const g = globalThis as Record<string, unknown>;
+    const prevWindow = g.window;
+    g.window = {
+      localStorage: {
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => store.set(k, v),
+      },
+    };
+    try {
+      const rect = { minX: 0, minY: 0, maxX: 236, maxY: 356 };
+      const first = initialBalloonLettering(rect, "セリフ");
+      expect(first.params).toMatchObject({ fontSize: 32, offsetY: 36 });
+      expect(first.fill).toBe("#ffffff");
+      recordLastBalloonSettings({
+        fontFamily: "851マカポップ",
+        fontSize: 44,
+        color: "#112233",
+        fill: "#ffeecc",
+        outline: { ...first.outline, width: 12, color: "#445566" },
+      });
+      const next = initialBalloonLettering(rect, "");
+      expect(next.params).toMatchObject({
+        fontFamily: "851マカポップ",
+        fontSize: 44,
+        color: "#112233",
+        offsetY: 36,
+      });
+      expect(next.fill).toBe("#ffeecc");
+      expect(next.outline).toMatchObject({ width: 12, color: "#445566" });
+      // Text settings are a separate previous value.
+      expect(initialTextLettering("テキスト").params.fontSize).toBe(60);
+      recordLastTextSettings({
+        fontFamily: "851マカポップ",
+        fontSize: 96,
+        color: "#778899",
+        outline: { ...initialTextLettering("").outline, width: 0, enabled: false },
+      });
+      const text = initialTextLettering("テキスト");
+      expect(text.params).toMatchObject({ fontSize: 96, color: "#778899" });
+      expect(text.outline).toMatchObject({ width: 0, enabled: false });
+      // Balloon previous value is untouched by the text one.
+      expect(initialBalloonLettering(rect, "").params.fontSize).toBe(44);
+    } finally {
+      if (prevWindow === undefined) delete g.window;
+      else g.window = prevWindow;
+    }
   });
 });
 

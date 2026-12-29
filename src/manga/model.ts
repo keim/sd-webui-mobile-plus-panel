@@ -34,6 +34,7 @@
 // future version 1 is decided then. No code here converts
 // or repairs documents written by older specs.
 import {
+  balloonInitialOffsetY,
   DRAW_LAYER_MAX,
   pointInQuad,
   quadBBox,
@@ -945,6 +946,170 @@ export const DEFAULT_TEXT_PARAMS: TextLayerParams = {
   writingMode: "horizontal-tb",
 };
 
+// Last-used lettering settings (keim 2026-12-29): the
+// balloon font / font size / colors / outline and the
+// plain-text font size / colors / outline always carry
+// over from the previous setting, shared app-wide across
+// pages and layers. Stored in localStorage (same route
+// as the new-page settings memory); balloon and text keep
+// separate previous values. The plain-text font family
+// carries over too (judgment: the text layer has the
+// same font cell, so only its size/color/outline carrying
+// over would leave the font resetting alone). Writing
+// mode and balloon shape are not part of the carry-over.
+export type LastBalloonSettings = {
+  fontFamily: string;
+  fontSize: number;
+  color: string;
+  fill: string;
+  outline: LayerOutlineEffect;
+};
+export type LastTextSettings = {
+  fontFamily: string;
+  fontSize: number;
+  color: string;
+  outline: LayerOutlineEffect;
+};
+const LAST_TEXT_SETTINGS_KEY = "mobile-plus-text-last-settings";
+type LastTextSettingsStore = {
+  balloon?: Partial<LastBalloonSettings>;
+  text?: Partial<LastTextSettings>;
+};
+function loadLastTextSettings(): LastTextSettingsStore {
+  try {
+    if (typeof window === "undefined") return {};
+    const raw = window.localStorage.getItem(LAST_TEXT_SETTINGS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as LastTextSettingsStore;
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+function saveLastTextSettings(store: LastTextSettingsStore): void {
+  try {
+    if (typeof window === "undefined") return;
+    window.localStorage.setItem(
+      LAST_TEXT_SETTINGS_KEY,
+      JSON.stringify(store),
+    );
+  } catch {
+    // Storage unavailable: settings simply do not persist.
+  }
+}
+function validOutline(
+  value: Partial<LayerOutlineEffect> | undefined,
+  fallback: LayerOutlineEffect,
+): LayerOutlineEffect {
+  if (!value || typeof value !== "object") return { ...fallback };
+  return {
+    enabled: typeof value.enabled === "boolean" ? value.enabled : fallback.enabled,
+    position:
+      value.position === "outside" ||
+      value.position === "inside" ||
+      value.position === "center"
+        ? value.position
+        : fallback.position,
+    width:
+      typeof value.width === "number" && Number.isFinite(value.width)
+        ? value.width
+        : fallback.width,
+    color: typeof value.color === "string" ? value.color : fallback.color,
+    opacity:
+      typeof value.opacity === "number" && Number.isFinite(value.opacity)
+        ? value.opacity
+        : fallback.opacity,
+    threshold:
+      typeof value.threshold === "number" && Number.isFinite(value.threshold)
+        ? value.threshold
+        : fallback.threshold,
+  };
+}
+export function lastBalloonSettings(): LastBalloonSettings {
+  const saved = loadLastTextSettings().balloon;
+  return {
+    fontFamily:
+      typeof saved?.fontFamily === "string"
+        ? saved.fontFamily
+        : DEFAULT_BALLOON_PARAMS.fontFamily,
+    fontSize:
+      typeof saved?.fontSize === "number" && Number.isFinite(saved.fontSize)
+        ? saved.fontSize
+        : DEFAULT_BALLOON_PARAMS.fontSize,
+    color:
+      typeof saved?.color === "string"
+        ? saved.color
+        : DEFAULT_BALLOON_PARAMS.color,
+    fill: typeof saved?.fill === "string" ? saved.fill : "#ffffff",
+    outline: validOutline(saved?.outline, DEFAULT_BALLOON_OUTLINE_EFFECT),
+  };
+}
+export function lastTextSettings(): LastTextSettings {
+  const saved = loadLastTextSettings().text;
+  return {
+    fontFamily:
+      typeof saved?.fontFamily === "string"
+        ? saved.fontFamily
+        : DEFAULT_TEXT_PARAMS.fontFamily,
+    fontSize:
+      typeof saved?.fontSize === "number" && Number.isFinite(saved.fontSize)
+        ? saved.fontSize
+        : DEFAULT_TEXT_PARAMS.fontSize,
+    color:
+      typeof saved?.color === "string"
+        ? saved.color
+        : DEFAULT_TEXT_PARAMS.color,
+    outline: validOutline(saved?.outline, DEFAULT_TEXT_OUTLINE_EFFECT),
+  };
+}
+export function recordLastBalloonSettings(settings: LastBalloonSettings): void {
+  const store = loadLastTextSettings();
+  store.balloon = { ...settings, outline: { ...settings.outline } };
+  saveLastTextSettings(store);
+}
+export function recordLastTextSettings(settings: LastTextSettings): void {
+  const store = loadLastTextSettings();
+  store.text = { ...settings, outline: { ...settings.outline } };
+  saveLastTextSettings(store);
+}
+// Initial lettering for a newly created balloon: last-used
+// settings, with the text lowered 10% of the balloon
+// height (keim 2026-12-29).
+export function initialBalloonLettering(
+  rect: DrawBBox,
+  text: string,
+): { params: TextLayerParams; fill: string; outline: LayerOutlineEffect } {
+  const last = lastBalloonSettings();
+  return {
+    params: {
+      ...DEFAULT_BALLOON_PARAMS,
+      text,
+      fontFamily: last.fontFamily,
+      fontSize: last.fontSize,
+      color: last.color,
+      offsetX: 0,
+      offsetY: balloonInitialOffsetY(rect),
+    },
+    fill: last.fill,
+    outline: { ...last.outline },
+  };
+}
+export function initialTextLettering(
+  text: string,
+): { params: TextLayerParams; outline: LayerOutlineEffect } {
+  const last = lastTextSettings();
+  return {
+    params: {
+      ...DEFAULT_TEXT_PARAMS,
+      text,
+      fontFamily: last.fontFamily,
+      fontSize: last.fontSize,
+      color: last.color,
+    },
+    outline: { ...last.outline },
+  };
+}
+
 export function createTextLayer(
   params: TextLayerParams,
   rect: DrawBBox,
@@ -1007,11 +1172,16 @@ export function placeBalloonLayerInPanel(
   if (bb.maxY - bb.minY >= h) {
     minY = Math.min(Math.max(minY, bb.minY), bb.maxY - h);
   }
+  const rect = { minX, minY, maxX: minX + w, maxY: minY + h };
+  const initial = initialBalloonLettering(rect, "");
   const layer = createTextLayer(
-    { ...DEFAULT_BALLOON_PARAMS, text: "" },
-    { minX, minY, maxX: minX + w, maxY: minY + h },
-    { shape: "normal", tail: null, fill: "#ffffff" },
+    initial.params,
+    rect,
+    { shape: "normal", tail: null, fill: initial.fill },
     idGen,
+    "吹き出し",
+    "balloon",
+    initial.outline,
   );
   return {
     panel: {

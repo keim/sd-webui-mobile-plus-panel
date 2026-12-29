@@ -270,7 +270,7 @@ describe("per-lobe lettering + add balloon (keim 2026-12-28)", () => {
       { shape: "normal", tail: null, fill: "#ffffff",
         rect: { minX: 0, minY: 0, maxX: 100, maxY: 100 } },
     ] };
-    expect(lobeParams(bare, 0)).toMatchObject({ text: "", fontSize: 32 });
+    expect(lobeParams(bare, 0)).toMatchObject({ text: "", fontSize: 32, offsetY: 10 });
   });
   it("textBlockBBox follows the lobe rect + offset", () => {
     const tb = textBlockBBox(multi, 0);
@@ -280,7 +280,7 @@ describe("per-lobe lettering + add balloon (keim 2026-12-28)", () => {
   it("drag defines rect, sides at least 40px (tap generation deleted)", () => {
     const drag = balloonItemFromPress(base, { x: 100, y: 100 }, { x: 400, y: 500 });
     expect(drag.rect).toEqual({ minX: 100, minY: 100, maxX: 400, maxY: 500 });
-    expect(drag.params).toMatchObject({ text: "", fontSize: 32, offsetX: 0 });
+    expect(drag.params).toMatchObject({ text: "", fontSize: 32, offsetX: 0, offsetY: 40 });
     // A short side expands to 40px in the drag direction.
     const small = balloonItemFromPress(base, { x: 100, y: 100 }, { x: 130, y: 300 });
     expect(small.rect).toEqual({ minX: 100, minY: 100, maxX: 140, maxY: 300 });

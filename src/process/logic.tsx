@@ -102,7 +102,13 @@ import {
 } from "../manga/stampRender";
 import { coverAffine, DEFAULT_EFFECT_SPEC } from "../manga/model";
 import type { ImageCandidate } from "../ImageCandidateGrid";
-import { DEFAULT_BALLOON_PARAMS, DEFAULT_TEXT_PARAMS } from "../manga/model";
+import {
+  initialBalloonLettering,
+  initialTextLettering,
+  lastBalloonSettings,
+  recordLastBalloonSettings,
+  recordLastTextSettings,
+} from "../manga/model";
 import type { DrawEffectSpec, DrawGradientSpec, DrawTextSpec, TextLayerVariant } from "../geometry";
 import type { StampPatternView } from "../types";
 import {
@@ -734,27 +740,35 @@ function addTextDrawLayer(variant: TextLayerVariant = "balloon") {
     : null;
   const cx = bb ? (bb.minX + bb.maxX) / 2 : 400;
   const cy = bb ? (bb.minY + bb.maxY) / 2 : 400;
+  // New lettering layers start from the last-used
+  // settings shared app-wide (keim 2026-12-29); a new
+  // balloon's text also starts lowered 10% of its height.
+  const balloonRect = {
+    minX: cx - 118,
+    minY: cy - 178,
+    maxX: cx + 118,
+    maxY: cy + 178,
+  };
+  const initialBalloon = initialBalloonLettering(balloonRect, "セリフ");
+  const initialText = initialTextLettering("テキスト");
   const spec: DrawTextSpec =
     variant === "text"
       ? {
           variant,
-          // Plain text layer (keim 2026-12-25): horizontal
-          // 60px default, no background, glyph border.
-          params: { ...DEFAULT_TEXT_PARAMS, text: "テキスト" },
+          // Plain text layer (keim 2026-12-25): horizontal,
+          // no background, glyph border.
+          params: initialText.params,
           rect: { minX: cx - 180, minY: cy - 60, maxX: cx + 180, maxY: cy + 60 },
           balloon: null,
-          outline: { ...DEFAULT_TEXT_OUTLINE_EFFECT },
+          outline: initialText.outline,
         }
       : {
           variant,
-          // Balloon layer (keim 2026-12-25): vertical 32px.
-          params: { ...DEFAULT_BALLOON_PARAMS, text: "セリフ" },
-          rect: { minX: cx - 118, minY: cy - 178, maxX: cx + 118, maxY: cy + 178 },
-          // Balloon color default white; outline line
-          // default outside / black / 100% / 6px (keim
-          // 2026-12-27).
-          balloon: { shape: "normal", tail: null, fill: "#ffffff" },
-          outline: { ...DEFAULT_BALLOON_OUTLINE_EFFECT },
+          // Balloon layer (keim 2026-12-25): vertical.
+          params: initialBalloon.params,
+          rect: balloonRect,
+          balloon: { shape: "normal", tail: null, fill: initialBalloon.fill },
+          outline: initialBalloon.outline,
         };
   drawLayerDataRef.current.set(id, {
     name: variant === "text" ? "テキスト" : "吹き出し",
@@ -783,8 +797,75 @@ function updateActiveTextLayer(patch: Partial<DrawTextSpec>) {
   const id = drawActiveLayerRef.current;
   const data = drawLayerDataRef.current.get(id);
   if (!data?.text || data.locked) return;
-  const spec: DrawTextSpec = { ...data.text, ...patch };
+  const prev = data.text;
+  const spec: DrawTextSpec = { ...prev, ...patch };
   if (spec.variant === "text") spec.balloon = null;
+  // Last-used lettering settings (keim 2026-12-29): when
+  // a font / size / color / outline setting actually
+  // changes, that whole setting set becomes the previous
+  // value the next new balloon / text layer inherits,
+  // shared app-wide. Text edits, offset drags, tails and
+  // shape changes do not touch the stored settings, so
+  // merely editing an old layer never overwrites them.
+  const outlineChanged =
+    JSON.stringify(prev.outline ?? null) !==
+    JSON.stringify(spec.outline ?? null);
+  if (spec.variant === "text") {
+    if (
+      prev.params.fontFamily !== spec.params.fontFamily ||
+      prev.params.fontSize !== spec.params.fontSize ||
+      prev.params.color !== spec.params.color ||
+      outlineChanged
+    ) {
+      recordLastTextSettings({
+        fontFamily: spec.params.fontFamily,
+        fontSize: spec.params.fontSize,
+        color: spec.params.color,
+        outline: spec.outline ?? { ...DEFAULT_TEXT_OUTLINE_EFFECT },
+      });
+    }
+  } else {
+    // The changed lobe (primary or one extra) supplies
+    // the lettering values; the outline is layer-common.
+    let changedParams: DrawTextSpec["params"] | null = null;
+    let changedFill: string | null = null;
+    if (
+      prev.params.fontFamily !== spec.params.fontFamily ||
+      prev.params.fontSize !== spec.params.fontSize ||
+      prev.params.color !== spec.params.color
+    ) {
+      changedParams = spec.params;
+    }
+    if ((prev.balloon?.fill ?? null) !== (spec.balloon?.fill ?? null)) {
+      changedFill = spec.balloon?.fill ?? null;
+    }
+    const prevExtras = prev.extraBalloons ?? [];
+    (spec.extraBalloons ?? []).forEach((extra, i) => {
+      const before = prevExtras[i];
+      if (!before || !extra.params) return;
+      if (
+        before.params?.fontFamily !== extra.params.fontFamily ||
+        before.params?.fontSize !== extra.params.fontSize ||
+        before.params?.color !== extra.params.color
+      ) {
+        changedParams = extra.params;
+        changedFill = extra.fill;
+      } else if (before.fill !== extra.fill) {
+        changedFill = extra.fill;
+        changedParams = extra.params;
+      }
+    });
+    if (changedParams || changedFill != null || outlineChanged) {
+      const params = changedParams ?? spec.params;
+      recordLastBalloonSettings({
+        fontFamily: params.fontFamily,
+        fontSize: params.fontSize,
+        color: params.color,
+        fill: changedFill ?? spec.balloon?.fill ?? "#ffffff",
+        outline: spec.outline ?? { ...DEFAULT_BALLOON_OUTLINE_EFFECT },
+      });
+    }
+  }
   installTextBitmap(id, spec);
   markProcessModified();
   loadDrawLayerToCanvas(id);
@@ -3127,10 +3208,24 @@ function onCropPointerMove(e: ReactPointerEvent<HTMLElement>) {
         odx = (m.d * dx - m.c * dy) / det;
         ody = (-m.b * dx + m.a * dy) / det;
       }
-      const item = balloonItemFromPress(spec, addDrag.startSpec, {
-        x: addDrag.startSpec.x + odx,
-        y: addDrag.startSpec.y + ody,
-      });
+      const last = lastBalloonSettings();
+      const item = balloonItemFromPress(
+        spec,
+        addDrag.startSpec,
+        {
+          x: addDrag.startSpec.x + odx,
+          y: addDrag.startSpec.y + ody,
+        },
+        {
+          params: {
+            ...spec.params,
+            fontFamily: last.fontFamily,
+            fontSize: last.fontSize,
+            color: last.color,
+          },
+          fill: last.fill,
+        },
+      );
       const extras = [...(addDrag.extra0 ?? []), item];
       setDrawBalloonLobeIndex(extras.length - 1);
       updateActiveTextLayer({ extraBalloons: extras });

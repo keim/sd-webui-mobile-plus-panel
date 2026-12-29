@@ -11,6 +11,7 @@
 // plain text layer it is the glyph border.
 import {
   affineApply,
+  balloonInitialOffsetY,
   type AffineMatrix,
   type BalloonItem,
   type BalloonSpec,
@@ -42,12 +43,15 @@ export function lobeParams(
   lobeIndex: number,
 ): TextLayerParams {
   if (lobeIndex < 0) return spec.params;
+  const extra = spec.extraBalloons?.[lobeIndex];
   return (
-    spec.extraBalloons?.[lobeIndex]?.params ?? {
+    extra?.params ?? {
       ...spec.params,
       text: "",
       offsetX: 0,
-      offsetY: 0,
+      // Initial lettering sits 10% of the balloon height
+      // lower (keim 2026-12-29).
+      offsetY: extra ? balloonInitialOffsetY(extra.rect) : 0,
     }
   );
 }
@@ -424,14 +428,18 @@ export function tailFromDrag(
 // lobe (keim 2026-12-28): generation is drag-only — a
 // tap adds nothing. The drag defines the rect from start
 // to drag point, each side at least 40px (expanded in
-// the drag direction). Shape and fill inherit the
-// primary; lettering params inherit the primary's with
-// an empty string and no offset, so the new balloon's
-// text edits independently.
+// the drag direction). Shape inherits the primary; the
+// lettering params and fill inherit the last-used
+// balloon settings app-wide (keim 2026-12-29, passed in
+// by the caller; the primary's values when omitted),
+// with an empty string and the initial position lowered
+// 10% of the balloon height, so the new balloon's text
+// edits independently.
 export function balloonItemFromPress(
   spec: DrawTextSpec,
   start: { x: number; y: number },
   point: { x: number; y: number },
+  inherit?: { params: TextLayerParams; fill: string },
 ): BalloonItem {
   const rect: DrawBBox = {
     minX: Math.min(start.x, point.x),
@@ -450,9 +458,14 @@ export function balloonItemFromPress(
   return {
     shape: spec.balloon?.shape ?? "normal",
     tail: null,
-    fill: spec.balloon?.fill ?? "#ffffff",
+    fill: inherit?.fill ?? spec.balloon?.fill ?? "#ffffff",
     rect,
-    params: { ...spec.params, text: "", offsetX: 0, offsetY: 0 },
+    params: {
+      ...(inherit?.params ?? spec.params),
+      text: "",
+      offsetX: 0,
+      offsetY: balloonInitialOffsetY(rect),
+    },
   };
 }
 
@@ -575,7 +588,12 @@ export function balloonLobeRemoved(
     ...spec,
     rect,
     balloon,
-    params: params ?? { ...spec.params, text: "", offsetX: 0, offsetY: 0 },
+    params: params ?? {
+      ...spec.params,
+      text: "",
+      offsetX: 0,
+      offsetY: balloonInitialOffsetY(rect),
+    },
     extraBalloons: rest,
   };
 }

@@ -65,6 +65,12 @@ export type TextLayerParams = {
 // base midpoint +/- perpendicular half the base length.
 // A preset / imported tail has no base: rendering derives
 // the base from the balloon center as before.
+// Balloon lettering initial position (keim 2026-12-29):
+// the text starts 10% of the balloon's vertical size
+// below its default position.
+export function balloonInitialOffsetY(rect: DrawBBox): number {
+  return Math.round((rect.maxY - rect.minY) * 0.1);
+}
 export type BalloonTail = {
   x: number;
   y: number;
