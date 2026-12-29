@@ -3092,8 +3092,8 @@ export function App() {
   function ensurePanelCapacity(
     mask: { x: number; y: number }[] | null,
     shrink: boolean,
-  ) {
-    if (!drawNatural) return;
+  ): { dx: number; dy: number } {
+    if (!drawNatural) return { dx: 0, dy: 0 };
     const origin = panelOriginRef.current;
     const bb = panelMaskBBox(mask, drawNatural, origin);
     const minX = Math.min(bb.minX, origin.x);
@@ -3125,12 +3125,29 @@ export function App() {
     const dy = -capY;
     if (dx === 0 && dy === 0 && next.w === cur.w && next.h === cur.h) {
       regenerateAllDrawThumbs(mask);
-      return;
+      return { dx: 0, dy: 0 };
     }
     // Shift every page-coordinate record by (dx, dy) so the
     // new capacity top-left is (0,0); screen positions stay
-    // put via the anchor adjustment below.
-    stashActiveDrawLayer();
+    // put via the anchor adjustment below. The active layer
+    // is stashed first — unless its stored image extends
+    // beyond the live canvas (an outpaint result confirmed
+    // into a capacity that was too small, keim 2026-12-30):
+    // the canvas then holds a clipped copy, and
+    // materializing it would overwrite the full stored
+    // image and lose the outpainted band.
+    const activeData = drawLayerDataRef.current.get(
+      drawActiveLayerRef.current,
+    );
+    const liveCanvas = drawCurrentRef.current;
+    const storedClipped =
+      !!activeData?.stored &&
+      !!liveCanvas &&
+      (activeData.stored.x < 0 ||
+        activeData.stored.y < 0 ||
+        activeData.stored.x + activeData.stored.w > liveCanvas.width ||
+        activeData.stored.y + activeData.stored.h > liveCanvas.height);
+    if (!storedClipped) stashActiveDrawLayer();
     if (dx !== 0 || dy !== 0) {
       drawOutlineCacheRef.current.clear();
       for (const data of drawLayerDataRef.current.values()) {
@@ -3232,6 +3249,7 @@ export function App() {
     regenerateAllDrawThumbs(
       mask ? mask.map((pt) => ({ x: pt.x + dx, y: pt.y + dy })) : null,
     );
+    return { dx, dy };
   }
   // Manga (phase 1, keim 2026-12-21): the capsule button
   // opens the manga pane (src/manga/MangaPane.tsx); it is a

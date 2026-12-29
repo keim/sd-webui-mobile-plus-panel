@@ -56,6 +56,7 @@ import {
   pointInQuad,
   panelMaskBBox,
   panelBBoxRect,
+  PANEL_CAPACITY_UNIT,
   LAYER_HIT_TEST,
   drawLayerKindOf,
   stampPlacementsBBox,
@@ -170,6 +171,7 @@ import {
   layerDragRef,
   layerDragSwallowRef,
   panelOriginRef,
+  panelCapacityRef,
   processModifiedRef,
   processTapDoneRef,
   processTapRef,
@@ -288,6 +290,7 @@ export function useProcessLogic(deps: Record<string, any>) {
   const outpaintDirPopupOpen = useProcessStore((s) => s.outpaintDirPopupOpen);
   const panelMask = useProcessStore((s) => s.panelMask);
   const setPanelMask = useProcessStore((s) => s.setPanelMask);
+  const setPanelCapacity = useProcessStore((s) => s.setPanelCapacity);
   const setAlphaPopupOpen = useProcessStore((s) => s.setAlphaPopupOpen);
   const setAutoSelectOpen = useProcessStore((s) => s.setAutoSelectOpen);
   const setBlendPopupOpen = useProcessStore((s) => s.setBlendPopupOpen);
@@ -5501,7 +5504,7 @@ function runOutpaint() {
 
 function expandWorkingSizeForOutpaint(
     out: { dx: number; dy: number; w: number; h: number },
-  ): boolean {
+  ): { dx: number; dy: number } {
     if (drawDrawingRef.current) cancelDrawStrokeForPinch();
     stashActiveDrawLayer();
     if (panelMask) {
@@ -5509,10 +5512,12 @@ function expandWorkingSizeForOutpaint(
       // quad's coordinates away from the opposite bbox
       // edge so the bbox grows by the band in the chosen
       // direction, preserving the freeform shape. Layer
-      // data does not move. If the expanded bbox exceeds
-      // the capacity allocation, the stored result bitmap
-      // still holds the data; allocation grows at the
-      // next capacity ensure (layer-tool transition).
+      // data does not move. The capacity allocation grows
+      // to the expanded bbox right here (keim 2026-12-30):
+      // leaving it to the next ensure meant the result
+      // layer was loaded onto a too-small canvas, and the
+      // ensure's stash then materialized that clipped copy
+      // over the stored result, losing the band.
       const bb = panelBBox();
       const bw = bb.maxX - bb.minX;
       const bh = bb.maxY - bb.minY;
@@ -5529,10 +5534,15 @@ function expandWorkingSizeForOutpaint(
         return { x, y };
       });
       setPanelMask(expanded);
+      // Grow (and shift, if the expanded frame crosses the
+      // capacity origin) before the result layer is
+      // inserted; the caller offsets the insert position
+      // by the returned shift.
+      const capShift = ensurePanelCapacity(expanded, false);
       drawReloadPendingRef.current = true;
       setPanelDisplayAnchor(null);
       processZoom.resetView();
-      return true;
+      return capShift;
     }
     const shift: AffineMatrix = {
       a: 1, b: 0, c: 0, d: 1, e: out.dx, f: out.dy,
@@ -5577,9 +5587,37 @@ function expandWorkingSizeForOutpaint(
     }
     drawReloadPendingRef.current = true;
     setDrawNatural({ w: out.w, h: out.h });
+    // Grow the capacity allocation to the expanded size
+    // before the result layer is inserted (keim
+    // 2026-12-30): the drawNatural effect's ensure runs
+    // after the insert, and its stash materialized the
+    // result layer from the still-too-small canvas,
+    // overwriting the stored result with a clipped copy
+    // and losing the outpainted band (transparent area
+    // only). With the capacity already sufficient, that
+    // ensure is a no-op and the reload paints the full
+    // stored result.
+    const origin = panelOriginRef.current;
+    const curCap = panelCapacityRef.current;
+    const nextCap = {
+      w: Math.max(
+        curCap.w,
+        Math.ceil((origin.x + out.w) / PANEL_CAPACITY_UNIT) *
+          PANEL_CAPACITY_UNIT,
+      ),
+      h: Math.max(
+        curCap.h,
+        Math.ceil((origin.y + out.h) / PANEL_CAPACITY_UNIT) *
+          PANEL_CAPACITY_UNIT,
+      ),
+    };
+    if (nextCap.w !== curCap.w || nextCap.h !== curCap.h) {
+      panelCapacityRef.current = nextCap;
+      setPanelCapacity(nextCap);
+    }
     setPanelDisplayAnchor(null);
     processZoom.resetView();
-    return true;
+    return { dx: 0, dy: 0 };
   }
 
 function runFaceDetect() {
@@ -5747,15 +5785,17 @@ function confirmInpaint() {
     if (run?.outpaint) {
       const bb = panelRect();
       const hadMask = panelMask != null;
-      expandWorkingSizeForOutpaint(run.outpaint);
+      const capShift = expandWorkingSizeForOutpaint(run.outpaint);
       if (
         !insertStoredLayerAboveActive({
           image: out,
           // With a frame, the result sits at the expanded
           // bbox; without one, layers shifted by the band
-          // and the bbox min stays at the origin.
-          x: hadMask ? bb.x - run.outpaint.dx : bb.x,
-          y: hadMask ? bb.y - run.outpaint.dy : bb.y,
+          // and the bbox min stays at the origin. A capacity
+          // shift during expansion moves every record, so
+          // the insert position follows it.
+          x: (hadMask ? bb.x - run.outpaint.dx : bb.x) + capShift.dx,
+          y: (hadMask ? bb.y - run.outpaint.dy : bb.y) + capShift.dy,
           w: run.outpaint.w,
           h: run.outpaint.h,
         })
