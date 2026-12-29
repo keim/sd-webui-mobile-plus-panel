@@ -363,7 +363,13 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
   const panelLogical = drawNatural
     ? panelLogicalSize(panelMask, drawNatural, panelOrigin)
     : null;
-  const displayBase = outpaintPreview ?? panelLogical;
+  // The display frame stays the pre-generation logical size
+  // even while an outpaint result preview is showing (keim
+  // 2026-12-30): the result's original part must sit at the
+  // same position and size as before generation, with the
+  // band extending into the reserved margin. Basing the
+  // frame on the expanded size shrank and shifted everything.
+  const displayBase = panelLogical;
   const displayNatural = displayBase
     ? {
         w: displayBase.w + outpaintMargin * 2,
@@ -399,8 +405,8 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
     };
   }
   // Where the current working-size content sits inside
-  // drawRect (offset by the outpaint band while its result
-  // preview is showing; identical otherwise).
+  // drawRect. It does not move while an outpaint result
+  // preview is showing (keim 2026-12-30).
   const contentRect =
     drawRect && drawNatural && displayNatural && panelBBox && panelLogical && (outpaintPreview || outpaintMargin)
       ? {
@@ -408,11 +414,11 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
           // the (expanded) bbox frame.
           left:
             drawRect.left +
-            (((outpaintPreview?.dx ?? 0) + outpaintMargin - panelBBox.minX) / displayNatural.w) *
+            ((outpaintMargin - panelBBox.minX) / displayNatural.w) *
               drawRect.w,
           top:
             drawRect.top +
-            (((outpaintPreview?.dy ?? 0) + outpaintMargin - panelBBox.minY) / displayNatural.h) *
+            ((outpaintMargin - panelBBox.minY) / displayNatural.h) *
               drawRect.h,
           w: (panelCapacity.w / displayNatural.w) * drawRect.w,
           h: (panelCapacity.h / displayNatural.h) * drawRect.h,
@@ -456,6 +462,26 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
           h: ((displayNatural.h - outpaintMargin * 2) / displayNatural.h) * drawRect.h,
         }
       : drawRect;
+  // Outpaint result preview rect (keim 2026-12-30): the
+  // expanded image placed so its original part overlays the
+  // pre-generation image (previewRect) exactly — the band
+  // extends into the margin on the expansion side. This is
+  // also the dashed outline's rect. (The canvas used to get
+  // previewRect's corner with drawRect's size, overflowing
+  // the outline on the right/bottom.)
+  const outpaintResultRect =
+    outpaintPreview && previewRect && displayNatural && drawRect
+      ? {
+          left:
+            previewRect.left -
+            (outpaintPreview.dx / displayNatural.w) * drawRect.w,
+          top:
+            previewRect.top -
+            (outpaintPreview.dy / displayNatural.h) * drawRect.h,
+          w: (outpaintPreview.w / displayNatural.w) * drawRect.w,
+          h: (outpaintPreview.h / displayNatural.h) * drawRect.h,
+        }
+      : null;
   // The draw brush diameter is specified in image pixels; the
   // sample circle's on-screen size follows the displayed image
   // size and the pinch zoom.
@@ -1232,24 +1258,34 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                     onPointerCancel={dofOpen ? onDofPointerCancel : gradientActive ? onGradientPointerCancel : cropOpen || layerOpen || inpaintOpen || (filterOpen && !filterFunc) || (drawOpen && activeText) ? onCropPointerCancel : onDrawPointerCancel}
                     className="absolute"
                     style={{
-                      left: outpaintMargin
-                        ? (previewRect?.left ?? drawRect.left)
-                        : contentRect.left,
-                      top: outpaintMargin
-                        ? (previewRect?.top ?? drawRect.top)
-                        : contentRect.top,
-                      width: outpaintMargin ? drawRect.w : contentRect.w,
-                      height: outpaintMargin ? drawRect.h : contentRect.h,
+                      left:
+                        outpaintResultRect?.left ??
+                        (outpaintMargin
+                          ? (previewRect?.left ?? drawRect.left)
+                          : contentRect.left),
+                      top:
+                        outpaintResultRect?.top ??
+                        (outpaintMargin
+                          ? (previewRect?.top ?? drawRect.top)
+                          : contentRect.top),
+                      width:
+                        outpaintResultRect?.w ??
+                        (outpaintMargin ? drawRect.w : contentRect.w),
+                      height:
+                        outpaintResultRect?.h ??
+                        (outpaintMargin ? drawRect.h : contentRect.h),
                       touchAction: "none",
                       cursor: "crosshair",
                       transform: processZoom.transform,
                       transformOrigin: zoomOrigin(
-                        outpaintMargin
-                          ? (previewRect?.left ?? drawRect.left)
-                          : contentRect.left,
-                        outpaintMargin
-                          ? (previewRect?.top ?? drawRect.top)
-                          : contentRect.top,
+                        outpaintResultRect?.left ??
+                          (outpaintMargin
+                            ? (previewRect?.left ?? drawRect.left)
+                            : contentRect.left),
+                        outpaintResultRect?.top ??
+                          (outpaintMargin
+                            ? (previewRect?.top ?? drawRect.top)
+                            : contentRect.top),
                       ),
                       visibility: activeLayerVisible
                         ? undefined
@@ -1363,7 +1399,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                     style={{ width: "100%", height: "100%" }}
                   />
                 )}
-                {inpaintOpen && inpaintFunc === "outpaint" && drawNatural && displayNatural && drawRect && (
+                {inpaintOpen && inpaintFunc === "outpaint" && panelLogical && displayNatural && drawRect && (
                   <div
                     aria-hidden="true"
                     data-outpaint-outline="true"
@@ -1371,8 +1407,8 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                     style={{
                       left: drawRect.left + ((128 - (outpaintDir === "left" ? outpaintBand : 0)) / displayNatural.w) * drawRect.w,
                       top: drawRect.top + ((128 - (outpaintDir === "up" ? outpaintBand : 0)) / displayNatural.h) * drawRect.h,
-                      width: ((drawNatural.w + (outpaintDir === "left" || outpaintDir === "right" ? outpaintBand : 0)) / displayNatural.w) * drawRect.w,
-                      height: ((drawNatural.h + (outpaintDir === "up" || outpaintDir === "down" ? outpaintBand : 0)) / displayNatural.h) * drawRect.h,
+                      width: ((panelLogical.w + (outpaintDir === "left" || outpaintDir === "right" ? outpaintBand : 0)) / displayNatural.w) * drawRect.w,
+                      height: ((panelLogical.h + (outpaintDir === "up" || outpaintDir === "down" ? outpaintBand : 0)) / displayNatural.h) * drawRect.h,
                       transform: processZoom.transform,
                       transformOrigin: zoomOrigin(
                         drawRect.left + ((128 - (outpaintDir === "left" ? outpaintBand : 0)) / displayNatural.w) * drawRect.w,
