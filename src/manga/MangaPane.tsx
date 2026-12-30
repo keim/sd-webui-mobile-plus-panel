@@ -35,10 +35,9 @@ import {
   affineInvert,
   BALLOON_FONT_SIZE_STOPS,
   fontSizeStopIndex,
-  LETTER_SPACING_MIN,
-  LETTER_SPACING_MAX,
-  LINE_HEIGHT_MIN,
-  LINE_HEIGHT_MAX,
+  SPACING_STEPS,
+  letterSpacingStopIndex,
+  lineHeightStopIndex,
   drawImageLayerBitmap,
   imageSpecOf,
   type BalloonSpec,
@@ -3980,12 +3979,12 @@ export function MangaPane(props: {
             {balloonPopup === "size" && (
               <div className="grid gap-1 px-2 py-1">
                 <label className="grid items-center gap-1" style={{ gridTemplateColumns: "6.5rem 1fr" }}>
-                  <span className="text-xs font-semibold">文字間 {balloonLetterSpacing.toFixed(2)}em</span>
-                  <input type="range" min={LETTER_SPACING_MIN} max={LETTER_SPACING_MAX} step={0.05} aria-label="文字間" value={balloonLetterSpacing} onChange={(e) => applyBalloonSpacing({ letterSpacing: Number(e.target.value) })} className="w-full" />
+                  <span className="text-xs font-semibold">文字間 {balloonLetterSpacing.toFixed(1)}em</span>
+                  <input type="range" min={0} max={SPACING_STEPS.length - 1} step={1} aria-label="文字間" value={letterSpacingStopIndex(balloonLetterSpacing)} onChange={(e) => applyBalloonSpacing({ letterSpacing: SPACING_STEPS[Number(e.target.value)] as number })} className="w-full" />
                 </label>
                 <label className="grid items-center gap-1" style={{ gridTemplateColumns: "6.5rem 1fr" }}>
                   <span className="text-xs font-semibold">行間 {balloonLineHeight.toFixed(1)}</span>
-                  <input type="range" min={LINE_HEIGHT_MIN} max={LINE_HEIGHT_MAX} step={0.1} aria-label="行間" value={balloonLineHeight} onChange={(e) => applyBalloonSpacing({ lineHeight: Number(e.target.value) })} className="w-full" />
+                  <input type="range" min={0} max={SPACING_STEPS.length - 1} step={1} aria-label="行間" value={lineHeightStopIndex(balloonLineHeight)} onChange={(e) => applyBalloonSpacing({ lineHeight: 1 + (SPACING_STEPS[Number(e.target.value)] as number) })} className="w-full" />
                 </label>
               </div>
             )}

@@ -1720,8 +1720,10 @@ describe("last-used lettering settings (keim 2026-12-29)", () => {
         fontSize: 44,
         color: "#112233",
         offsetY: 0,
-        letterSpacing: 0.15,
-        lineHeight: 1.8,
+        // Off-stop saved values snap to the nearest
+        // shared spacing stop (keim 2026-12-30).
+        letterSpacing: 0.1,
+        lineHeight: 1.7,
       });
       expect(next.fill).toBe("#ffeecc");
       expect(next.outline).toMatchObject({ width: 12, color: "#445566" });
@@ -1736,7 +1738,7 @@ describe("last-used lettering settings (keim 2026-12-29)", () => {
         lineHeight: 1.1,
       });
       const text = initialTextLettering("テキスト");
-      expect(text.params).toMatchObject({ fontSize: 96, color: "#778899", letterSpacing: -0.05, lineHeight: 1.1 });
+      expect(text.params).toMatchObject({ fontSize: 96, color: "#778899", letterSpacing: -0.1, lineHeight: 1.1 });
       expect(text.outline).toMatchObject({ width: 0, enabled: false });
       // Balloon previous value is untouched by the text one.
       expect(initialBalloonLettering(rect, "").params.fontSize).toBe(44);

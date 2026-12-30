@@ -68,9 +68,9 @@ describe("text offset (keim 2026-12-28)", () => {
 describe("textBlockBBox (keim 2026-12-28)", () => {
   it("frames the vertical lettering block, offset shifts it", () => {
     const bb = textBlockBBox(base);
-    // 1 column x 3 chars at 32px, advance 44.8, centered x.
-    expect(bb.minX).toBeCloseTo(477.6);
-    expect(bb.maxX).toBeCloseTo(522.4);
+    // 1 column x 3 chars at 32px, advance 41.6 (lineHeight 1.3), centered x.
+    expect(bb.minX).toBeCloseTo(479.2);
+    expect(bb.maxX).toBeCloseTo(520.8);
     // Center difference 0,0 (keim 2026-12-30): text
     // center = balloon center (500,350).
     expect(bb.minY).toBe(302);
@@ -89,19 +89,19 @@ describe("textBlockBBox (keim 2026-12-28)", () => {
     });
     expect(bb.minX).toBe(440);
     expect(bb.maxX).toBe(560);
-    expect(bb.minY).toBeCloseTo(350 - 84);
-    expect(bb.maxY).toBeCloseTo(350 + 84);
+    expect(bb.minY).toBeCloseTo(350 - 78);
+    expect(bb.maxY).toBeCloseTo(350 + 78);
   });
   it("文字間 / 行間 expand the block around its center (keim 2026-12-30)", () => {
-    // Vertical: 3 chars at 32px, letterSpacing 0.25em
-    // adds 2 gaps x 8px; lineHeight 2.0 widens the
+    // Vertical: 3 chars at 32px, letterSpacing 0.3em
+    // adds 2 gaps x 9.6px; lineHeight 2.0 widens the
     // single column advance to 64. Center stays (500,350).
     const bb = textBlockBBox({
       ...base,
-      params: { ...base.params, letterSpacing: 0.25, lineHeight: 2 },
+      params: { ...base.params, letterSpacing: 0.3, lineHeight: 2 },
     });
     expect(bb.maxX - bb.minX).toBeCloseTo(64);
-    expect(bb.maxY - bb.minY).toBeCloseTo(96 + 16);
+    expect(bb.maxY - bb.minY).toBeCloseTo(96 + 19.2);
     expect((bb.minX + bb.maxX) / 2).toBeCloseTo(500);
     expect((bb.minY + bb.maxY) / 2).toBeCloseTo(350);
     // Horizontal: 2-char line at 60px, -0.1em tightens

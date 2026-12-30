@@ -958,7 +958,7 @@ export const DEFAULT_BALLOON_PARAMS: TextLayerParams = {
   writingMode: "vertical-rl",
   color: "#000000",
   fontFamily: "sans-serif",
-  lineHeight: 1.4,
+  lineHeight: 1.3,
   letterSpacing: 0,
   fontWeight: 400,
 };

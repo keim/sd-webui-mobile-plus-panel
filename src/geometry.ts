@@ -58,10 +58,11 @@ export type TextLayerParams = {
   offsetX?: number;
   offsetY?: number;
   // 行間 (keim 2026-12-30): line/column advance as a
-  // multiple of fontSize, slider 1.0-2.0 (default 1.4).
+  // multiple of fontSize, shared spacing stops + 1
+  // (0.7-2.0, default 1.3).
   lineHeight: number;
   // 文字間 (keim 2026-12-30): extra advance between
-  // characters in em, slider -0.1..+0.3; absent / 0 =
+  // characters in em, shared spacing stops; absent / 0 =
   // standard spacing (omitted stored).
   letterSpacing?: number;
   fontWeight: number;
@@ -427,26 +428,46 @@ export type TextItem = {
 // Widths use the per-character fontSize estimate (no
 // canvas measurement in a pure helper). An empty text
 // still gets a font-size square so it can be tapped.
-// Lettering spacing (keim 2026-12-30): 文字間 slider in
-// em (-0.1..+0.3, 0.05 steps) and 行間 slider as a
-// fontSize multiple (1.0..2.0, 0.1 steps). Shared by the
-// process-pane 設定 popup and the manga-pane サイズ popup;
-// values are layer-shared params and carry over as
-// last-used settings like font / size / color.
-export const LETTER_SPACING_MIN = -0.1;
-export const LETTER_SPACING_MAX = 0.3;
-export const LINE_HEIGHT_MIN = 1;
-export const LINE_HEIGHT_MAX = 2;
-export const DEFAULT_LINE_HEIGHT = 1.4;
+// Lettering spacing (keim 2026-12-30): 文字間 and 行間
+// share one stop table; 文字間 adopts the stop as em,
+// 行間 adopts stop + 1 as the fontSize multiple
+// (0.7..2.0). Shared by the process-pane 設定 popup and
+// the manga-pane サイズ popup; values are layer-shared
+// params and carry over as last-used settings like font /
+// size / color. Off-stop saved values snap to the
+// nearest stop (judgment: the previous continuous ranges
+// leave values like 0.15 / 1.4 behind; the default 行間
+// is stop 0.3 = 1.3, the nearest stop below the old 1.4).
+export const SPACING_STEPS = [
+  -0.3, -0.2, -0.1, 0, 0.1, 0.2, 0.3, 0.5, 0.7, 1,
+] as const;
+export const DEFAULT_LINE_HEIGHT = 1.3;
+function snapSpacingStep(value: number): number {
+  let best: number = SPACING_STEPS[0];
+  for (const step of SPACING_STEPS)
+    if (Math.abs(step - value) < Math.abs(best - value)) best = step;
+  return best;
+}
 export function clampLetterSpacing(value: number | undefined): number {
   return typeof value === "number" && Number.isFinite(value)
-    ? Math.min(LETTER_SPACING_MAX, Math.max(LETTER_SPACING_MIN, value))
+    ? snapSpacingStep(value)
     : 0;
 }
 export function clampLineHeight(value: number | undefined): number {
   return typeof value === "number" && Number.isFinite(value)
-    ? Math.min(LINE_HEIGHT_MAX, Math.max(LINE_HEIGHT_MIN, value))
+    ? 1 + snapSpacingStep(value - 1)
     : DEFAULT_LINE_HEIGHT;
+}
+export function letterSpacingStopIndex(value: number | undefined): number {
+  return SPACING_STEPS.indexOf(
+    clampLetterSpacing(value) as (typeof SPACING_STEPS)[number],
+  );
+}
+export function lineHeightStopIndex(value: number | undefined): number {
+  return SPACING_STEPS.indexOf(
+    (Math.round((clampLineHeight(value) - 1) * 10) / 10) as
+      (typeof SPACING_STEPS)[number],
+  );
 }
 // Lettering block size: spacing sits BETWEEN characters
 // (no trailing advance), so a single character never
