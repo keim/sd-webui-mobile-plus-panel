@@ -100,7 +100,7 @@ import {
   snapGradientPoint,
   type GradientPoints,
 } from "../gradient";
-import { balloonItemFromPress, balloonLobeMoved, balloonLobeRemoved, balloonLobeResized, balloonLobes, lobeIndexAt, lobeParams, renderTextBitmap, tailFromDrag, textAnchorOf, textBitmapBBox, textBlockBBox, textItemIndexAt, textItemRemoved, normalizeTextSpec, textScaleDrag } from "../manga/textRender";
+import { balloonItemFromPress, balloonLobeMoved, balloonLobeRemoved, balloonLobeResized, balloonLobes, balloonTailDropSettled, balloonTailRemoved, lobeIndexAt, lobeParams, renderTextBitmap, tailFromDrag, textAnchorOf, textBitmapBBox, textBlockBBox, textItemIndexAt, textItemRemoved, normalizeTextSpec, textScaleDrag } from "../manga/textRender";
 import { paintEffectLines } from "../manga/effectRender";
 import { paintGradient } from "../manga/gradientRender";
 import {
@@ -3757,12 +3757,27 @@ function onCropPointerUp(e: ReactPointerEvent<HTMLElement>) {
       return;
     }
     // Balloon しっぽ tool drag settle: the tail is already
-    // live in the spec; a tap adds nothing.
+    // live in the spec. A tap on the balloon removes its
+    // tail, and dropping the tip inside the balloon does
+    // too (keim 2026-12-30). A tap on an outside tip
+    // point keeps the tail.
     const tailUp = balloonTailDragRef.current;
     if (tailUp && tailUp.pointerId === e.pointerId) {
       balloonTailDragRef.current = null;
       cropTapRef.current = null;
       release();
+      const spec = drawLayerDataRef.current.get(
+        drawActiveLayerRef.current,
+      )?.text;
+      if (spec?.balloon && !activeLayerLocked()) {
+        const settled = tailUp.active || tailUp.apexOnly
+          ? balloonTailDropSettled(spec, tailUp.lobeIndex)
+          : balloonTailRemoved(spec, tailUp.lobeIndex);
+        if (settled !== spec) {
+          applyBalloonSpec(settled);
+          renderDrawBBoxOverlay();
+        }
+      }
       return;
     }
     // Plain-text item drag settle (keim 2026-12-29): a

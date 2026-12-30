@@ -559,6 +559,42 @@ export function tailFromDrag(
   };
 }
 
+// Tail removal (keim 2026-12-30): in しっぽ editing, a
+// tap on the balloon, or dropping the tail tip inside
+// the balloon, leaves that lobe with no tail.
+export function balloonTailRemoved(
+  spec: DrawTextSpec,
+  lobeIndex: number,
+): DrawTextSpec {
+  const lobe = balloonLobes(spec)[lobeIndex + 1];
+  if (!lobe || !lobe.tail) return spec;
+  if (lobeIndex < 0) {
+    return {
+      ...spec,
+      balloon: spec.balloon ? { ...spec.balloon, tail: null } : null,
+    };
+  }
+  return {
+    ...spec,
+    extraBalloons: (spec.extraBalloons ?? []).map((b, i) =>
+      i === lobeIndex ? { ...b, tail: null } : b,
+    ),
+  };
+}
+
+// Settle a tail drag drop (keim 2026-12-30): the tail
+// shows live during the drag; on drop, an apex inside
+// its own balloon removes the tail instead of keeping
+// a hidden internal one.
+export function balloonTailDropSettled(
+  spec: DrawTextSpec,
+  lobeIndex: number,
+): DrawTextSpec {
+  const lobe = balloonLobes(spec)[lobeIndex + 1];
+  if (!lobe?.tail || !pointInBalloon(lobe, lobe.tail)) return spec;
+  return balloonTailRemoved(spec, lobeIndex);
+}
+
 // New balloon from a フキダシ-tool drag outside every
 // lobe (keim 2026-12-28): generation is drag-only — a
 // tap adds nothing. The drag defines the rect from start

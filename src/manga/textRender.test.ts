@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { balloonItemFromPress, balloonLobeMoved, balloonLobeRemoved, balloonLobeResized, balloonLobes, lobeIndexAt, lobeParams, tailFromDrag, textBitmapBBox, textBlockBBox, textItemIndexAt, textItemRemoved, normalizeTextSpec, textScaleDrag } from "./textRender";
+import { balloonItemFromPress, balloonLobeMoved, balloonLobeRemoved, balloonLobeResized, balloonLobes, balloonTailDropSettled, balloonTailRemoved, lobeIndexAt, lobeParams, tailFromDrag, textBitmapBBox, textBlockBBox, textItemIndexAt, textItemRemoved, normalizeTextSpec, textScaleDrag } from "./textRender";
 import {
   affineApply,
   affineCompose,
@@ -246,6 +246,41 @@ describe("tailFromDrag (keim 2026-12-28)", () => {
     const withLayer = { ...doc, pages: [{ ...doc.pages[0]!, panels: doc.pages[0]!.panels.map((pn, i) => i === 0 ? { ...pn, layers: [layer] } : pn) }] };
     const back = expandStoredDocument(withLayer).pages[0]!.panels[0]!.layers[0] as typeof layer;
     expect(back.balloon?.tail).toEqual(tail);
+  });
+});
+
+describe("tail removal (keim 2026-12-30)", () => {
+  const withTail: DrawTextSpec = {
+    ...base,
+    balloon: { shape: "normal", tail: { x: 620, y: 470, base: { x: 500, y: 350 }, baseWidth: 24 }, fill: "#ffffff" },
+    extraBalloons: [
+      { tail: { x: 900, y: 900 },
+        rect: { minX: 550, minY: 400, maxX: 750, maxY: 650 },
+        text: "追加", offsetX: 0, offsetY: 0 },
+    ],
+  };
+  it("tap removal clears only that lobe's tail", () => {
+    expect(balloonTailRemoved(withTail, -1).balloon?.tail).toBeNull();
+    expect(balloonTailRemoved(withTail, -1).extraBalloons![0]!.tail)
+      .toEqual({ x: 900, y: 900 });
+    expect(balloonTailRemoved(withTail, 0).extraBalloons![0]!.tail).toBeNull();
+    expect(balloonTailRemoved(withTail, 0).balloon?.tail).not.toBeNull();
+  });
+  it("drop with apex inside the balloon removes, outside keeps", () => {
+    const inside: DrawTextSpec = {
+      ...withTail,
+      balloon: { ...withTail.balloon!, tail: { x: 500, y: 350 } },
+    };
+    expect(balloonTailDropSettled(inside, -1).balloon?.tail).toBeNull();
+    // Apex outside the ellipse: kept as-is.
+    expect(balloonTailDropSettled(withTail, -1)).toBe(withTail);
+    // Extra lobe apex inside its own rect ellipse.
+    const extraInside: DrawTextSpec = {
+      ...withTail,
+      extraBalloons: [{ ...withTail.extraBalloons![0]!, tail: { x: 650, y: 525 } }],
+    };
+    expect(balloonTailDropSettled(extraInside, 0)
+      .extraBalloons![0]!.tail).toBeNull();
   });
 });
 

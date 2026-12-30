@@ -108,6 +108,8 @@ import {
   balloonLobeMoved,
   balloonLobeRemoved,
   balloonLobes,
+  balloonTailDropSettled,
+  balloonTailRemoved,
   lobeIndexAt,
   outlineBandBitmap,
   renderTextBitmap,
@@ -2293,10 +2295,21 @@ export function MangaPane(props: {
         if (balloonDrag.armed) updatePage(balloonDrag.origPage);
       } else if (!balloonDrag.armed) {
         // Tap: eraser deletes the lobe; フキダシ tool
-        // inside tap opens that balloon's text input. A create
-        // tap adds nothing (drag-only generation).
+        // inside tap opens that balloon's text input;
+        // しっぽ tool tap on the balloon removes its tail
+        // (keim 2026-12-30; a tap on an outside tip point
+        // keeps it). A create tap adds nothing
+        // (drag-only generation).
         if (balloonDrag.layerId && balloonDrag.origLayer && page) {
-          if (balloonEraser) {
+          if (balloonTool === "tail" && !balloonEraser) {
+            const spec = balloonSpecOf(balloonDrag.origLayer);
+            const settled = balloonDrag.kind === "tailTip"
+              ? balloonTailDropSettled(spec, balloonDrag.lobeIndex)
+              : balloonTailRemoved(spec, balloonDrag.lobeIndex);
+            if (settled !== spec)
+              applyBalloonSpec(
+                balloonDrag.panelId, balloonDrag.layerId, settled);
+          } else if (balloonEraser) {
             applyBalloonSpec(
               balloonDrag.panelId,
               balloonDrag.layerId,
@@ -2313,6 +2326,28 @@ export function MangaPane(props: {
               balloonDrag.lobeIndex,
             );
           }
+        }
+      } else if (
+        (balloonDrag.kind === "tail" ||
+          balloonDrag.kind === "tailTip") &&
+        balloonDrag.layerId && balloonDrag.origLayer && page
+      ) {
+        // Dropping the tail tip inside the balloon
+        // removes the tail (keim 2026-12-30). The live
+        // drag already applied the tail; settle from the
+        // current layer state.
+        const panel = page.panels.find(
+          (pn) => pn.id === balloonDrag.panelId);
+        const layer = panel?.layers.find(
+          (l) => l.id === balloonDrag.layerId && l.kind === "text",
+        ) as TextLayer | undefined;
+        if (layer) {
+          const spec = balloonSpecOf(layer);
+          const settled = balloonTailDropSettled(
+            spec, balloonDrag.lobeIndex);
+          if (settled !== spec)
+            applyBalloonSpec(
+              balloonDrag.panelId, balloonDrag.layerId, settled);
         }
       } else if (balloonDrag.kind === "create" && page) {
         const pt = pagePointAt(e.clientX, e.clientY);
