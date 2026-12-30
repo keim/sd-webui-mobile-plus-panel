@@ -26,6 +26,8 @@ import {
   textBlockSizeOf,
   clampLetterSpacing,
   textLayerBBox,
+  verticalGlyphKind,
+  verticalTextCells,
   type AffineMatrix,
   type BalloonItem,
   type BalloonSpec,
@@ -1056,10 +1058,41 @@ function drawTextAt(
     ctx.textBaseline = "middle";
     let colX = anchor.x + blockW / 2 - advance / 2;
     for (const line of lines) {
-      const chars = [...line];
-      chars.forEach((ch, i) => {
+      // Vertical glyph handling (keim 2026-12-31): see
+      // verticalGlyphKind — rotate90 turns the glyph
+      // 90 degrees clockwise in its cell, … draws as ︙,
+      // 、。 shift to the cell's upper right, and a
+      // ? / ! group sits side by side horizontally,
+      // squeezed to the cell width when three glyphs
+      // would overflow the column (judgment).
+      verticalTextCells(line).forEach((cell, i) => {
         const y = anchor.y + params.fontSize / 2 + i * charAdvance;
-        ctx.fillText(ch, colX, y);
+        const kind = verticalGlyphKind(cell);
+        if (kind === "rotate90") {
+          ctx.save();
+          ctx.translate(colX, y);
+          ctx.rotate(Math.PI / 2);
+          ctx.fillText(cell, 0, 0);
+          ctx.restore();
+        } else if (kind === "ellipsis") {
+          ctx.fillText("︙", colX, y);
+        } else if (kind === "punct") {
+          ctx.fillText(
+            cell,
+            colX + params.fontSize * 0.4,
+            y - params.fontSize * 0.4,
+          );
+        } else if (kind === "tateChuYoko") {
+          const w = ctx.measureText(cell).width;
+          const fit = Math.min(1, params.fontSize / Math.max(1, w));
+          ctx.save();
+          ctx.translate(colX, y);
+          ctx.scale(fit, 1);
+          ctx.fillText(cell, 0, 0);
+          ctx.restore();
+        } else {
+          ctx.fillText(cell, colX, y);
+        }
       });
       colX -= advance;
     }

@@ -769,8 +769,6 @@ function installTextBitmap(id: number, spec0: DrawTextSpec, keepDelta = true) {
   const { canvas, bbox } = renderTextBitmap(spec);
   const old = data.cutout;
   const oldBBox = data.text ? textBitmapBBox(data.text) : null;
-  const dx = keepDelta && old && oldBBox ? old.affine.e - oldBBox.minX : 0;
-  const dy = keepDelta && old && oldBBox ? old.affine.f - oldBBox.minY : 0;
   // Text affine is rotation + translation only: no scale
   // rides on the affine — balloon size lives in
   // spec.rect, plain-text enlargement lives in the font
@@ -778,6 +776,27 @@ function installTextBitmap(id: number, spec0: DrawTextSpec, keepDelta = true) {
   const theta = old ? Math.atan2(old.affine.b, old.affine.a) : 0;
   const cos = Math.cos(theta);
   const sin = Math.sin(theta);
+  // Placement after a spec change (keim 2026-12-31): the
+  // bitmap origin shift must pass through the rotation.
+  // Keeping e - bbox.min as an unrotated delta made a
+  // rotated layer drag in the pre-rotation direction:
+  // the drag handlers inverse-rotate the pointer delta
+  // into spec space, and the reinstall then translated
+  // the bitmap by that spec delta in canvas space.
+  // e1 = e0 + R * (bbox.min - oldBBox.min) keeps every
+  // unchanged spec point at its canvas position, and a
+  // spec-space move of od lands as R * od on canvas —
+  // exactly the pointer delta.
+  const shiftX = keepDelta && old && oldBBox ? bbox.minX - oldBBox.minX : 0;
+  const shiftY = keepDelta && old && oldBBox ? bbox.minY - oldBBox.minY : 0;
+  const originX =
+    keepDelta && old
+      ? old.affine.e + cos * shiftX - sin * shiftY
+      : bbox.minX;
+  const originY =
+    keepDelta && old
+      ? old.affine.f + sin * shiftX + cos * shiftY
+      : bbox.minY;
   data.text = spec;
   data.gradient = null;
   data.effect = null;
@@ -797,16 +816,19 @@ function installTextBitmap(id: number, spec0: DrawTextSpec, keepDelta = true) {
       b: sin,
       c: -sin,
       d: cos,
-      e: bbox.minX + dx,
-      f: bbox.minY + dy,
+      e: originX,
+      f: originY,
     },
   };
-  data.bbox = {
-    minX: bbox.minX + dx,
-    minY: bbox.minY + dy,
-    maxX: bbox.maxX + dx,
-    maxY: bbox.maxY + dy,
-  };
+  // Axis-aligned extent of the rotated bitmap quad.
+  data.bbox = quadBBox(
+    [
+      { x: 0, y: 0 },
+      { x: canvas.width, y: 0 },
+      { x: canvas.width, y: canvas.height },
+      { x: 0, y: canvas.height },
+    ].map((p) => affineApply(data.cutout!.affine, p.x, p.y)) as LayerQuad,
+  );
   data.painted = true;
   data.contentVersion++;
   invalidateOutline(id);

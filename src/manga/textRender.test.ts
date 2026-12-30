@@ -8,6 +8,9 @@ import {
   affineCompose,
   affineFromQuads,
   layerHandleDragQuad,
+  textBlockSizeOf,
+  verticalGlyphKind,
+  verticalTextCells,
   type LayerQuad,
 } from "../geometry";
 import { DEFAULT_BALLOON_PARAMS, DEFAULT_TEXT_PARAMS, expandStoredDocument, createDocument, createPanel, createTextLayer } from "./model";
@@ -711,5 +714,39 @@ describe("balloon shapes (keim 2026-12-30 reorganization)", () => {
       .pages[0]!.panels[0]!.layers[0] as typeof layer;
     expect(back.balloon?.shapeValue).toBe(5);
     expect(back.balloon?.widthWobble).toBe(3);
+  });
+});
+
+describe("vertical glyph handling (keim 2026-12-31)", () => {
+  it("classifies rotate / punct / ellipsis / halfwidth / upright", () => {
+    for (const ch of ["ー", "〜", "―", "（", "）", "「", "」", "『", "』",
+      "【", "】", "［", "］", "〈", "〉", "“", "”", "‘", "’"])
+      expect(verticalGlyphKind(ch)).toBe("rotate90");
+    expect(verticalGlyphKind("…")).toBe("ellipsis");
+    expect(verticalGlyphKind("、")).toBe("punct");
+    expect(verticalGlyphKind("。")).toBe("punct");
+    for (const ch of ["A", "z", "1", "(", ")", "-", "/"])
+      expect(verticalGlyphKind(ch)).toBe("rotate90");
+    expect(verticalGlyphKind("あ")).toBe("upright");
+    expect(verticalGlyphKind("？")).toBe("upright");
+    expect(verticalGlyphKind("！")).toBe("upright");
+  });
+  it("? / ! runs group up to three per cell, longer chunks", () => {
+    expect(verticalTextCells("あ!!!い")).toEqual(["あ", "!!!", "い"]);
+    expect(verticalTextCells("!?")).toEqual(["!?"]);
+    expect(verticalTextCells("!!!!")).toEqual(["!!!", "!"]);
+    expect(verticalTextCells("?!?!?")).toEqual(["?!?", "!?"]);
+    expect(verticalTextCells("あ?い!う")).toEqual(["あ", "?", "い", "!", "う"]);
+  });
+  it("block height counts cells, not characters", () => {
+    const params = { ...DEFAULT_BALLOON_PARAMS };
+    const grouped = textBlockSizeOf(params, "あ!!!い");
+    expect(grouped.height).toBe(params.fontSize * 3);
+    const plain = textBlockSizeOf(params, "あいう");
+    expect(plain.height).toBe(params.fontSize * 3);
+    // Horizontal keeps per-character extent.
+    const horiz = textBlockSizeOf(
+      { ...DEFAULT_TEXT_PARAMS }, "あ!!!い");
+    expect(horiz.width).toBe(DEFAULT_TEXT_PARAMS.fontSize * 5);
   });
 });

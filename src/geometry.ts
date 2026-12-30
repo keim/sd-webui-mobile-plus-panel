@@ -457,6 +457,62 @@ export function lineHeightStopIndex(value: number | undefined): number {
       (typeof SPACING_STEPS)[number],
   );
 }
+// Vertical-writing glyph handling (keim 2026-12-31):
+// long-vowel / wave / dash rotate 90 degrees, brackets
+// and quotes rotate 90 degrees clockwise, the ellipsis
+// becomes the vertical presentation form, 、。 move to
+// the cell's upper right, and halfwidth (ASCII) glyphs
+// rotate 90 degrees clockwise — except ? / ! runs,
+// which sit side by side horizontally (tate-chu-yoko),
+// up to three per cell; a longer run chunks into cells
+// of three (judgment). Halfwidth katakana stay upright
+// (judgment: 半角 here reads as ASCII letters / digits /
+// symbols, the glyphs that lie sideways in vertical
+// manga lettering).
+export type VerticalGlyphKind =
+  | "upright"
+  | "rotate90"
+  | "punct"
+  | "ellipsis"
+  | "tateChuYoko";
+const VERTICAL_ROTATE90 = new Set([
+  "ー", "〜", "～", "―",
+  "（", "）", "「", "」", "『", "』", "【", "】",
+  "［", "］", "〈", "〉", "“", "”", "‘", "’",
+]);
+export function verticalGlyphKind(cell: string): VerticalGlyphKind {
+  if (/^[?!]+$/.test(cell)) return "tateChuYoko";
+  if (cell === "…") return "ellipsis";
+  if (cell === "、" || cell === "。") return "punct";
+  if (VERTICAL_ROTATE90.has(cell)) return "rotate90";
+  const cp = cell.codePointAt(0) ?? 0;
+  if (cp >= 0x21 && cp <= 0x7e) return "rotate90";
+  return "upright";
+}
+// One vertical line split into cells: each character is
+// a cell, except a ? / ! run grouped up to three.
+export function verticalTextCells(line: string): string[] {
+  const cells: string[] = [];
+  const chars = [...line];
+  for (let i = 0; i < chars.length; i++) {
+    const ch = chars[i]!;
+    if (ch === "?" || ch === "!") {
+      let group = ch;
+      while (
+        group.length < 3 &&
+        i + 1 < chars.length &&
+        (chars[i + 1] === "?" || chars[i + 1] === "!")
+      ) {
+        group += chars[++i];
+      }
+      cells.push(group);
+    } else {
+      cells.push(ch);
+    }
+  }
+  return cells;
+}
+
 // Lettering block size: spacing sits BETWEEN characters
 // (no trailing advance), so a single character never
 // grows; line advance keeps the historical lines*advance
@@ -470,7 +526,17 @@ export function textBlockSizeOf(
   const lineAdvance = params.fontSize * clampLineHeight(params.lineHeight);
   const charAdvance =
     params.fontSize * (1 + clampLetterSpacing(params.letterSpacing));
-  const maxChars = Math.max(1, ...lines.map((l) => [...l].length));
+  // Vertical cells (keim 2026-12-31): a ? / ! run of up
+  // to three shares one cell, so the block height counts
+  // cells, not characters.
+  const maxChars = Math.max(
+    1,
+    ...lines.map((l) =>
+      params.writingMode === "vertical-rl"
+        ? verticalTextCells(l).length
+        : [...l].length,
+    ),
+  );
   const along = params.fontSize + (maxChars - 1) * charAdvance;
   const across = lines.length * lineAdvance;
   return params.writingMode === "vertical-rl"
