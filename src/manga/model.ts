@@ -1244,7 +1244,7 @@ export function createBalloonLayerInPanel(
   panel: PanelGroup,
   start: { x: number; y: number },
   point: { x: number; y: number },
-  shape: BalloonSpec["shape"] | null = "ellipse",
+  shape: BalloonSpec["shape"] = "ellipse",
   fontSize?: number,
   idGen: IdGen = defaultIdGen,
   adjust?: { shapeValue: number; widthWobble: number; seed?: number },
@@ -1271,17 +1271,15 @@ export function createBalloonLayerInPanel(
       ...(fontSize != null ? { fontSize } : {}),
     },
     rect,
-    shape
-      ? {
-          shape,
-          shapeValue: adjust?.shapeValue ?? defaultBalloonShapeValue(shape),
-          widthWobble:
-            adjust?.widthWobble ?? defaultBalloonWidthWobble(shape),
-          seed: adjust?.seed ?? newBalloonSeed(),
-          tail: null,
-          fill: initial.fill,
-        }
-      : null,
+    {
+      shape,
+      shapeValue: adjust?.shapeValue ?? defaultBalloonShapeValue(shape),
+      widthWobble:
+        adjust?.widthWobble ?? defaultBalloonWidthWobble(shape),
+      seed: adjust?.seed ?? newBalloonSeed(),
+      tail: null,
+      fill: initial.fill,
+    },
     idGen,
     "吹き出し",
     "balloon",

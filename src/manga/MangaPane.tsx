@@ -664,9 +664,11 @@ export function MangaPane(props: {
     "balloon" | "tail"
   >("balloon");
   const [balloonEraser, setBalloonEraser] = useState(false);
-  const [balloonShape, setBalloonShape] = useState<
-    BalloonSpec["shape"] | null
-  >("ellipse");
+  // Five kinds (keim 2026-12-30): the former none kind
+  // is deleted, so the creation shape is always a shape;
+  // lettering only is the plain text layer.
+  const [balloonShape, setBalloonShape] =
+    useState<BalloonSpec["shape"]>("ellipse");
   // Adjustment values (keim 2026-12-30): creation
   // defaults, also applied to the last touched balloon
   // layer like 種類 / サイズ. Each shape's setting is
@@ -1706,9 +1708,9 @@ export function MangaPane(props: {
   // 種類 / サイズ (judgment): the creation defaults, and
   // shared-property changes on the balloon layer last
   // touched in this function when there is one.
-  const applyBalloonKind = (shape: BalloonSpec["shape"] | null) => {
+  const applyBalloonKind = (shape: BalloonSpec["shape"]) => {
     setBalloonShape(shape);
-    if (shape) setBalloonAdjust(balloonAdjustSettings(shape));
+    setBalloonAdjust(balloonAdjustSettings(shape));
     setBalloonPopup(null);
     const target = balloonTargetRef.current;
     if (!page || !target) return;
@@ -1720,15 +1722,13 @@ export function MangaPane(props: {
     const spec = balloonSpecOf(layer);
     applyBalloonSpec(panel.id, layer.id, {
       ...spec,
-      balloon: shape
-        ? {
-            shape,
-            ...balloonAdjustSettings(shape),
-            seed: spec.balloon?.seed ?? newBalloonSeed(),
-            tail: spec.balloon?.tail ?? null,
-            fill: spec.balloon?.fill ?? lastBalloonSettings().fill,
-          }
-        : null,
+      balloon: {
+        shape,
+        ...balloonAdjustSettings(shape),
+        seed: spec.balloon?.seed ?? newBalloonSeed(),
+        tail: spec.balloon?.tail ?? null,
+        fill: spec.balloon?.fill ?? lastBalloonSettings().fill,
+      },
     });
   };
   const applyBalloonFontSize = (fontSize: number) => {
@@ -1752,7 +1752,7 @@ export function MangaPane(props: {
   const applyBalloonAdjust = (patch: Partial<typeof balloonAdjust>) => {
     const next = { ...balloonAdjust, ...patch };
     setBalloonAdjust(next);
-    if (balloonShape) recordBalloonAdjustSettings(balloonShape, next);
+    recordBalloonAdjustSettings(balloonShape, next);
     const target = balloonTargetRef.current;
     if (!page || !target) return;
     const panel = page.panels.find((pn) => pn.id === target.panelId);
@@ -3743,19 +3743,9 @@ export function MangaPane(props: {
                 className="grid"
                 role="group"
                 aria-label="吹き出しの種類の選択"
-                style={{ gridTemplateColumns: "repeat(4, minmax(0, 1fr))" }}
+                style={{ gridTemplateColumns: "repeat(5, minmax(0, 1fr))" }}
               >
-                {(
-                  [
-                    ...BALLOON_SHAPE_OPTIONS.map(
-                      (o) => [o.value, o.label] as [
-                        BalloonSpec["shape"] | null,
-                        string,
-                      ],
-                    ),
-                    [null, "なし"] as [BalloonSpec["shape"] | null, string],
-                  ]
-                ).map(([shape, label]) => (
+                {BALLOON_SHAPE_OPTIONS.map(({ value: shape, label }) => (
                   <button
                     key={label}
                     type="button"
@@ -3865,9 +3855,7 @@ export function MangaPane(props: {
                 style={{ minHeight: "3.25rem" }}
               >
                 <span className="text-xs">
-                  {balloonShape
-                    ? balloonShapeLabel(balloonShape)
-                    : "なし"}
+                  {balloonShapeLabel(balloonShape)}
                 </span>
                 種類
               </button>

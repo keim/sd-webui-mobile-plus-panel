@@ -3503,38 +3503,32 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                 )}
                 {layerCellPopup === "balloonKind" && activeText && (
                   <div className="absolute z-30 border border-[var(--border)] bg-[var(--surface)]" role="group" aria-label="種類の選択" style={{ bottom: "11.25rem", left: 0, width: "calc(100% * 5 / 6)" }}>
-                    <div className="grid grid-cols-4">
-                      {(
-                        [
-                          ...BALLOON_SHAPE_OPTIONS.map(
-                            (o) => [o.value, o.label] as const,
-                          ),
-                          ["none", "なし"] as const,
-                        ]
-                      ).map(([value, label]) => (
+                    {/* Five kinds in one row of five
+                        (keim 2026-12-30): the former
+                        none kind is deleted; lettering
+                        only is the plain text layer. */}
+                    <div className="grid grid-cols-5">
+                      {BALLOON_SHAPE_OPTIONS.map(({ value, label }) => (
                         <button
                           key={value}
                           type="button"
                           aria-label={`バルーン${label}`}
-                          aria-pressed={(activeText.balloon?.shape ?? "none") === value}
+                          aria-pressed={activeText.balloon?.shape === value}
                           onClick={() => {
                             updateActiveTextLayer({
-                              balloon:
-                                value === "none"
-                                  ? null
-                                  : {
-                                      shape: value,
-                                      // Per-shape remembered
-                                      // adjustment (keim
-                                      // 2026-12-30), shared
-                                      // app-wide.
-                                      ...balloonAdjustSettings(value),
-                                      seed:
-                                        activeText.balloon?.seed ??
-                                        newBalloonSeed(),
-                                      tail: activeText.balloon?.tail ?? null,
-                                      fill: activeText.balloon?.fill ?? "#ffffff",
-                                    },
+                              balloon: {
+                                shape: value,
+                                // Per-shape remembered
+                                // adjustment (keim
+                                // 2026-12-30), shared
+                                // app-wide.
+                                ...balloonAdjustSettings(value),
+                                seed:
+                                  activeText.balloon?.seed ??
+                                  newBalloonSeed(),
+                                tail: activeText.balloon?.tail ?? null,
+                                fill: activeText.balloon?.fill ?? "#ffffff",
+                              },
                             });
                             setLayerCellPopup(null);
                           }}
@@ -3542,7 +3536,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                           style={{
                             minHeight: "2.5rem",
                             backgroundColor:
-                              (activeText.balloon?.shape ?? "none") === value
+                              activeText.balloon?.shape === value
                                 ? "var(--surface-alt)"
                                 : undefined,
                           }}

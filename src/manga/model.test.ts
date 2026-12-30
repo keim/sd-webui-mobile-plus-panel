@@ -1665,18 +1665,17 @@ describe("manga-pane balloon drag creation (keim 2026-12-30)", () => {
     expect(placed.layer.params).toMatchObject({ text: "", fontSize: 44, writingMode: "vertical-rl" });
     expect(placed.layer.balloon).toMatchObject({ shape: "cloud", tail: null, fill: "#ffffff" });
     expect(typeof placed.layer.balloon?.seed).toBe("number");
-    // Default shape is ellipse at n3 (keim 2026-12-30).
+    // Default shape is ellipse 3/0 (keim 2026-12-30
+    // defaults: 楕円30, 四角00, ギザ33, 不安32, 雲形32).
     const dflt = createBalloonLayerInPanel(
       panel, { x: 400, y: 500 }, { x: 600, y: 800 }, undefined, undefined, seqIds())!;
-    expect(dflt.layer.balloon).toMatchObject({ shape: "ellipse", shapeValue: 4, widthWobble: 0 });
+    expect(dflt.layer.balloon).toMatchObject({ shape: "ellipse", shapeValue: 3, widthWobble: 0 });
     // A side under 40px expands in the drag direction.
     const small = createBalloonLayerInPanel(
       panel, { x: 500, y: 700 }, { x: 490, y: 690 }, "ellipse", undefined, seqIds())!;
     expect(small.layer.rect).toEqual({ minX: 460, minY: 660, maxX: 500, maxY: 700 });
-    // Shape null = balloon-none layer.
-    const none = createBalloonLayerInPanel(
-      panel, { x: 400, y: 500 }, { x: 600, y: 800 }, null, undefined, seqIds())!;
-    expect(none.layer.balloon).toBeNull();
+    // Five kinds only (keim 2026-12-30): no none kind;
+    // every creation carries a balloon shape.
   });
   it("returns null at the layer cap", () => {
     const panel = createPanel({ minX: 0, minY: 0, maxX: 900, maxY: 1300 }, seqIds());
@@ -1754,13 +1753,13 @@ describe("per-shape balloon adjustment memory (keim 2026-12-30)", () => {
       },
     };
     try {
-      // Standards: ellipse n3/0, spike height 1.3 (stop
-      // 4)/2, cloud 3/2, rect 3/0, uneasy 4/2.
-      expect(balloonAdjustSettings("ellipse")).toEqual({ shapeValue: 4, widthWobble: 0 });
-      expect(balloonAdjustSettings("spike")).toEqual({ shapeValue: 4, widthWobble: 2 });
+      // Standards (keim 2026-12-30 defaults): 楕円30,
+      // 四角00, ギザ33, 不安32, 雲形32.
+      expect(balloonAdjustSettings("ellipse")).toEqual({ shapeValue: 3, widthWobble: 0 });
+      expect(balloonAdjustSettings("spike")).toEqual({ shapeValue: 3, widthWobble: 3 });
       expect(balloonAdjustSettings("cloud")).toEqual({ shapeValue: 3, widthWobble: 2 });
-      expect(balloonAdjustSettings("rect")).toEqual({ shapeValue: 3, widthWobble: 0 });
-      expect(balloonAdjustSettings("uneasy")).toEqual({ shapeValue: 4, widthWobble: 2 });
+      expect(balloonAdjustSettings("rect")).toEqual({ shapeValue: 0, widthWobble: 0 });
+      expect(balloonAdjustSettings("uneasy")).toEqual({ shapeValue: 3, widthWobble: 2 });
       recordBalloonAdjustSettings("spike", { shapeValue: 6, widthWobble: 4 });
       recordBalloonAdjustSettings("ellipse", { shapeValue: 5, widthWobble: 1 });
       expect(balloonAdjustSettings("spike")).toEqual({ shapeValue: 6, widthWobble: 4 });

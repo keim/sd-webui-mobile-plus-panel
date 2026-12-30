@@ -488,7 +488,8 @@ export function textScaleDrag(
 // irregularity from the lobe's fixed seed (mulberry32):
 // spike = reverse-arc jagged (concave quadratic sides,
 // hand-scattered tip length / angle / valley depth),
-// uneasy = n3 superellipse with weak low-frequency radial
+// uneasy = superellipse (n from the shape value) with
+// weak low-frequency radial
 // noise (Perlin-like sum of sines, ~3% amplitude),
 // cloud = hand-random scallops (bump angle / radius /
 // bulge scattered). Rect keeps roundRect; its inside test
@@ -626,7 +627,8 @@ export function balloonOutlinePoints(
   // Superellipse family: the exponent n comes from the
   // shape value for ellipse AND uneasy (keim 2026-12-30
   // revision: 不安の形状値は超楕円n値; 2 / 2.25 / 2.5 /
-  // 2.75 / 3 / 3.5 / 4, default n=3). Uneasy adds
+  // 2.75 / 3 / 3.5 / 4, standard stop 3 = n2.75).
+  // Uneasy adds
   // radial Perlin-like noise whose multiplier follows
   // the width-wobble stop (same-day revision: stop 0 =
   // the reported noise, stop 4 = 1.2x it), coupled with

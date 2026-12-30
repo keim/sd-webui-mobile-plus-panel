@@ -73,14 +73,17 @@ export type BalloonTail = {
   baseWidth?: number;
 };
 // Balloon shapes (keim 2026-12-30, reorganized again the
-// same day): six kinds including none (balloon=null) —
-// ellipse / rect / spike (reverse-arc jagged) / uneasy
-// (n3 + weak low-frequency noise) / cloud (hand-random
-// scallops). The former n3 kind is folded into the
-// ellipse's shape value (the superellipse exponent n);
-// the creation default stays n=3. Stored documents are
-// development version 0, so old shape values are not
-// converted.
+// same day): five kinds — ellipse / rect / spike
+// (reverse-arc jagged) / uneasy (superellipse + weak
+// low-frequency noise) / cloud (hand-random scallops).
+// The former n3 kind is folded into the ellipse's shape
+// value (the superellipse exponent n), and the former
+// none kind is deleted (same-day revision): lettering
+// without a balloon is the plain text layer (TXT), not
+// a balloon shape. Stored documents are development
+// version 0, so old shape values are not converted; a
+// balloon layer stored with balloon=null still renders
+// lettering-only and regains a shape by picking one.
 export type BalloonShape =
   | "ellipse"
   | "rect"
@@ -124,18 +127,18 @@ export function balloonShapeLabel(shape: BalloonShape): string {
 // random — the stop is the strength of the
 // deterministic corner-sharpening thickness modulation
 // (spike: outer tips thin; cloud: inner joints thin).
-// Wobble defaults to 0 for ellipse / rect (clean line)
-// and 2 for the hand-drawn shapes.
+// Standard values (keim 2026-12-30, shape value / width
+// wobble): ellipse 3/0, rect 0/0, spike 3/3, uneasy
+// 3/2, cloud 3/2.
 export const BALLOON_SHAPE_VALUE_MAX = 6;
 export const BALLOON_WIDTH_WOBBLE_MAX = 4;
 export const BALLOON_ELLIPSE_N = [2, 2.25, 2.5, 2.75, 3, 3.5, 4] as const;
 export const BALLOON_RECT_CORNER_PX = [0, 6, 12, 18, 24, 36, 56] as const;
-// Height-difference scale for spike / cloud. Cloud's
-// standard stop 3 (= 1) is the pre-slider appearance;
-// spike's standard is stop 4 (= 1.3), the former 1.3x
-// promoted to the baseline (keim 2026-12-30). The
-// random scatter around it stays at the reported
-// width 1 (乱数幅は1採用).
+// Height-difference scale for spike / cloud. The
+// standard stop is 3 (= 1) for both (keim 2026-12-30
+// defaults: spike 3/3, cloud 3/2); stop 4 (= 1.3) is
+// one step up. The random scatter around it stays at
+// the reported width 1 (乱数幅は1採用).
 export const BALLOON_HEIGHT_SCALE = [0.3, 0.6, 0.85, 1, 1.3, 1.7, 2.2] as const;
 // Uneasy Perlin-noise multiplier per width-wobble stop
 // (keim 2026-12-30): stop 0 keeps the reported noise,
@@ -152,13 +155,19 @@ export const BALLOON_WOBBLE_AMPLITUDE = [0, 0.15, 0.3, 0.5, 0.75] as const;
 export const BALLOON_SPIKE_SHARPEN = [0, 0.6, 1.2, 1.9, 2.7] as const;
 export const BALLOON_CLOUD_SHARPEN = [0, 1.5, 3, 4.5, 6] as const;
 export function defaultBalloonShapeValue(shape: BalloonShape): number {
-  // Ellipse / uneasy: n=3 (stop 4). Spike: height
-  // difference 1.3 baseline (stop 4). Rect / cloud:
-  // stop 3 (corner 18px / height difference 1).
-  return shape === "rect" || shape === "cloud" ? 3 : 4;
+  // Standards (keim 2026-12-30): ellipse / spike /
+  // uneasy / cloud stop 3 (n=2.75 / height difference
+  // 1), rect stop 0 (corner 0px).
+  return shape === "rect" ? 0 : 3;
 }
 export function defaultBalloonWidthWobble(shape: BalloonShape): number {
-  return shape === "ellipse" || shape === "rect" ? 0 : 2;
+  // Standards (keim 2026-12-30): ellipse / rect 0
+  // (clean line), spike 3, uneasy / cloud 2.
+  return shape === "ellipse" || shape === "rect"
+    ? 0
+    : shape === "spike"
+      ? 3
+      : 2;
 }
 export function clampBalloonShapeValue(v: number | undefined, shape: BalloonShape): number {
   const n = v == null || !Number.isFinite(v) ? defaultBalloonShapeValue(shape) : Math.round(v);

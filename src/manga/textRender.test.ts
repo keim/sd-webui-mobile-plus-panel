@@ -518,9 +518,10 @@ describe("balloon shapes (keim 2026-12-30 reorganization)", () => {
     shape, shapeValue, seed, tail: null, fill: "#ffffff", rect, text: "", offsetX: 0, offsetY: 0,
   });
   it("ellipse shape value n: n3 fuller than n2 at the corner", () => {
-    // Normalized (0.78, 0.78): n2 1.217 > 1 outside,
-    // n3 0.949 < 1 inside. Default shape value is n3.
-    const p = { x: 500 + 78, y: 350 + 117 };
+    // Normalized (0.75, 0.75): n2 1.125 > 1 outside,
+    // n3 0.844 < 1 inside. The standard shape value
+    // (stop 3, n2.75: 0.907) is inside too.
+    const p = { x: 500 + 75, y: 350 + 112.5 };
     expect(pointInBalloon(lobeOf("ellipse", 42, 0), p)).toBe(false);
     expect(pointInBalloon(lobeOf("ellipse", 42, 4), p)).toBe(true);
     expect(pointInBalloon(lobeOf("ellipse"), p)).toBe(true);
