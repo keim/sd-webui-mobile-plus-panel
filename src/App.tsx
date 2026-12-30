@@ -6309,10 +6309,16 @@ export function App() {
     // is drawn as the drag-point rectangle itself, so
     // the grabbable area is visible. Screen-space quad
     // points, so the tol is already in display px.
+    // Plain text (keim 2026-12-30): the same red vertex
+    // zones, green move zone, and a blue rotation zone.
+    const drawTextTransform =
+      drawOpen && balloonData?.text?.variant === "text";
     if (
       balloonDrawQuads &&
-      balloonData?.text?.variant !== "text" &&
-      balloonTool !== "tail" &&
+      (drawTextTransform ||
+        (balloonData?.text?.variant !== "text" &&
+          !!balloonData?.text?.balloon &&
+          balloonTool !== "tail")) &&
       !drawEraserMode
     ) {
       ctx.fillStyle = "rgba(220, 38, 38, 0.18)";
@@ -6343,9 +6349,10 @@ export function App() {
     // the balloon-move grab area.
     if (
       balloonDrawQuads &&
-      balloonData?.text?.variant !== "text" &&
-      balloonData?.text?.balloon &&
-      balloonTool === "balloon" &&
+      (drawTextTransform ||
+        (balloonData?.text?.variant !== "text" &&
+          balloonData?.text?.balloon &&
+          balloonTool === "balloon")) &&
       !drawEraserMode
     ) {
       ctx.fillStyle = "rgba(22, 163, 74, 0.18)";
@@ -6367,13 +6374,14 @@ export function App() {
     const balloonTailTool = !!balloonDrawQuads && balloonTool === "tail" &&
       balloonData?.text?.variant !== "text" && !!balloonData?.text?.balloon;
     if (!balloonTailTool) {
-      for (const pts of ptsList)
-        for (const pt of pts) drawHandle(pt.x, pt.y);
+      // Plain-text draw shows the red / green / blue
+      // judgment zones only, no white handles (keim
+      // 2026-12-30, judgment).
+      if (!drawTextTransform)
+        for (const pts of ptsList)
+          for (const pt of pts) drawHandle(pt.x, pt.y);
       // Balloon-none drag point: blue judgment square
-      // 20 display px below the text bbox bottom. A
-      // text layer draws NO drag-point judgment frame
-      // (keim 2026-12-30); its selection dashed frame
-      // and transform handles remain (judgment).
+      // 20 display px below the text bbox bottom.
       if (balloonDrawQuads &&
           balloonData?.text?.variant !== "text" &&
           !balloonData?.text?.balloon) {
@@ -6416,13 +6424,10 @@ export function App() {
       ctx.fillRect(pt.x - 20, pt.y - 20, 40, 40);
       ctx.strokeRect(pt.x - 20, pt.y - 20, 40, 40);
     }
-    // Edge / rotation handles show in the layer tool and
-    // in plain-text draw (keim 2026-12-30: scale /
-    // rotate like the layer function, font size follows
-    // enlargement): balloon draw has no layer move /
-    // scale / rotate operation, so no such handles.
-    const drawTextTransform =
-      drawOpen && balloonData?.text?.variant === "text";
+    // Edge handles show in the layer tool only. Plain-
+    // text draw rotates from the blue judgment square
+    // above the top edge (keim 2026-12-30); balloon
+    // draw has no layer move / scale / rotate.
     if (layerOpen || drawTextTransform) {
       // Rotation distance in natural px: display distance
       // divided by the display scale (kx = display/natural).
@@ -6451,17 +6456,26 @@ export function App() {
         ctx.setLineDash([]);
         ctx.lineDashOffset = 0;
       }
-      for (const h of handles) {
-        if (
-          h.kind === "nw" ||
-          h.kind === "ne" ||
-          h.kind === "se" ||
-          h.kind === "sw"
-        ) {
-          continue;
+      if (drawTextTransform && tip) {
+        const pt = toScreen(tip);
+        ctx.fillStyle = "rgba(37, 99, 235, 0.18)";
+        ctx.strokeStyle = "rgba(37, 99, 235, 0.95)";
+        ctx.lineWidth = 1;
+        ctx.fillRect(pt.x - 20, pt.y - 20, 40, 40);
+        ctx.strokeRect(pt.x - 20, pt.y - 20, 40, 40);
+      } else {
+        for (const h of handles) {
+          if (
+            h.kind === "nw" ||
+            h.kind === "ne" ||
+            h.kind === "se" ||
+            h.kind === "sw"
+          ) {
+            continue;
+          }
+          const pt = toScreen(h);
+          drawHandle(pt.x, pt.y);
         }
-        const pt = toScreen(h);
-        drawHandle(pt.x, pt.y);
       }
     }
   }

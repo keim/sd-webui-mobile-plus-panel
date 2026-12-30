@@ -30,7 +30,9 @@ import {
   VERTEX_INWARD_HIT_PX,
   balloonMoveHit,
   balloonMoveHitZone,
+  outwardCornerHit,
   outwardCornerHitZone,
+  snapRotationAngle,
   affineApply,
   affineInvert,
   BALLOON_FONT_SIZE_STOPS,
@@ -119,6 +121,7 @@ import { api } from "../api";
 import { savePageToArchive } from "./serverSync";
 import {
   balloonLobeMoved,
+  balloonLobeResized,
   balloonLobeRemoved,
   balloonLobes,
   balloonTailDropSettled,
@@ -725,7 +728,8 @@ export function MangaPane(props: {
   } | null>(null);
   const balloonDragRef = useRef<{
     pointerId: number;
-    kind: "create" | "move" | "text" | "tail" | "tailTip" | "tap" | "textItem";
+    kind: "create" | "move" | "text" | "tail" | "tailTip" | "tap" | "textItem" | "vertex" | "rotate";
+    corner?: number;
     wasSelected?: boolean;
     panelId: string;
     layerId: string | null;
@@ -1625,13 +1629,21 @@ export function MangaPane(props: {
         const layer = panel.layers[j] as Layer;
         if (
           layer.kind !== "text" ||
-          (layer.variant ?? "balloon") !== "balloon" ||
-          !layer.balloon ||
           !layer.visible ||
-          layer.locked
+          layer.locked ||
+          ((layer.variant ?? "balloon") !== "text" && !layer.balloon)
         )
           continue;
-        const lobes = balloonLobes(balloonSpecOf(layer));
+        const spec0 = balloonSpecOf(layer);
+        if (spec0.variant === "text") {
+          if (balloonMoveHit(
+            lobePageQuad(layer, textBlockBBox(spec0, -1)), pt, tol)) {
+            const specPt = specPointOf(layer, pt);
+            if (specPt) return { panel, layer, lobeIndex: -1, specPt };
+          }
+          continue;
+        }
+        const lobes = balloonLobes(spec0);
         for (let k = lobes.length - 1; k >= 0; k--) {
           if (balloonMoveHit(lobePageQuad(layer, lobes[k]!.rect), pt, tol)) {
             const specPt = specPointOf(layer, pt);
@@ -1642,11 +1654,101 @@ export function MangaPane(props: {
     }
     return null;
   };
+  // Vertex resize grab (keim 2026-12-30): balloon lobes
+  // and the plain-text block alike, 40 display px
+  // outward of the corner and 0 inward (red zones).
+  // Topmost first, nearest vertex wins.
+  const balloonVertexHitAt = (
+    pt: { x: number; y: number },
+  ): {
+    panel: PanelGroup; layer: TextLayer; lobeIndex: number;
+    corner: number; specPt: { x: number; y: number }; dist: number;
+  } | null => {
+    if (!page) return null;
+    const tol = VERTEX_OUTWARD_HIT_PX / Math.max(displayScale(), 0.01);
+    const ordered = paintOrderPanels(page);
+    let best: {
+      panel: PanelGroup; layer: TextLayer; lobeIndex: number;
+      corner: number; specPt: { x: number; y: number }; dist: number;
+    } | null = null;
+    for (let i = ordered.length - 1; i >= 0; i--) {
+      const panel = ordered[i] as PanelGroup;
+      if (panel.frame.style === "none") continue;
+      for (let j = panel.layers.length - 1; j >= 0; j--) {
+        const layer = panel.layers[j] as Layer;
+        if (
+          layer.kind !== "text" || !layer.visible || layer.locked ||
+          ((layer.variant ?? "balloon") !== "text" && !layer.balloon)
+        ) continue;
+        const spec = balloonSpecOf(layer);
+        const rects = spec.variant === "text"
+          ? [{ rect: textBlockBBox(spec, -1), lobeIndex: -1 }]
+          : balloonLobes(spec).map((lobe, k) => ({
+              rect: lobe.rect, lobeIndex: k - 1,
+            }));
+        for (const { rect, lobeIndex } of rects) {
+          const hit = outwardCornerHit(
+            lobePageQuad(layer, rect), pt, tol, 0);
+          if (hit && (!best || hit.dist < best.dist)) {
+            const specPt = specPointOf(layer, pt);
+            if (specPt)
+              best = {
+                panel, layer, lobeIndex,
+                corner: hit.corner, specPt, dist: hit.dist,
+              };
+          }
+        }
+      }
+      if (best) break;
+    }
+    return best;
+  };
+  // Plain-text rotation grab (keim 2026-12-30): the blue
+  // 40 display px square above the top edge midpoint.
+  const textRotateHitAt = (pt: { x: number; y: number }) => {
+    if (!page) return null;
+    const scale = Math.max(displayScale(), 0.01);
+    const ordered = paintOrderPanels(page);
+    for (let i = ordered.length - 1; i >= 0; i--) {
+      const panel = ordered[i] as PanelGroup;
+      if (panel.frame.style === "none") continue;
+      for (let j = panel.layers.length - 1; j >= 0; j--) {
+        const layer = panel.layers[j] as Layer;
+        if (
+          layer.kind !== "text" ||
+          (layer.variant ?? "balloon") !== "text" ||
+          !layer.visible || layer.locked
+        ) continue;
+        const quad = lobePageQuad(
+          layer, textBlockBBox(balloonSpecOf(layer), -1));
+        const topMid = {
+          x: (quad[0]!.x + quad[1]!.x) / 2,
+          y: (quad[0]!.y + quad[1]!.y) / 2,
+        };
+        const vx = quad[3]!.x - quad[0]!.x;
+        const vy = quad[3]!.y - quad[0]!.y;
+        const len = Math.hypot(vx, vy) || 1;
+        const tip = {
+          x: topMid.x - (vx / len) * (ROT_HANDLE_DIST_PX / scale),
+          y: topMid.y - (vy / len) * (ROT_HANDLE_DIST_PX / scale),
+        };
+        const tol = DRAG_HIT_HALF_PX / scale;
+        if (Math.abs(tip.x - pt.x) <= tol &&
+            Math.abs(tip.y - pt.y) <= tol) {
+          const specPt = specPointOf(layer, pt);
+          if (specPt)
+            return { panel, layer, lobeIndex: -1, specPt };
+        }
+      }
+    }
+    return null;
+  };
   // Write a modified spec back into its layer / panel.
   const applyBalloonSpec = (
     panelId: string,
     layerId: string,
     spec: DrawTextSpec,
+    affine?: TextLayer["affine"],
   ) => {
     if (!page) return;
     const panel = page.panels.find((pn) => pn.id === panelId);
@@ -1663,6 +1765,7 @@ export function MangaPane(props: {
               y: spec.y,
               balloon: spec.balloon,
               extraBalloons: spec.extraBalloons ?? [],
+              ...(affine ? { affine } : {}),
               contentVersion: l.contentVersion + 1,
             }
           : l),
@@ -1922,10 +2025,32 @@ export function MangaPane(props: {
         armed: false,
       };
       if (balloonTool === "balloon") {
-        // Green zone moves the balloon; inside drag moves
-        // the lettering (keim 2026-12-30).
-        const moveHit = balloonMoveHitAt(pt);
-        if (moveHit) {
+        // Vertex (red) resizes, blue square rotates plain
+        // text, green zone moves, inside drag moves the
+        // lettering / text (keim 2026-12-30).
+        const vertexHit = balloonVertexHitAt(pt);
+        const vertexCorner = vertexHit?.corner;
+        const rotateHit = vertexHit ? null : textRotateHitAt(pt);
+        const zoneHit = vertexHit ?? rotateHit;
+        if (zoneHit) {
+          setBalloonSelection({
+            panelId: zoneHit.panel.id, layerId: zoneHit.layer.id,
+            index: zoneHit.lobeIndex,
+          });
+          balloonTargetRef.current = {
+            panelId: zoneHit.panel.id, layerId: zoneHit.layer.id,
+          };
+          setSelectedPanelId(zoneHit.panel.id);
+          balloonDragRef.current = {
+            ...base, wasSelected: false,
+            kind: vertexHit ? "vertex" : "rotate",
+            corner: vertexCorner,
+            panelId: zoneHit.panel.id,
+            layerId: zoneHit.layer.id, lobeIndex: zoneHit.lobeIndex,
+            startSpec: zoneHit.specPt, origLayer: zoneHit.layer,
+          };
+        } else if (balloonMoveHitAt(pt)) {
+          const moveHit = balloonMoveHitAt(pt)!;
           setBalloonSelection({
             panelId: moveHit.panel.id, layerId: moveHit.layer.id,
             index: moveHit.lobeIndex,
@@ -1935,7 +2060,10 @@ export function MangaPane(props: {
           };
           setSelectedPanelId(moveHit.panel.id);
           balloonDragRef.current = {
-            ...base, kind: "move", panelId: moveHit.panel.id,
+            ...base, wasSelected: false,
+            kind: (moveHit.layer.variant ?? "balloon") === "text"
+              ? "textItem" : "move",
+            panelId: moveHit.panel.id,
             layerId: moveHit.layer.id, lobeIndex: moveHit.lobeIndex,
             startSpec: moveHit.specPt, origLayer: moveHit.layer,
           };
@@ -2198,7 +2326,78 @@ export function MangaPane(props: {
               const lobe =
                 balloonLobes(spec)[balloonDrag.lobeIndex + 1];
               let next: DrawTextSpec | null = null;
-              if (balloonDrag.kind === "textItem") {
+              let nextAffine: TextLayer["affine"] | undefined;
+              if (balloonDrag.kind === "vertex" &&
+                  balloonDrag.corner != null) {
+                if (spec.variant === "text") {
+                  // Vertex scale changes the font size
+                  // itself, opposite corner fixed in page
+                  // space (keim 2026-12-30).
+                  const quad = lobePageQuad(
+                    orig, textBlockBBox(spec, -1));
+                  const opp = quad[(balloonDrag.corner + 2) % 4]!;
+                  const d0 = Math.hypot(
+                    balloonDrag.startPage.x - opp.x,
+                    balloonDrag.startPage.y - opp.y) || 1;
+                  const d1 = Math.hypot(pt.x - opp.x, pt.y - opp.y);
+                  const fontSize = Math.round(Math.min(256,
+                    Math.max(12, spec.params.fontSize * d1 / d0)) * 10) / 10;
+                  next = {
+                    ...spec,
+                    params: { ...spec.params, fontSize },
+                  };
+                  const rect = textBlockBBox(next, -1);
+                  next = { ...next, rect };
+                  const oppSpec = [
+                    { x: rect.minX, y: rect.minY },
+                    { x: rect.maxX, y: rect.minY },
+                    { x: rect.maxX, y: rect.maxY },
+                    { x: rect.minX, y: rect.maxY },
+                  ][(balloonDrag.corner + 2) % 4]!;
+                  const lx = oppSpec.x - rect.minX;
+                  const ly = oppSpec.y - rect.minY;
+                  nextAffine = {
+                    ...orig.affine,
+                    e: opp.x - (orig.affine.a * lx + orig.affine.c * ly),
+                    f: opp.y - (orig.affine.b * lx + orig.affine.d * ly),
+                  };
+                } else {
+                  next = balloonLobeResized(
+                    spec, balloonDrag.lobeIndex,
+                    balloonDrag.corner, cur);
+                }
+              } else if (balloonDrag.kind === "rotate") {
+                const quad = lobePageQuad(
+                  orig, textBlockBBox(spec, -1));
+                const center = {
+                  x: (quad[0]!.x + quad[2]!.x) / 2,
+                  y: (quad[0]!.y + quad[2]!.y) / 2,
+                };
+                const a0 = Math.atan2(
+                  balloonDrag.startPage.y - center.y,
+                  balloonDrag.startPage.x - center.x);
+                const a1 = Math.atan2(pt.y - center.y, pt.x - center.x);
+                const base = Math.atan2(orig.affine.b, orig.affine.a);
+                const radius = Math.hypot(pt.x - center.x, pt.y - center.y);
+                const snapped = snapRotationAngle(
+                  base + (a1 - a0), radius,
+                  1 / Math.max(displayScale(), 0.01));
+                const delta = snapped - base;
+                const cos = Math.cos(delta);
+                const sin = Math.sin(delta);
+                const m = orig.affine;
+                next = spec;
+                nextAffine = {
+                  a: cos * m.a - sin * m.b,
+                  b: sin * m.a + cos * m.b,
+                  c: cos * m.c - sin * m.d,
+                  d: sin * m.c + cos * m.d,
+                  e: center.x + cos * (m.e - center.x) -
+                    sin * (m.f - center.y),
+                  f: center.y + sin * (m.e - center.x) +
+                    cos * (m.f - center.y),
+                };
+              } else if (balloonDrag.kind === "textItem") {
                 const anchor = textAnchorOf(spec, balloonDrag.lobeIndex);
                 next = { ...spec, x: Math.round(anchor.x + dx),
                       y: Math.round(anchor.y + dy) };
@@ -2304,7 +2503,8 @@ export function MangaPane(props: {
                   layerId: balloonDrag.layerId,
                 };
                 applyBalloonSpec(
-                  balloonDrag.panelId, balloonDrag.layerId, next);
+                  balloonDrag.panelId, balloonDrag.layerId, next,
+                  nextAffine);
               }
             }
           }
@@ -3098,9 +3298,9 @@ export function MangaPane(props: {
             )}
             {/* Selected balloon / text (keim 2026-12-30):
                 1px dashed frame + drag-point judgment
-                squares for the one selected item; a text
-                layer draws no judgment frame (keim
-                2026-12-30), dashed frame only. */}
+                zones for the one selected item. Plain
+                text: red vertex zones, green move zone,
+                blue rotation square. */}
             {tool === "balloon" && balloonSelection && (() => {
               const panel = page.panels.find(
                 (pn) => pn.id === balloonSelection.panelId);
@@ -3129,6 +3329,21 @@ export function MangaPane(props: {
                     maxY: (lobe.tail?.y ?? (rect.minY + rect.maxY) / 2),
                   })[0]!
                 : null;
+              const isText = spec.variant === "text";
+              const rotTip = (() => {
+                const topMid = {
+                  x: (quad[0]!.x + quad[1]!.x) / 2,
+                  y: (quad[0]!.y + quad[1]!.y) / 2,
+                };
+                const vx = quad[3]!.x - quad[0]!.x;
+                const vy = quad[3]!.y - quad[0]!.y;
+                const len = Math.hypot(vx, vy) || 1;
+                const dist = ROT_HANDLE_DIST_PX / Math.max(scale, 0.01);
+                return {
+                  x: topMid.x - (vx / len) * dist,
+                  y: topMid.y - (vy / len) * dist,
+                };
+              })();
               const textCx = (quad[0]!.x + quad[1]!.x) / 2;
               const textCy = Math.max(quad[2]!.y, quad[3]!.y) +
                 TEXT_DRAG_POINT_BELOW_PX / Math.max(scale, 0.01);
@@ -3142,12 +3357,13 @@ export function MangaPane(props: {
                     strokeWidth={1 / Math.max(scale, 0.01)}
                     strokeDasharray={`${4 / Math.max(scale, 0.01)} ${4 / Math.max(scale, 0.01)}`}
                   />
-                  {isBalloon && balloonTool === "balloon" && (
+                  {(isBalloon || isText) && balloonTool === "balloon" && (
                     <>
                       {[0, 1, 2, 3].map((corner) => (
                         <polygon
                           key={corner}
                           data-manga-balloon-vertex-zone="true"
+                          data-manga-text-vertex-zone={isText ? "true" : undefined}
                           points={ptsOf(outwardCornerHitZone(
                             quad, corner, tol,
                             VERTEX_INWARD_HIT_PX / Math.max(scale, 0.01)))}
@@ -3158,6 +3374,7 @@ export function MangaPane(props: {
                       ))}
                       <polygon
                         data-manga-balloon-move-zone="true"
+                        data-manga-text-move-zone={isText ? "true" : undefined}
                         points={ptsOf(balloonMoveHitZone(
                           quad,
                           BALLOON_MOVE_HIT_PX / Math.max(scale, 0.01)))}
@@ -3166,6 +3383,18 @@ export function MangaPane(props: {
                         strokeWidth={1 / Math.max(scale, 0.01)}
                       />
                     </>
+                  )}
+                  {isText && balloonTool === "balloon" && (
+                    <rect
+                      data-manga-text-rotate-zone="true"
+                      x={rotTip.x - blue / 2}
+                      y={rotTip.y - blue / 2}
+                      width={blue}
+                      height={blue}
+                      fill="rgba(37,99,235,0.18)"
+                      stroke="rgba(37,99,235,0.95)"
+                      strokeWidth={1 / Math.max(scale, 0.01)}
+                    />
                   )}
                   {isBalloon && balloonTool === "tail" && tailPt && (
                     <rect

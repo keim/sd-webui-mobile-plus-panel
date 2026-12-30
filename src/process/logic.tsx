@@ -2895,6 +2895,39 @@ function onCropPointerDown(e: ReactPointerEvent<HTMLElement>) {
         }
         return false;
       };
+      // Plain-text draw zones (keim 2026-12-30): resize
+      // is the 4 vertices only (40 display px outward,
+      // 0 inward, red), the green strip below the
+      // bottom edge moves, and the rotation area above
+      // the top edge (blue) rotates. Edge handles are
+      // gone from text draw.
+      const textZoneAt = (
+        frame: LayerQuad,
+      ): CropDragState["kind"] | "move" | null => {
+        const scale = point.scale || 1;
+        const vertex = outwardCornerHit(
+          frame,
+          point,
+          VERTEX_OUTWARD_HIT_PX * scale,
+          VERTEX_INWARD_HIT_PX * scale,
+        );
+        if (vertex)
+          return (["nw", "ne", "se", "sw"] as const)[vertex.corner]!;
+        const tip = layerFrameHandles(
+          frame,
+          ROT_HANDLE_DIST_PX * scale,
+        ).find((h) => h.kind === "rotate");
+        const tol = DRAG_HIT_HALF_PX * scale;
+        if (
+          tip &&
+          Math.abs(tip.x - point.x) <= tol &&
+          Math.abs(tip.y - point.y) <= tol
+        )
+          return "rotate";
+        if (balloonMoveHit(frame, point, BALLOON_MOVE_HIT_PX * scale))
+          return "move";
+        return null;
+      };
       // Draw-mode text edit (keim 2026-12-28): a tap (no
       // drag) opens the text input; a drag stays the
       // move / scale / rotate operation.
@@ -2936,7 +2969,7 @@ function onCropPointerDown(e: ReactPointerEvent<HTMLElement>) {
             drawBalloonTool === "balloon" &&
             (balloonVertexAt(activeSpec0, point) != null ||
               balloonMoveAt(activeSpec0, point) != null)) ||
-          (textFrame0 != null && handleAt(textFrame0) != null);
+          (textFrame0 != null && textZoneAt(textFrame0) != null);
         const hit = zoneHit ? null : textItemHitAt(point);
         const eff = effectiveTextSelection();
         textPressWasSelectedRef.current = {
@@ -3119,13 +3152,12 @@ function onCropPointerDown(e: ReactPointerEvent<HTMLElement>) {
         return;
       }
       // Plain text layer draw (keim 2026-12-30, one
-      // placement): like the layer function, corner /
-      // edge handles scale (font size follows) and the
-      // rotation handle rotates; inside drag moves the
-      // text, tap re-tap edits. No drag-point judgment
-      // frame is drawn for a text layer (keim
-      // 2026-12-30); the selection dashed frame and the
-      // transform handles remain. Outside drag adds
+      // placement): resize is the 4 vertices only (40
+      // display px outward, 0 inward, red zones; font
+      // size follows), the green strip below the bottom
+      // edge and a drag inside the text both move it,
+      // and the blue rotation area above the top edge
+      // rotates. Tap re-tap edits. Outside drag adds
       // nothing — a new placement is a new layer.
       const textSpec = drawLayerDataRef.current.get(
         drawActiveLayerRef.current,
@@ -3138,7 +3170,7 @@ function onCropPointerDown(e: ReactPointerEvent<HTMLElement>) {
         cropTapRef.current = null;
         if (!activeLayerLocked()) {
           const frame = activeLayerFrameQuad();
-          const kind = frame ? handleAt(frame) : null;
+          const kind = frame ? textZoneAt(frame) : null;
           if (frame && kind && kind !== "move") {
             setDrawBalloonLobeIndex(-1);
             setDrawTextSelection({
@@ -3151,7 +3183,12 @@ function onCropPointerDown(e: ReactPointerEvent<HTMLElement>) {
           }
           const startSpec = canvasToTextSpec(point);
           if (startSpec) {
-            const itemIndex = textItemIndexAt(textSpec, startSpec);
+            // Green zone below the bottom edge moves,
+            // and so does a drag inside the text.
+            const itemIndex =
+              kind === "move"
+                ? -1
+                : textItemIndexAt(textSpec, startSpec);
             if (itemIndex != null) {
               setDrawBalloonLobeIndex(-1);
               const anchor = textAnchorOf(textSpec, -1);
@@ -3855,7 +3892,9 @@ function onCropPointerUp(e: ReactPointerEvent<HTMLElement>) {
             setDrawBalloonLobeIndex(lobeIndex);
             setDrawTextEditOpen(true);
           }
-        } else {
+        } else if (textPressWasSelectedRef.current?.wasSelected) {
+          // A vertex / rotation zone tap does not edit
+          // (judgment, like the balloon vertex tap).
           setDrawTextEditOpen(true);
         }
         return;
