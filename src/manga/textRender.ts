@@ -1062,6 +1062,7 @@ function drawTextAt(
       // verticalGlyphKind — rotate90 turns the glyph
       // 90 degrees clockwise in its cell, … draws as ︙,
       // 、。 shift to the cell's upper right, and a
+      // small kana shift upper right, and a
       // ? / ! group sits side by side horizontally,
       // squeezed to the cell width when three glyphs
       // would overflow the column (judgment).
@@ -1081,6 +1082,16 @@ function drawTextAt(
             cell,
             colX + params.fontSize * 0.4,
             y - params.fontSize * 0.4,
+          );
+        } else if (kind === "smallKana") {
+          // Small kana sit low in their em box; shift
+          // toward the cell's upper right (keim
+          // 2026-12-31), less than 、。 since the glyph
+          // itself is larger.
+          ctx.fillText(
+            cell,
+            colX + params.fontSize * 0.16,
+            y - params.fontSize * 0.16,
           );
         } else if (kind === "tateChuYoko") {
           const w = ctx.measureText(cell).width;

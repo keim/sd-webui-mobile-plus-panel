@@ -727,6 +727,10 @@ describe("vertical glyph handling (keim 2026-12-31)", () => {
     expect(verticalGlyphKind("。")).toBe("punct");
     for (const ch of ["A", "z", "1", "(", ")", "-", "/"])
       expect(verticalGlyphKind(ch)).toBe("rotate90");
+    for (const ch of ["ぁ", "ぃ", "ぅ", "ぇ", "ぉ", "っ", "ゃ", "ゅ",
+      "ょ", "ゎ", "ァ", "ィ", "ゥ", "ェ", "ォ", "ッ", "ャ", "ュ",
+      "ョ", "ヮ"])
+      expect(verticalGlyphKind(ch)).toBe("smallKana");
     expect(verticalGlyphKind("あ")).toBe("upright");
     expect(verticalGlyphKind("？")).toBe("upright");
     expect(verticalGlyphKind("！")).toBe("upright");

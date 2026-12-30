@@ -461,7 +461,8 @@ export function lineHeightStopIndex(value: number | undefined): number {
 // long-vowel / wave / dash rotate 90 degrees, brackets
 // and quotes rotate 90 degrees clockwise, the ellipsis
 // becomes the vertical presentation form, 、。 move to
-// the cell's upper right, and halfwidth (ASCII) glyphs
+// the cell's upper right, small kana shift to the
+// cell's upper right, and halfwidth (ASCII) glyphs
 // rotate 90 degrees clockwise — except ? / ! runs,
 // which sit side by side horizontally (tate-chu-yoko),
 // up to three per cell; a longer run chunks into cells
@@ -473,6 +474,7 @@ export type VerticalGlyphKind =
   | "upright"
   | "rotate90"
   | "punct"
+  | "smallKana"
   | "ellipsis"
   | "tateChuYoko";
 const VERTICAL_ROTATE90 = new Set([
@@ -480,10 +482,20 @@ const VERTICAL_ROTATE90 = new Set([
   "（", "）", "「", "」", "『", "』", "【", "】",
   "［", "］", "〈", "〉", "“", "”", "‘", "’",
 ]);
+// Small kana (keim 2026-12-31): hiragana as listed,
+// plus the katakana equivalents (judgment: keim said
+// 平仮名カタカナの小さい文字, listing hiragana only) and
+// small ka/ke; halfwidth small katakana included too.
+const VERTICAL_SMALL_KANA = new Set([
+  "ぁ", "ぃ", "ぅ", "ぇ", "ぉ", "っ", "ゃ", "ゅ", "ょ", "ゎ", "ゕ", "ゖ",
+  "ァ", "ィ", "ゥ", "ェ", "ォ", "ッ", "ャ", "ュ", "ョ", "ヮ", "ヵ", "ヶ",
+  "ｧ", "ｨ", "ｩ", "ｪ", "ｫ", "ｬ", "ｭ", "ｮ", "ｯ",
+]);
 export function verticalGlyphKind(cell: string): VerticalGlyphKind {
   if (/^[?!]+$/.test(cell)) return "tateChuYoko";
   if (cell === "…") return "ellipsis";
   if (cell === "、" || cell === "。") return "punct";
+  if (VERTICAL_SMALL_KANA.has(cell)) return "smallKana";
   if (VERTICAL_ROTATE90.has(cell)) return "rotate90";
   const cp = cell.codePointAt(0) ?? 0;
   if (cp >= 0x21 && cp <= 0x7e) return "rotate90";
