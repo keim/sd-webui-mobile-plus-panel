@@ -44,6 +44,7 @@ import {
   type AffineMatrix,
   ROT_HANDLE_DIST_PX,
   VERTEX_OUTWARD_HIT_PX,
+  TEXT_DRAG_POINT_BELOW_PX,
   VERTEX_INWARD_HIT_PX,
   outwardCornerHitZone,
   BALLOON_MOVE_HIT_PX,
@@ -6189,11 +6190,11 @@ export function App() {
     ctx.clearRect(0, 0, aw, ah);
     const quad = activeLayerFrameQuad();
     if (!quad || disp.width <= 0) return;
-    // Balloon フキダシ / しっぽ tool: every lobe's bbox
-    // is dashed (keim 2026-12-28), not just the
-    // last-touched. The フキダシ tool also frames the
-    // last-touched lobe's lettering block (inside drag
-    // moves it, keim 2026-12-30).
+    // Balloon / text selection (keim 2026-12-30): only
+    // the selected balloon / text is framed by the 1px
+    // dashed line, with its drag-point judgment
+    // squares. The フキダシ tool also frames the
+    // selected lobe's lettering block.
     const balloonData = drawLayerDataRef.current.get(
       drawActiveLayerRef.current,
     );
@@ -6203,7 +6204,7 @@ export function App() {
       drawOpen &&
       balloonData?.text &&
       balloonData.cutout &&
-      (balloonData.text.variant === "text" || balloonData.text.balloon)
+      true
         ? (() => {
             const spec = balloonData.text!;
             const bb = textBitmapBBox(spec);
@@ -6218,15 +6219,21 @@ export function App() {
               toCanvas(r.maxX, r.maxY),
               toCanvas(r.minX, r.maxY),
             ];
-            // Plain text (keim 2026-12-29): every text
-            // block is dashed, like balloon lobes.
-            if (spec.variant === "text") {
-              return Array.from(
-                { length: textItemCount(spec) },
-                (_, i) => rectQuad(textBlockBBox(spec, i - 1)),
+            const sel = useProcessStore.getState().drawTextSelection;
+            const selIndex =
+              sel && sel.layerId === drawActiveLayerRef.current
+                ? sel.index : -1;
+            if (spec.variant === "text" || !spec.balloon) {
+              const idx = Math.min(
+                Math.max(-1, selIndex),
+                textItemCount(spec) - 2,
               );
+              return [rectQuad(textBlockBBox(spec, idx))];
             }
-            return balloonLobes(spec).map((lobe) => rectQuad(lobe.rect));
+            const lobes = balloonLobes(spec);
+            const idx = Math.min(
+              Math.max(0, selIndex + 1), lobes.length - 1);
+            return [rectQuad(lobes[idx]!.rect)];
           })()
         : null;
     const quads = balloonDrawQuads
@@ -6363,21 +6370,55 @@ export function App() {
         ctx.stroke();
       }
     }
-    const balloonTailTool = !!balloonDrawQuads && balloonTool === "tail";
+    const balloonTailTool = !!balloonDrawQuads && balloonTool === "tail" &&
+      balloonData?.text?.variant !== "text" && !!balloonData?.text?.balloon;
     if (!balloonTailTool) {
       for (const pts of ptsList)
         for (const pt of pts) drawHandle(pt.x, pt.y);
+      // Plain text / balloon-none drag point: blue
+      // judgment square 20 display px below the text
+      // bbox bottom (keim 2026-12-30).
+      if (balloonDrawQuads &&
+          (balloonData?.text?.variant === "text" ||
+           !balloonData?.text?.balloon)) {
+        const pts = ptsList[0]!;
+        const cx = (pts[0]!.x + pts[1]!.x) / 2;
+        const cy = Math.max(pts[2]!.y, pts[3]!.y) +
+          TEXT_DRAG_POINT_BELOW_PX;
+        ctx.fillStyle = "rgba(37, 99, 235, 0.18)";
+        ctx.strokeStyle = "rgba(37, 99, 235, 0.95)";
+        ctx.lineWidth = 1;
+        ctx.fillRect(cx - 20, cy - 20, 40, 40);
+        ctx.strokeRect(cx - 20, cy - 20, 40, 40);
+      }
     } else if (balloonData?.text && balloonData.cutout) {
+      // しっぽ tool (keim 2026-12-30): blue judgment
+      // square at the selected tail tip; with no tail,
+      // at the balloon center.
       const spec = balloonData.text;
       const bb = textBitmapBBox(spec);
       const m = balloonData.cutout.affine;
-      for (const lobe of balloonLobes(spec)) {
-        if (!lobe.tail) continue;
-        const tip = toScreen(
-          affineApply(m, lobe.tail.x - bb.minX, lobe.tail.y - bb.minY),
-        );
-        drawHandle(tip.x, tip.y);
-      }
+      const sel = useProcessStore.getState().drawTextSelection;
+      const selIndex =
+        sel && sel.layerId === drawActiveLayerRef.current
+          ? sel.index : -1;
+      const lobes = balloonLobes(spec);
+      const lobe = lobes[Math.min(
+        Math.max(0, selIndex + 1), lobes.length - 1)]!;
+      const center = {
+        x: (lobe.rect.minX + lobe.rect.maxX) / 2,
+        y: (lobe.rect.minY + lobe.rect.maxY) / 2,
+      };
+      const pt = toScreen(affineApply(
+        m,
+        (lobe.tail?.x ?? center.x) - bb.minX,
+        (lobe.tail?.y ?? center.y) - bb.minY,
+      ));
+      ctx.fillStyle = "rgba(37, 99, 235, 0.18)";
+      ctx.strokeStyle = "rgba(37, 99, 235, 0.95)";
+      ctx.lineWidth = 1;
+      ctx.fillRect(pt.x - 20, pt.y - 20, 40, 40);
+      ctx.strokeRect(pt.x - 20, pt.y - 20, 40, 40);
     }
     // Edge / rotation handles show in the layer tool and
     // in draw-mode plain-text transform only (keim

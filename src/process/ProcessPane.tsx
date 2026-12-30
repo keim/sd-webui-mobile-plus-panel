@@ -254,7 +254,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
     setDrawLayerBlend,
     switchDrawTool,
     toggleDrawBalloonTool,
-    toggleDrawBalloonEraser,
+    deleteSelectedTextItem,
     toggleBlurLink,
     toggleDrawLayerVisible,
     toggleDrawLayerLocked,
@@ -295,7 +295,6 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
   const drawTool = useProcessStore((s) => s.drawTool);
   const drawPenTool = useProcessStore((s) => s.drawPenTool);
   const drawBalloonTool = useProcessStore((s) => s.drawBalloonTool);
-  const drawBalloonEraser = useProcessStore((s) => s.drawBalloonEraser);
   const drawBalloonLobeIndex = useProcessStore((s) => s.drawBalloonLobeIndex);
   const drawTypeOpen = useProcessStore((s) => s.drawTypeOpen);
   const drawTextEditOpen = useProcessStore((s) => s.drawTextEditOpen);
@@ -2296,13 +2295,19 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                       style={{ height: "1.25rem", minHeight: "1.25rem", padding: 0, margin: 0 }}
                     />
                   </label>
+                  {/* Balloon / text draw: the former mode
+                      cell is a delete button for the
+                      selected item (keim 2026-12-30,
+                      消しゴム mode deleted). Other layers
+                      keep the pen / eraser mode cell. */}
                   <button
                     type="button"
-                    aria-label="モード"
-                    aria-pressed={activeText ? drawBalloonEraser : drawTool === "eraser"}
+                    aria-label={activeText ? "選択フキダシ・テキストを削除" : "モード"}
+                    aria-pressed={activeText ? undefined : drawTool === "eraser"}
+                    disabled={!!activeText && (activeLocked || (activeText.variant !== "text" && !activeText.balloon))}
                     onClick={() =>
                       activeText
-                        ? toggleDrawBalloonEraser()
+                        ? deleteSelectedTextItem()
                         : switchDrawTool(
                             drawTool === "eraser" ? drawPenTool : "eraser",
                           )
@@ -2310,19 +2315,11 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                     className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 disabled:opacity-50"
                     style={{ minHeight: "3.25rem" }}
                   >
-                    <span className="text-[0.625rem] font-semibold leading-none">モード</span>
+                    <span className="text-[0.625rem] font-semibold leading-none">{activeText ? "削除" : "モード"}</span>
                     <span className="text-[0.6rem] font-semibold leading-tight">
-                      {isBalloonLayer
-                        ? drawBalloonEraser
-                          ? "消しゴム"
-                          : drawBalloonTool === "tail"
-                            ? "しっぽ"
-                            : "フキダシ"
-                        : activeText
-                          ? drawBalloonEraser
-                            ? "消しゴム"
-                            : "テキスト"
-                          : drawTool === "eraser"
+                      {activeText
+                        ? isBalloonLayer ? "フキダシ" : "テキスト"
+                        : drawTool === "eraser"
                           ? "消しゴム"
                           : activeStamp
                             ? "スタンプ"

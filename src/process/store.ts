@@ -109,11 +109,13 @@ export type ProcessState = {
   // the balloon adds a tail).
   drawBalloonTool: "balloon" | "tail";
   setDrawBalloonTool: Setter<"balloon" | "tail">;
-  // Balloon draw 消しゴム mode (keim 2026-12-28): toggled
-  // from the draw panel mode cell; while on, tapping a
-  // balloon deletes that lobe. Switching the tool exits it.
-  drawBalloonEraser: boolean;
-  setDrawBalloonEraser: Setter<boolean>;
+  // Selected balloon / text item (keim 2026-12-30):
+  // exactly one across every balloon / text layer in
+  // the panel; index -1 = primary. Its layer is the
+  // current layer. Null = the active layer's primary
+  // is the effective selection.
+  drawTextSelection: { layerId: number; index: number } | null;
+  setDrawTextSelection: Setter<{ layerId: number; index: number } | null>;
   // Balloon lobe the draw tools last touched (keim
   // 2026-12-28): -1 = primary, otherwise extraBalloons
   // index. The text edit popup and the draw font-size
@@ -300,8 +302,8 @@ export const useProcessStore = create<ProcessState>()((set, get) => ({
   setDrawTextEditOpen: makeSetter<boolean>(set, get, "drawTextEditOpen"),
   drawBalloonTool: "balloon",
   setDrawBalloonTool: makeSetter<"balloon" | "tail">(set, get, "drawBalloonTool"),
-  drawBalloonEraser: false,
-  setDrawBalloonEraser: makeSetter<boolean>(set, get, "drawBalloonEraser"),
+  drawTextSelection: null,
+  setDrawTextSelection: makeSetter<{ layerId: number; index: number } | null>(set, get, "drawTextSelection"),
   drawBalloonLobeIndex: -1,
   setDrawBalloonLobeIndex: makeSetter<number>(set, get, "drawBalloonLobeIndex"),
   drawBrush: 20,

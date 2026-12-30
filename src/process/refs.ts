@@ -179,13 +179,13 @@ export const balloonTailDragRef: { current: {
   } | null } = {
   current: null,
 };
-// Balloon draw 消しゴム mode tap (keim 2026-12-28): press
-// inside a lobe; releasing without arming a drag deletes
-// that lobe. Movement past the arm threshold cancels.
-export const balloonEraseTapRef: { current: {
+// Balloon / text selection press (keim 2026-12-30):
+// whether the item under this press was already the
+// selected one before the press. A tap selects; a tap
+// on the already-selected item opens its text edit.
+export const textPressWasSelectedRef: { current: {
     pointerId: number;
-    startCanvas: { x: number; y: number };
-    lobeIndex: number;
+    wasSelected: boolean;
   } | null } = {
   current: null,
 };
