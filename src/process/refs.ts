@@ -189,6 +189,26 @@ export const textPressWasSelectedRef: { current: {
   } | null } = {
   current: null,
 };
+// Text long-press eyedropper (keim 2026-12-31): a
+// 500ms press on a balloon / text lettering copies
+// its 文字色 + 境界色 to the layer that was current
+// before the press (the press itself selects the
+// source, so the target is captured first). While
+// active, dragging over another lettering re-samples
+// it, like the normal eyedropper drag.
+export const textEyedropperRef: { current: {
+    pointerId: number;
+    timer: ReturnType<typeof setTimeout> | null;
+    active: boolean;
+    startClientX: number;
+    startClientY: number;
+    targetLayerId: number;
+    sourceLayerId: number;
+    color: string;
+    outlineColor: string;
+  } | null } = {
+  current: null,
+};
 // Balloon draw フキダシ tool lobe drag (keim 2026-12-28):
 // the green zone below the bottom edge moves that lobe
 // alone (keim 2026-12-30); a bbox-vertex grab resizes it

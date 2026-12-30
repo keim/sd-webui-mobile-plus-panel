@@ -133,6 +133,7 @@ import {
   cropTapRef,
   balloonAddDragRef,
   textPressWasSelectedRef,
+  textEyedropperRef,
   balloonLobeDragRef,
   balloonTailDragRef,
   balloonTextDragRef,
@@ -603,6 +604,121 @@ function textItemHitAt(point: { x: number; y: number }) {
       if (index != null) return { layerId, index };
     }
     return null;
+  }
+
+// Text long-press eyedropper (keim 2026-12-31): a
+// 500ms press on a lettering (plain text or balloon
+// text) copies its 文字色 (params.color) and 境界色
+// (outline.color) to the layer that was current
+// before the press — the press itself selects the
+// source and makes it current, so the target is
+// captured on pointer-down and re-selected when the
+// eyedropper fires. The donut shows both colors
+// (境界色 outer ring, 文字色 inner ring), like the
+// normal eyedropper donut. Dragging while active
+// re-samples the lettering under the finger; over
+// no lettering the last colors stay. The copied
+// colors also become the last-used settings for the
+// target variant (judgment: a long press on the
+// current text itself then still copies its colors
+// to the next new text). A locked target shows the
+// donut but takes no colors (judgment).
+function textEyedropperColors(spec: DrawTextSpec) {
+    return {
+      color: spec.params.color,
+      outlineColor:
+        spec.outline?.color ??
+        (spec.variant === "text"
+          ? DEFAULT_TEXT_OUTLINE_EFFECT.color
+          : DEFAULT_BALLOON_OUTLINE_EFFECT.color),
+    };
+  }
+function clearTextEyedropper() {
+    const st = textEyedropperRef.current;
+    if (st?.timer != null) clearTimeout(st.timer);
+    textEyedropperRef.current = null;
+  }
+function endTextEyedropper() {
+    clearTextEyedropper();
+    setEyedropperUi(null);
+  }
+function applyTextEyedropper(
+    sourceLayerId: number,
+    clientX: number,
+    clientY: number,
+  ) {
+    const st = textEyedropperRef.current;
+    if (!st) return;
+    const source = drawLayerDataRef.current.get(sourceLayerId)?.text;
+    if (!source) return;
+    const colors = textEyedropperColors(source);
+    st.sourceLayerId = sourceLayerId;
+    st.color = colors.color;
+    st.outlineColor = colors.outlineColor;
+    if (drawActiveLayerRef.current !== st.targetLayerId)
+      selectDrawLayer(st.targetLayerId);
+    setDrawTextSelection({ layerId: st.targetLayerId, index: -1 });
+    setDrawBalloonLobeIndex(-1);
+    const targetData = drawLayerDataRef.current.get(st.targetLayerId);
+    const target = targetData?.text;
+    if (target && !targetData?.locked) {
+      updateActiveTextLayer({
+        params: { ...target.params, color: colors.color },
+        outline: {
+          ...(target.outline ??
+            (target.variant === "text"
+              ? DEFAULT_TEXT_OUTLINE_EFFECT
+              : DEFAULT_BALLOON_OUTLINE_EFFECT)),
+          color: colors.outlineColor,
+        },
+      });
+      const after = drawLayerDataRef.current.get(
+        st.targetLayerId,
+      )?.text;
+      if (after) {
+        if (after.variant === "text") {
+          recordLastTextSettings({
+            fontFamily: after.params.fontFamily,
+            fontSize: after.params.fontSize,
+            color: after.params.color,
+            outline: after.outline ?? { ...DEFAULT_TEXT_OUTLINE_EFFECT },
+            letterSpacing: after.params.letterSpacing ?? 0,
+            lineHeight: after.params.lineHeight,
+          });
+        } else {
+          recordLastBalloonSettings({
+            fontFamily: after.params.fontFamily,
+            fontSize: after.params.fontSize,
+            color: after.params.color,
+            fill: after.balloon?.fill ?? "#ffffff",
+            outline:
+              after.outline ?? { ...DEFAULT_BALLOON_OUTLINE_EFFECT },
+            letterSpacing: after.params.letterSpacing ?? 0,
+            lineHeight: after.params.lineHeight,
+          });
+        }
+      }
+    }
+    setEyedropperUi({
+      x: clientX,
+      y: clientY,
+      color: colors.color,
+      outlineColor: colors.outlineColor,
+    });
+    renderDrawBBoxOverlay();
+  }
+function activateTextEyedropper(clientX: number, clientY: number) {
+    const st = textEyedropperRef.current;
+    if (!st || st.active) return;
+    st.active = true;
+    st.timer = null;
+    // The press becomes the eyedropper, never a drag
+    // or a tap edit (like the normal eyedropper
+    // abandoning its stroke).
+    cropTapRef.current = null;
+    textItemDragRef.current = null;
+    balloonTextDragRef.current = null;
+    applyTextEyedropper(st.sourceLayerId, clientX, clientY);
   }
 
 function expandDrawBBox(
@@ -2829,6 +2945,8 @@ function onCropPointerDown(e: ReactPointerEvent<HTMLElement>) {
     // cancels any drag in progress (restoring what it held).
     if (cropPointersRef.current.size > 1) {
       cropTapRef.current = null;
+      if (textEyedropperRef.current?.active) endTextEyedropper();
+      else clearTextEyedropper();
       textPressWasSelectedRef.current = null;
       balloonTextDragRef.current = null;
       cancelBalloonLobeDrag();
@@ -2979,6 +3097,10 @@ function onCropPointerDown(e: ReactPointerEvent<HTMLElement>) {
       // body hit on another layer. Whether it was
       // already selected decides tap vs re-tap edit.
       if (drawTextTransformActive()) {
+        // Text eyedropper target (keim 2026-12-31):
+        // the layer current BEFORE this press selects
+        // the source lettering.
+        const eyedropperTargetId = drawActiveLayerRef.current;
         const activeSpec0 = drawLayerDataRef.current.get(
           drawActiveLayerRef.current,
         )?.text;
@@ -3005,6 +3127,40 @@ function onCropPointerDown(e: ReactPointerEvent<HTMLElement>) {
           setDrawTextSelection(hit);
           setDrawBalloonLobeIndex(hit.index);
           renderDrawBBoxOverlay();
+          // Arm the text long-press eyedropper (keim
+          // 2026-12-31), same timing as the normal
+          // one: 500ms held, >10 client px of movement
+          // disarms. The しっぽ tool keeps its own
+          // press meaning (judgment), and a zone grab
+          // (vertex / green / rotation) never arms —
+          // hit is null there.
+          const tailTool =
+            !!activeSpec0 && activeSpec0.variant !== "text" &&
+            drawBalloonTool === "tail";
+          if (!tailTool) {
+            clearTextEyedropper();
+            const sourceSpec = drawLayerDataRef.current.get(
+              hit.layerId,
+            )?.text;
+            const colors = sourceSpec
+              ? textEyedropperColors(sourceSpec)
+              : { color: "#000000", outlineColor: "#ffffff" };
+            const st = {
+              pointerId: e.pointerId,
+              timer: null as ReturnType<typeof setTimeout> | null,
+              active: false,
+              startClientX: e.clientX,
+              startClientY: e.clientY,
+              targetLayerId: eyedropperTargetId,
+              sourceLayerId: hit.layerId,
+              color: colors.color,
+              outlineColor: colors.outlineColor,
+            };
+            st.timer = setTimeout(() => {
+              activateTextEyedropper(st.startClientX, st.startClientY);
+            }, 500);
+            textEyedropperRef.current = st;
+          }
         }
       }
       const balloonSpec = drawLayerDataRef.current.get(
@@ -3426,6 +3582,36 @@ function onCropPointerDown(e: ReactPointerEvent<HTMLElement>) {
 function onCropPointerMove(e: ReactPointerEvent<HTMLElement>) {
     const point = drawPointFromEvent(e);
     if (!point) return;
+    // Text eyedropper (keim 2026-12-31): while active
+    // the drag re-samples the lettering under the
+    // finger and the donut follows; before it fires,
+    // >10 client px of movement disarms the
+    // long-press (the drag then proceeds as usual).
+    const textEye = textEyedropperRef.current;
+    if (textEye && textEye.pointerId === e.pointerId) {
+      if (textEye.active) {
+        const hit = textItemHitAt(point);
+        if (hit && hit.layerId !== textEye.sourceLayerId) {
+          applyTextEyedropper(hit.layerId, e.clientX, e.clientY);
+        } else {
+          setEyedropperUi({
+            x: e.clientX,
+            y: e.clientY,
+            color: textEye.color,
+            outlineColor: textEye.outlineColor,
+          });
+        }
+        return;
+      }
+      if (
+        Math.hypot(
+          e.clientX - textEye.startClientX,
+          e.clientY - textEye.startClientY,
+        ) > 10
+      ) {
+        clearTextEyedropper();
+      }
+    }
     // Balloon フキダシ tool lobe drag (keim 2026-12-28):
     // inside drag moves that balloon alone, bbox-vertex
     // drag resizes it. Canvas delta -> spec delta through
@@ -3810,6 +3996,24 @@ function onCropPointerMove(e: ReactPointerEvent<HTMLElement>) {
 
 function onCropPointerUp(e: ReactPointerEvent<HTMLElement>) {
     cropPointersRef.current.delete(e.pointerId);
+    // Text eyedropper settle (keim 2026-12-31):
+    // releasing ends it with the last sampled colors
+    // already applied; no tap edit opens. An armed
+    // but unfired press just disarms.
+    const textEyeUp = textEyedropperRef.current;
+    if (textEyeUp && textEyeUp.pointerId === e.pointerId) {
+      const wasActive = textEyeUp.active;
+      endTextEyedropper();
+      if (wasActive) {
+        cropTapRef.current = null;
+        textItemDragRef.current = null;
+        balloonTextDragRef.current = null;
+        if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+          e.currentTarget.releasePointerCapture(e.pointerId);
+        }
+        return;
+      }
+    }
     const release = () => {
       if (e.currentTarget.hasPointerCapture(e.pointerId)) {
         e.currentTarget.releasePointerCapture(e.pointerId);
@@ -4050,6 +4254,9 @@ function onCropPointerUp(e: ReactPointerEvent<HTMLElement>) {
 
 function onCropPointerCancel(e: ReactPointerEvent<HTMLElement>) {
     cropPointersRef.current.delete(e.pointerId);
+    if (textEyedropperRef.current?.pointerId === e.pointerId) {
+      endTextEyedropper();
+    }
     if (textPressWasSelectedRef.current?.pointerId === e.pointerId) {
       textPressWasSelectedRef.current = null;
     }

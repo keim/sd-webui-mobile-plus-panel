@@ -1644,6 +1644,8 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                   <div
                     aria-hidden="true"
                     data-eyedropper-donut="true"
+                    data-eyedropper-color={eyedropperUi.color}
+                    data-eyedropper-outline-color={eyedropperUi.outlineColor ?? ""}
                     className="pointer-events-none"
                     style={{
                       position: "fixed",
@@ -1653,13 +1655,30 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                       height: 300,
                       transform: "translate(-50%, -50%)",
                       borderRadius: "50%",
-                      border: `50px solid ${eyedropperUi.color}`,
+                      // Text eyedropper (keim 2026-12-31):
+                      // two rings — 境界色 outside, 文字色
+                      // inside — like outlined lettering.
+                      border: `50px solid ${eyedropperUi.outlineColor ?? eyedropperUi.color}`,
                       boxSizing: "border-box",
                       boxShadow:
                         "0 0 0 1px rgba(0, 0, 0, 0.35), inset 0 0 0 1px rgba(0, 0, 0, 0.35)",
                       zIndex: 40,
                     }}
-                  />
+                  >
+                    {eyedropperUi.outlineColor && (
+                      <div
+                        style={{
+                          width: "100%",
+                          height: "100%",
+                          borderRadius: "50%",
+                          border: `50px solid ${eyedropperUi.color}`,
+                          boxSizing: "border-box",
+                          boxShadow:
+                            "inset 0 0 0 1px rgba(0, 0, 0, 0.35)",
+                        }}
+                      />
+                    )}
+                  </div>
                 )}
                 {drawBrushChanging && (
                   <div

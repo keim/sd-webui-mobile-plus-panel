@@ -230,8 +230,11 @@ export type ProcessState = {
   setSizeAreaInsetPx: Setter<number | null>;
   cropNotice: string | null;
   setCropNotice: Setter<string | null>;
-  eyedropperUi: { x: number; y: number; color: string } | null;
-  setEyedropperUi: Setter<{ x: number; y: number; color: string } | null>;
+  // outlineColor is set only by the text eyedropper
+  // (keim 2026-12-31): the donut then shows two rings,
+  // 文字色 inside and 境界色 outside.
+  eyedropperUi: { x: number; y: number; color: string; outlineColor?: string } | null;
+  setEyedropperUi: Setter<{ x: number; y: number; color: string; outlineColor?: string } | null>;
   // Close every process-pane popup (tool switch / pane exit).
   resetUi: () => void;
 };
@@ -409,7 +412,7 @@ export const useProcessStore = create<ProcessState>()((set, get) => ({
   cropNotice: null,
   setCropNotice: makeSetter<string | null>(set, get, "cropNotice"),
   eyedropperUi: null,
-  setEyedropperUi: makeSetter<{ x: number; y: number; color: string } | null>(set, get, "eyedropperUi"),
+  setEyedropperUi: makeSetter<{ x: number; y: number; color: string; outlineColor?: string } | null>(set, get, "eyedropperUi"),
   resetUi: () =>
     set({
       blendPopupOpen: false,
