@@ -7,6 +7,7 @@
 // phase 5.
 import { useEffect, useState, type CSSProperties } from "react";
 import { HexColorPicker } from "react-colorful";
+import { ColorPaletteRow } from "../colorPalette";
 import { DEFAULT_BALLOON_OUTLINE_EFFECT, DEFAULT_OUTLINE_EFFECT, DEFAULT_TEXT_OUTLINE_EFFECT, type LayerOutlineEffect } from "../outline";
 import { temperatureGains } from "../constants";
 import {
@@ -2078,6 +2079,13 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                         <span aria-hidden="true" data-draw-outline-swatch="true" className="block h-5 w-8 border border-[var(--border)]" style={{ backgroundColor: drawOutlineColor }} />
                       </button>
                     </div>
+                    <ColorPaletteRow
+                      current={drawColorTargetEffective === "outline" ? drawOutlineColor : drawLinkedColor}
+                      disabled={drawColorLocked}
+                      onPick={(color) => {
+                        if (!drawColorLocked) applyDrawLinkedColor(color);
+                      }}
+                    />
                     <HexColorPicker
                       color={drawColorTargetEffective === "outline" ? drawOutlineColor : drawLinkedColor}
                       onChange={(color) => {
@@ -3347,6 +3355,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                         <span aria-hidden="true" className="block h-5 w-8 border border-[var(--border)]" style={{ backgroundColor: "#ffffff" }} />
                       </button>
                     </div>
+                    <ColorPaletteRow current={activeOutline.color} onPick={(color) => updateOutlineEffect({ color })} />
                     <HexColorPicker color={activeOutline.color} onChange={(color) => updateOutlineEffect({ color })} style={{ width: "100%", height: 140 }} />
                   </div>
                 )}
@@ -3488,6 +3497,15 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                         </button>
                       </div>
                       {textColorTarget && (
+                        <>
+                        <ColorPaletteRow
+                          current={textColorTarget === "text" ? activeText.params.color : (activeText.outline?.color ?? "#ffffff")}
+                          onPick={(color) =>
+                            textColorTarget === "text"
+                              ? updateActiveTextLayer({ params: { ...activeText.params, color } })
+                              : updateActiveTextLayer({ outline: { ...(activeText.outline ?? DEFAULT_TEXT_OUTLINE_EFFECT), color } })
+                          }
+                        />
                         <HexColorPicker
                           color={textColorTarget === "text" ? activeText.params.color : (activeText.outline?.color ?? "#ffffff")}
                           onChange={(color) =>
@@ -3497,6 +3515,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                           }
                           style={{ width: "100%", height: 140 }}
                         />
+                        </>
                       )}
                     </div>
                   </div>
@@ -3522,6 +3541,20 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                         </button>
                       </div>
                       {(textColorTarget === "text" || textColorTarget === "balloon" || textColorTarget === "balloonLine") && (
+                        <>
+                        <ColorPaletteRow
+                          current={textColorTarget === "text" ? activeText.params.color : textColorTarget === "balloon" ? (activeText.balloon?.fill ?? "#ffffff") : (activeText.outline?.color ?? DEFAULT_BALLOON_OUTLINE_EFFECT.color)}
+                          onPick={(color) => {
+                            if (textColorTarget === "text") {
+                              updateActiveTextLayer({ params: { ...activeText.params, color } });
+                            } else if (textColorTarget === "balloon") {
+                              const b = activeText.balloon;
+                              if (b) updateActiveTextLayer({ balloon: { ...b, fill: color } });
+                            } else {
+                              updateActiveTextLayer({ outline: { ...(activeText.outline ?? DEFAULT_BALLOON_OUTLINE_EFFECT), color } });
+                            }
+                          }}
+                        />
                         <HexColorPicker
                           color={textColorTarget === "text" ? activeText.params.color : textColorTarget === "balloon" ? (activeText.balloon?.fill ?? "#ffffff") : (activeText.outline?.color ?? DEFAULT_BALLOON_OUTLINE_EFFECT.color)}
                           onChange={(color) => {
@@ -3536,6 +3569,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                           }}
                           style={{ width: "100%", height: 140 }}
                         />
+                        </>
                       )}
                                           </div>
                   </div>
@@ -3639,6 +3673,14 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                 {(layerCellPopup === "fillStart" || layerCellPopup === "fillEnd") && activeGradient && (
                   <div className="absolute z-30 border border-[var(--border)] bg-[var(--surface)] px-2 py-1" role="group" aria-label={layerCellPopup === "fillStart" ? "始点色の選択" : "終点色の選択"} style={{ bottom: "11.25rem", left: 0, width: "calc(100% * 5 / 6)" }}>
                     <div aria-hidden="true" className="mb-1 h-6 w-full border border-[var(--border)]" style={{ background: `linear-gradient(to right, ${activeGradient.leftColor}, ${activeGradient.rightColor})` }} />
+                    <ColorPaletteRow
+                      current={layerCellPopup === "fillStart" ? activeGradient.leftColor : activeGradient.rightColor}
+                      onPick={(color) =>
+                        updateActiveGradientLayer(
+                          layerCellPopup === "fillStart" ? { leftColor: color } : { rightColor: color },
+                        )
+                      }
+                    />
                     <HexColorPicker
                       color={layerCellPopup === "fillStart" ? activeGradient.leftColor : activeGradient.rightColor}
                       onChange={(color) =>
@@ -3663,6 +3705,14 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                         <span aria-hidden="true" className="block h-5 w-8 border border-[var(--border)]" style={{ backgroundColor: activeStamp.outlineColor }} />
                       </button>
                     </div>
+                    <ColorPaletteRow
+                      current={stampColorTarget === "stamp" ? activeStamp.color : activeStamp.outlineColor}
+                      onPick={(color) =>
+                        updateActiveStampLayer(
+                          stampColorTarget === "stamp" ? { color } : { outlineColor: color },
+                        )
+                      }
+                    />
                     <HexColorPicker
                       color={stampColorTarget === "stamp" ? activeStamp.color : activeStamp.outlineColor}
                       onChange={(color) =>

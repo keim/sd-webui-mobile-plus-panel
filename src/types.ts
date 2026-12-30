@@ -340,6 +340,17 @@ export interface Actions {
     request: { prompt: string };
     response: OkResponse;
   };
+  // Registered color palette (keim 2026-12-31): one shared
+  // set of 8 slots shown above every color selector;
+  // null = empty slot. Stored on the server.
+  getColorPalette: {
+    request: Record<string, never>;
+    response: { colors: Array<string | null> };
+  };
+  saveColorPalette: {
+    request: { colors: Array<string | null> };
+    response: OkResponse;
+  };
   // The full job list (no limit): the client builds its local
   // imageInfo from this plus listUploadImages and manages the
   // Editor / Preview / Inpaint selections itself (2026-12-01

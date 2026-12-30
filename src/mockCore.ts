@@ -804,6 +804,17 @@ const ACTIONS: Record<string, (args: Rec) => Promise<unknown>> = {
     promptHistoryCap: state.promptHistoryCap ?? 200,
     autoDeleted: state.autoDeleted ?? { downloaded: 0, trash: 0 },
   }),
+  getColorPalette: async () => ({
+    colors: state.colorPalette ?? Array(8).fill(null),
+  }),
+  saveColorPalette: async (args) => {
+    const raw = Array.isArray(args.colors) ? args.colors : [];
+    state.colorPalette = Array.from({ length: 8 }, (_, i) =>
+      typeof raw[i] === "string" && /^#[0-9a-fA-F]{6}$/.test(raw[i])
+        ? raw[i].toLowerCase()
+        : null);
+    return { ok: true };
+  },
   ackAutoDeleted: async () => {
     state.autoDeleted = { downloaded: 0, trash: 0 };
     return { ok: true };
