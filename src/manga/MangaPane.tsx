@@ -340,7 +340,6 @@ async function renderPanelCanvas(
         y: layer.y,
         balloon: layer.variant === "text" ? null : layer.balloon,
         extraBalloons: layer.variant === "text" ? [] : (layer.extraBalloons ?? []),
-        extraTexts: layer.variant === "text" ? (layer.extraTexts ?? []) : [],
         outline: layer.outline,
       });
       // Placement affine maps rect-local to page (keim
@@ -448,7 +447,6 @@ export async function renderPageExport(
         y: layer.y,
         balloon: layer.variant === "text" ? null : layer.balloon,
         extraBalloons: layer.variant === "text" ? [] : (layer.extraBalloons ?? []),
-        extraTexts: layer.variant === "text" ? (layer.extraTexts ?? []) : [],
         outline: layer.outline,
       });
       // Placement affine maps rect-local to page (keim
@@ -1542,7 +1540,6 @@ export function MangaPane(props: {
     y: layer.y,
     balloon: layer.balloon,
     extraBalloons: layer.extraBalloons ?? [],
-    extraTexts: layer.extraTexts ?? [],
     outline: layer.outline,
   });
   // Spec-space point of a page point for one layer: the
@@ -1666,7 +1663,6 @@ export function MangaPane(props: {
               y: spec.y,
               balloon: spec.balloon,
               extraBalloons: spec.extraBalloons ?? [],
-              extraTexts: spec.extraTexts ?? [],
               contentVersion: l.contentVersion + 1,
             }
           : l),
@@ -1687,9 +1683,7 @@ export function MangaPane(props: {
       layerId: layer.id,
       lobeIndex,
       text: spec.variant === "text"
-        ? lobeIndex < 0
-          ? spec.params.text
-          : spec.extraTexts?.[lobeIndex]?.text ?? ""
+        ? spec.params.text
         : lobe?.text ?? "",
     });
     setBalloonMessage(null);
@@ -1704,15 +1698,9 @@ export function MangaPane(props: {
     if (!panel || !layer) return;
     const spec = balloonSpecOf(layer);
     const next: DrawTextSpec =
-      balloonText.lobeIndex < 0
+      balloonText.lobeIndex < 0 || spec.variant === "text"
         ? { ...spec, params: { ...spec.params, text } }
-        : spec.variant === "text"
-          ? {
-              ...spec,
-              extraTexts: (spec.extraTexts ?? []).map((t, i) =>
-                i === balloonText.lobeIndex ? { ...t, text } : t),
-            }
-          : {
+        : {
               ...spec,
               extraBalloons: (spec.extraBalloons ?? []).map((b, i) =>
                 i === balloonText.lobeIndex ? { ...b, text } : b),
@@ -2212,13 +2200,8 @@ export function MangaPane(props: {
               let next: DrawTextSpec | null = null;
               if (balloonDrag.kind === "textItem") {
                 const anchor = textAnchorOf(spec, balloonDrag.lobeIndex);
-                next = balloonDrag.lobeIndex < 0
-                  ? { ...spec, x: Math.round(anchor.x + dx),
-                      y: Math.round(anchor.y + dy) }
-                  : { ...spec, extraTexts: (spec.extraTexts ?? []).map(
-                      (t, i) => i === balloonDrag.lobeIndex
-                        ? { ...t, x: Math.round(anchor.x + dx),
-                            y: Math.round(anchor.y + dy) } : t) };
+                next = { ...spec, x: Math.round(anchor.x + dx),
+                      y: Math.round(anchor.y + dy) };
               } else if (balloonDrag.kind === "move") {
                 next = balloonLobeMoved(
                   spec, balloonDrag.lobeIndex, dx, dy);
@@ -3115,7 +3098,9 @@ export function MangaPane(props: {
             )}
             {/* Selected balloon / text (keim 2026-12-30):
                 1px dashed frame + drag-point judgment
-                squares for the one selected item. */}
+                squares for the one selected item; a text
+                layer draws no judgment frame (keim
+                2026-12-30), dashed frame only. */}
             {tool === "balloon" && balloonSelection && (() => {
               const panel = page.panels.find(
                 (pn) => pn.id === balloonSelection.panelId);
@@ -3194,7 +3179,7 @@ export function MangaPane(props: {
                       strokeWidth={1 / Math.max(scale, 0.01)}
                     />
                   )}
-                  {!isBalloon && (
+                  {!isBalloon && spec.variant !== "text" && (
                     <rect
                       data-manga-text-drag-zone="true"
                       x={textCx - blue / 2}

@@ -2035,8 +2035,7 @@ export function App() {
           y: layer.y,
           balloon: layer.variant === "text" ? null : layer.balloon,
           extraBalloons: layer.variant === "text" ? [] : (layer.extraBalloons ?? []),
-          extraTexts: layer.variant === "text" ? (layer.extraTexts ?? []) : [],
-          outline: layer.outline ? { ...layer.outline } : null,
+            outline: layer.outline ? { ...layer.outline } : null,
         }));
         const { canvas, bbox } = renderTextBitmap(spec);
         origCanvasByProcessId.set(id, canvas);
@@ -2481,11 +2480,6 @@ export function App() {
                     ...(lobe.tail.base ? { base: { x: lobe.tail.base.x - origin.x, y: lobe.tail.base.y - origin.y } } : {}) }
                 : null,
             })),
-            extraTexts: spec.variant === "text"
-              ? (spec.extraTexts ?? []).map((t) => ({
-                  ...t, x: t.x - origin.x, y: t.y - origin.y,
-                }))
-              : [],
           } satisfies TextLayer);
           continue;
         }
@@ -6375,12 +6369,14 @@ export function App() {
     if (!balloonTailTool) {
       for (const pts of ptsList)
         for (const pt of pts) drawHandle(pt.x, pt.y);
-      // Plain text / balloon-none drag point: blue
-      // judgment square 20 display px below the text
-      // bbox bottom (keim 2026-12-30).
+      // Balloon-none drag point: blue judgment square
+      // 20 display px below the text bbox bottom. A
+      // text layer draws NO drag-point judgment frame
+      // (keim 2026-12-30); its selection dashed frame
+      // and transform handles remain (judgment).
       if (balloonDrawQuads &&
-          (balloonData?.text?.variant === "text" ||
-           !balloonData?.text?.balloon)) {
+          balloonData?.text?.variant !== "text" &&
+          !balloonData?.text?.balloon) {
         const pts = ptsList[0]!;
         const cx = (pts[0]!.x + pts[1]!.x) / 2;
         const cy = Math.max(pts[2]!.y, pts[3]!.y) +
@@ -6421,10 +6417,12 @@ export function App() {
       ctx.strokeRect(pt.x - 20, pt.y - 20, 40, 40);
     }
     // Edge / rotation handles show in the layer tool and
-    // in draw-mode plain-text transform only (keim
-    // 2026-12-28): balloon draw has no layer move / scale
-    // / rotate operation, so no edge / rotation handles.
-    const drawTextTransform = false;
+    // in plain-text draw (keim 2026-12-30: scale /
+    // rotate like the layer function, font size follows
+    // enlargement): balloon draw has no layer move /
+    // scale / rotate operation, so no such handles.
+    const drawTextTransform =
+      drawOpen && balloonData?.text?.variant === "text";
     if (layerOpen || drawTextTransform) {
       // Rotation distance in natural px: display distance
       // divided by the display scale (kx = display/natural).
@@ -8250,11 +8248,6 @@ export function App() {
                   ...(lobe.tail.base ? { base: { x: lobe.tail.base.x - origin.x, y: lobe.tail.base.y - origin.y } } : {}) }
               : null,
           })),
-          extraTexts: spec.variant === "text"
-            ? (spec.extraTexts ?? []).map((t) => ({
-                ...t, x: t.x - origin.x, y: t.y - origin.y,
-              }))
-            : [],
           outline: spec.outline ? { ...spec.outline } : null,
         } satisfies TextLayer);
         continue;

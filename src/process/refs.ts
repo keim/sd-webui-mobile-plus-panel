@@ -207,20 +207,18 @@ export const balloonLobeDragRef: { current: {
   } | null } = {
   current: null,
 };
-// Plain-text item drag (keim 2026-12-29): inside a text
-// block moves that text (primary by offset, extra by xy
-// anchor; a tap opens its edit), outside adds a new text
-// at the drag point (drag-only, like balloons). spec0 /
-// extra0 restore on cancel / pinch.
+// Plain-text drag (keim 2026-12-30, one placement):
+// inside the text block moves it by its xy anchor; a
+// tap opens its edit. Handles scale / rotate through
+// the layer drag instead.
 export const textItemDragRef: { current: {
     pointerId: number;
     startCanvas: { x: number; y: number };
     startSpec: { x: number; y: number };
     itemIndex: number;
-    mode: "move" | "add";
+    mode: "move";
     x0: number;
     y0: number;
-    extra0: import("../geometry").TextItem[] | undefined;
     active: boolean;
   } | null } = {
   current: null,

@@ -585,12 +585,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
       offsetY: activeText.params.offsetY,
     };
     if (activeText.variant === "text") {
-      updateActiveTextLayer({
-        params: shared,
-        extraTexts: (activeText.extraTexts ?? []).map((t, i) =>
-          i === activeLobeIndex ? { ...t, text: params.text } : t,
-        ),
-      });
+      updateActiveTextLayer({ params });
     } else {
       updateActiveTextLayer({
         params: shared,

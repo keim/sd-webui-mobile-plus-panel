@@ -409,18 +409,6 @@ export type BalloonItem = {
   offsetX?: number;
   offsetY?: number;
 };
-// One additional plain text of a text layer (keim
-// 2026-12-29): like balloons, a text layer can carry
-// several texts and every layer property is shared; an
-// extra carries only its xy anchor and its text. The
-// anchor is the lettering block origin: horizontal
-// writing x = left edge, y = block center; vertical
-// writing x = block center, y = top edge.
-export type TextItem = {
-  text: string;
-  x: number;
-  y: number;
-};
 
 // Lettering block extent from an xy anchor (keim
 // 2026-12-29): horizontal x = left edge, y = block
@@ -507,26 +495,16 @@ export function textBlockBBoxOf(
     maxX: a.x + blockW, maxY: a.y + blockH / 2,
   };
 }
-// A plain text layer's range (keim 2026-12-29): the union
-// of every text block — there is no invisible rect, so
-// moving a text moves the layer range with it.
+// A plain text layer's range (keim 2026-12-29; one
+// placement per layer 2026-12-30): the single text
+// block — there is no invisible rect, so moving the
+// text moves the layer range with it.
 export function textLayerBBox(
   params: TextLayerParams,
   x: number,
   y: number,
-  extraTexts: TextItem[] = [],
 ): DrawBBox {
-  let bb = textBlockBBoxOf(params, params.text, { x, y });
-  for (const t of extraTexts) {
-    const b = textBlockBBoxOf(params, t.text, t);
-    bb = {
-      minX: Math.min(bb.minX, b.minX),
-      minY: Math.min(bb.minY, b.minY),
-      maxX: Math.max(bb.maxX, b.maxX),
-      maxY: Math.max(bb.maxY, b.maxY),
-    };
-  }
-  return bb;
+  return textBlockBBoxOf(params, params.text, { x, y });
 }
 // Anchor a rect-placed primary text would have (creation
 // / generation-JSON import still speak in rects).
@@ -546,9 +524,9 @@ export type DrawTextSpec = {
   params: TextLayerParams;
   // Primary balloon rect in page coordinates. A plain
   // text layer has NO rect of its own (keim 2026-12-29):
-  // the primary text carries an xy anchor (x / y below,
-  // same anchor form as extraTexts) and this rect is the
-  // derived union of every text block, maintained by
+  // the text carries an xy anchor (x / y below; one
+  // placement per layer, keim 2026-12-30) and this rect
+  // is the derived text block, maintained by
   // normalizeTextSpec and never stored.
   rect: DrawBBox;
   // Primary plain-text xy anchor (text variant only).
@@ -558,9 +536,6 @@ export type DrawTextSpec = {
   // Additional balloon lobes (keim 2026-12-28); absent /
   // empty = single balloon, as before.
   extraBalloons?: BalloonItem[];
-  // Additional plain texts (keim 2026-12-29, text variant
-  // only); absent / empty = single text, as before.
-  extraTexts?: TextItem[];
   // Per-kind outline (keim 2026-12-27): balloon outline line
   // (BAL) / glyph border (TXT), baked into the rendered
   // bitmap. Null = no outline.

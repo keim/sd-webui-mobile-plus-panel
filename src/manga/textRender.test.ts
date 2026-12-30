@@ -435,7 +435,7 @@ describe("independent lobe move / resize (keim 2026-12-28)", () => {
   });
 });
 
-describe("shared balloon properties + multiple texts (keim 2026-12-29)", () => {
+describe("shared balloon properties + single text (keim 2026-12-30)", () => {
   it("every lobe shares shape / fill / lettering properties", () => {
     const spec: DrawTextSpec = {
       ...base,
@@ -454,49 +454,59 @@ describe("shared balloon properties + multiple texts (keim 2026-12-29)", () => {
   const textSpec: DrawTextSpec = {
     variant: "text",
     params: { ...DEFAULT_TEXT_PARAMS, text: "主" },
+    x: 100,
+    y: 160,
     rect: { minX: 100, minY: 100, maxX: 460, maxY: 220 },
     balloon: null,
-    extraTexts: [{ text: "追加", x: 600, y: 500 }],
     outline: null,
   };
-  it("extra text block follows its xy anchor; hit test picks it", () => {
-    const bb = textBlockBBox(textSpec, 0);
-    expect(bb.minX).toBe(600);
-    expect((bb.minY + bb.maxY) / 2).toBe(500);
-    expect(textItemIndexAt(textSpec, { x: 620, y: 500 })).toBe(0);
+  it("one placement: block follows its xy anchor; hit test", () => {
+    const bb = textBlockBBox(textSpec, -1);
+    expect(bb.minX).toBe(100);
+    expect((bb.minY + bb.maxY) / 2).toBe(160);
     expect(textItemIndexAt(textSpec, { x: 120, y: 160 })).toBe(-1);
-    expect(textItemIndexAt(textSpec, { x: 0, y: 0 })).toBeNull();
-    expect(lobeParams(textSpec, 0).text).toBe("追加");
-    expect(lobeParams(textSpec, 0).fontSize).toBe(textSpec.params.fontSize);
-    const bmp = textBitmapBBox(textSpec);
-    expect(bmp.maxX).toBeGreaterThan(600);
-    expect(bmp.maxY).toBeGreaterThan(500);
+    expect(textItemIndexAt(textSpec, { x: 620, y: 500 })).toBeNull();
+    expect(lobeParams(textSpec, -1).text).toBe("主");
   });
-  it("text removal promotes the first extra, last leaves empty", () => {
-    const promoted = textItemRemoved(textSpec, -1);
-    expect(promoted.params.text).toBe("追加");
-    expect(promoted.extraTexts).toEqual([]);
-    // Horizontal anchor x=600 is the left edge, y=500 center.
-    expect(promoted.rect.minX).toBe(600);
-    expect((promoted.rect.minY + promoted.rect.maxY) / 2).toBe(500);
-    const dropped = textItemRemoved(textSpec, 0);
-    expect(dropped.extraTexts).toEqual([]);
-    expect(dropped.params.text).toBe("主");
-    const empty = textItemRemoved({ ...textSpec, extraTexts: [] }, -1);
+  it("deleting the single text leaves an empty layer", () => {
+    const empty = textItemRemoved(textSpec, -1);
     expect(empty.params.text).toBe("");
+    expect(empty.x).toBe(100);
+    expect(empty.y).toBe(160);
   });
-  it("extra texts survive strip/expand", async () => {
+  it("legacy extraTexts in stored JSON are dropped", async () => {
     const { stripDerivableDocument } = await import("./model");
     const ids = (() => { let n = 0; return (k: string) => `${k}-${++n}`; })();
     const doc = createDocument("t", ids, 0, { width: 1000, height: 1200, template: "none" });
     const layer = {
       ...createTextLayer(DEFAULT_TEXT_PARAMS, textSpec.rect, null, ids, "テキスト", "text"),
-      extraTexts: textSpec.extraTexts,
-    };
+      extraTexts: [{ text: "追加", x: 600, y: 500 }],
+    } as unknown as ReturnType<typeof createTextLayer>;
     const withLayer = { ...doc, pages: [{ ...doc.pages[0]!, panels: doc.pages[0]!.panels.map((pn, i) => i === 0 ? { ...pn, layers: [layer] } : pn) }] };
-    const back = expandStoredDocument(stripDerivableDocument(withLayer))
-      .pages[0]!.panels[0]!.layers[0] as typeof layer;
-    expect(back.extraTexts).toEqual([{ text: "追加", x: 600, y: 500 }]);
+    const stored = stripDerivableDocument(withLayer)
+      .pages[0]!.panels[0]!.layers[0] as unknown as Record<string, unknown>;
+    expect(stored.extraTexts).toBeUndefined();
+    const back = expandStoredDocument(withLayer)
+      .pages[0]!.panels[0]!.layers[0] as unknown as Record<string, unknown>;
+    expect(back.extraTexts).toBeUndefined();
+  });
+  it("layer enlargement scales font size, clamped to ladder range", () => {
+    const quad0: LayerQuad = [
+      { x: 100, y: 100 }, { x: 220, y: 100 },
+      { x: 220, y: 220 }, { x: 100, y: 220 },
+    ];
+    const quad: LayerQuad = [
+      { x: 100, y: 100 }, { x: 340, y: 100 },
+      { x: 340, y: 340 }, { x: 100, y: 340 },
+    ];
+    const m = affineFromQuads(quad0, quad)!;
+    const affine0 = { a: 1, b: 0, c: 0, d: 1, e: 98, f: 98 };
+    const live = affineCompose(m, affine0);
+    const { spec } = textScaleDrag(textSpec, affine0, quad0, quad, m, live);
+    expect(spec.params.fontSize).toBe(DEFAULT_TEXT_PARAMS.fontSize * 2);
+    // Balloon enlargement keeps font size absolute.
+    const b = textScaleDrag(base, affine0, quad0, quad, m, live);
+    expect(b.spec.params.fontSize).toBe(base.params.fontSize);
   });
 });
 
@@ -508,17 +518,14 @@ describe("plain text has no rect (keim 2026-12-29)", () => {
     y: 160,
     rect: { minX: 0, minY: 0, maxX: 999, maxY: 999 },
     balloon: null,
-    extraTexts: [{ text: "追加", x: 600, y: 500 }],
     outline: null,
   };
-  it("layer range is the union of every text block only", () => {
+  it("layer range is the single text block only", () => {
     const n = normalizeTextSpec(spec);
     expect(n.rect.minX).toBe(100);
-    expect(n.rect.maxX).toBe(600 + 2 * DEFAULT_TEXT_PARAMS.fontSize);
-    expect((n.rect.minY + n.rect.maxY) / 2).toBe(330);
-    // Moving the primary moves the range; the old
-    // position is not retained.
-    const moved = normalizeTextSpec({ ...spec, x: 300, y: 160, extraTexts: [] });
+    expect(n.rect.maxX).toBe(100 + DEFAULT_TEXT_PARAMS.fontSize);
+    expect((n.rect.minY + n.rect.maxY) / 2).toBe(160);
+    const moved = normalizeTextSpec({ ...spec, x: 300, y: 160 });
     expect(moved.rect.minX).toBe(300);
     expect(textBitmapBBox(moved).minX).toBe(298);
   });
@@ -530,7 +537,6 @@ describe("plain text has no rect (keim 2026-12-29)", () => {
       ...createTextLayer(DEFAULT_TEXT_PARAMS, spec.rect, null, ids, "テキスト", "text"),
       x: 100,
       y: 160,
-      extraTexts: spec.extraTexts,
     };
     const withLayer = { ...doc, pages: [{ ...doc.pages[0]!, panels: doc.pages[0]!.panels.map((pn, i) => i === 0 ? { ...pn, layers: [layer] } : pn) }] };
     const stored = stripDerivableDocument(withLayer)
@@ -542,7 +548,7 @@ describe("plain text has no rect (keim 2026-12-29)", () => {
       .pages[0]!.panels[0]!.layers[0] as typeof layer;
     expect(back.x).toBe(100);
     expect(back.rect.minX).toBe(100);
-    expect(back.rect.maxX).toBe(600 + 2 * DEFAULT_TEXT_PARAMS.fontSize);
+    expect(back.rect.maxX).toBe(100 + DEFAULT_TEXT_PARAMS.fontSize);
   });
 });
 

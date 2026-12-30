@@ -525,9 +525,10 @@ function toggleDrawBalloonTool() {
 // Selected balloon / text deletion (keim 2026-12-30):
 // the draw panel's former mode cell is a delete button
 // for the selected item (消しゴム mode deleted).
-// Primary deletion promotes the first extra; the last
-// balloon leaves a balloon-none layer keeping its
-// lettering, which stays selected as a text item.
+// Balloon primary deletion promotes the first extra;
+// the last balloon leaves a balloon-none layer keeping
+// its lettering. The single text (keim 2026-12-30)
+// deletes to an empty text layer.
 function deleteSelectedTextItem() {
     if (activeLayerLocked()) return;
     const sel = effectiveTextSelection();
@@ -539,7 +540,7 @@ function deleteSelectedTextItem() {
       const next = textItemRemoved(spec, sel.index);
       updateActiveTextLayer({
         rect: next.rect, x: next.x, y: next.y,
-        params: next.params, extraTexts: next.extraTexts ?? [],
+        params: next.params,
       });
     } else if (spec.balloon) {
       const next = balloonLobeRemoved(spec, sel.index);
@@ -761,18 +762,19 @@ function addDrawLayer() {
 function installTextBitmap(id: number, spec0: DrawTextSpec, keepDelta = true) {
   const data = drawLayerDataRef.current.get(id);
   if (!data) return;
-  // Plain text rect is the derived union of its blocks
-  // (keim 2026-12-29); normalize on every install so the
-  // layer range always follows the texts.
+  // Plain text rect is the derived single text block
+  // (keim 2026-12-29/30); normalize on every install so
+  // the layer range always follows the text.
   const spec = normalizeTextSpec(spec0);
   const { canvas, bbox } = renderTextBitmap(spec);
   const old = data.cutout;
   const oldBBox = data.text ? textBitmapBBox(data.text) : null;
   const dx = keepDelta && old && oldBBox ? old.affine.e - oldBBox.minX : 0;
   const dy = keepDelta && old && oldBBox ? old.affine.f - oldBBox.minY : 0;
-  // Text affine is rotation + translation only: font size is
-  // absolute (keim 2026-12-21), so no scale ever rides on the
-  // affine — balloon size lives in spec.rect.
+  // Text affine is rotation + translation only: no scale
+  // rides on the affine — balloon size lives in
+  // spec.rect, plain-text enlargement lives in the font
+  // size itself (keim 2026-12-30).
   const theta = old ? Math.atan2(old.affine.b, old.affine.a) : 0;
   const cos = Math.cos(theta);
   const sin = Math.sin(theta);
@@ -2368,8 +2370,12 @@ function cropDragQuad(
       { x: px, y: py },
       point.scale ?? 1,
       // Image layers keep aspect on edge drags too
-      // (keim 2026-12-26).
-      !!drawLayerDataRef.current.get(drawActiveLayerRef.current)?.image,
+      // (keim 2026-12-26); plain text layers too, since
+      // enlargement scales the font size uniformly
+      // (keim 2026-12-30).
+      !!drawLayerDataRef.current.get(drawActiveLayerRef.current)?.image ||
+        drawLayerDataRef.current.get(drawActiveLayerRef.current)
+          ?.text?.variant === "text",
     );
   }
 
@@ -2741,25 +2747,7 @@ function cancelTextItemDrag() {
   const tid = textItemDragRef.current;
   textItemDragRef.current = null;
   if (tid?.active) {
-    if (tid.mode === "add") {
-      updateActiveTextLayer({ extraTexts: tid.extra0 ?? [] });
-    } else if (tid.itemIndex < 0) {
-      const spec = drawLayerDataRef.current.get(
-        drawActiveLayerRef.current,
-      )?.text;
-      if (spec)
-        updateActiveTextLayer({ x: tid.x0, y: tid.y0 });
-    } else {
-      const spec = drawLayerDataRef.current.get(
-        drawActiveLayerRef.current,
-      )?.text;
-      if (spec)
-        updateActiveTextLayer({
-          extraTexts: (spec.extraTexts ?? []).map((t, i) =>
-            i === tid.itemIndex ? { ...t, x: tid.x0, y: tid.y0 } : t,
-          ),
-        });
-    }
+    updateActiveTextLayer({ x: tid.x0, y: tid.y0 });
     renderDrawBBoxOverlay();
   }
 }
@@ -2767,8 +2755,9 @@ function cancelTextItemDrag() {
 // Write one lobe's lettering params (keim 2026-12-28;
 // shared properties 2026-12-29): shared fields go to the
 // layer params (every balloon / text follows), only the
-// text and its offset stay on that lobe / item. -1 =
-// primary, otherwise the extraBalloons / extraTexts index.
+// text and its offset stay on that lobe. -1 =
+// primary, otherwise the extraBalloons index. A text
+// layer has one placement, so its params are direct.
 function updateLobeParams(
   lobeIndex: number,
   params: DrawTextSpec["params"],
@@ -2777,7 +2766,7 @@ function updateLobeParams(
     drawActiveLayerRef.current,
   )?.text;
   if (!spec) return;
-  if (lobeIndex < 0) {
+  if (lobeIndex < 0 || spec.variant === "text") {
     updateActiveTextLayer({ params });
     return;
   }
@@ -2787,14 +2776,7 @@ function updateLobeParams(
     offsetX: spec.params.offsetX,
     offsetY: spec.params.offsetY,
   };
-  if (spec.variant === "text") {
-    updateActiveTextLayer({
-      params: shared,
-      extraTexts: (spec.extraTexts ?? []).map((t, i) =>
-        i === lobeIndex ? { ...t, text: params.text } : t,
-      ),
-    });
-  } else {
+  {
     updateActiveTextLayer({
       params: shared,
       extraBalloons: (spec.extraBalloons ?? []).map((b, i) =>
@@ -2849,6 +2831,70 @@ function onCropPointerDown(e: ReactPointerEvent<HTMLElement>) {
       // Synthetic or already-released pointer: taps still work.
     }
     if (layerOpen || drawTextTransformActive()) {
+      // Layer-function handles (keim 2026-12-30): shared
+      // by the layer tool and plain-text draw, where the
+      // same corner / edge / rotation handles scale and
+      // rotate the single text placement.
+      const handleAt = (
+        quad: LayerQuad,
+      ): CropDragState["kind"] | null => {
+        const tol = DRAG_HIT_HALF_PX * (point.scale || 1);
+        const handles = layerFrameHandles(
+          quad,
+          ROT_HANDLE_DIST_PX * (point.scale || 1),
+        );
+        let best: (typeof handles)[number] | null = null;
+        let bestDist = Infinity;
+        for (const h of handles) {
+          if (
+            Math.abs(h.x - point.x) <= tol &&
+            Math.abs(h.y - point.y) <= tol
+          ) {
+            const d = Math.hypot(h.x - point.x, h.y - point.y);
+            if (d < bestDist) {
+              bestDist = d;
+              best = h;
+            }
+          }
+        }
+        return best ? best.kind : null;
+      };
+      const armScale = (
+        kind: CropDragState["kind"],
+        bbox: DrawBBox,
+        quad0: LayerQuad,
+      ) => {
+        const activeData = drawLayerDataRef.current.get(
+          drawActiveLayerRef.current,
+        );
+        const affine0 = activeData?.cutout
+          ? { ...activeData.cutout.affine }
+          : activeData?.affine
+            ? { ...activeData.affine }
+            : null;
+        const drag: CropDragState = {
+          pointerId: e.pointerId,
+          kind,
+          start: { x: point.x, y: point.y },
+          bbox0: { ...bbox },
+          snapshot: null,
+          region: null,
+          active: false,
+          quad0,
+          quad: quad0,
+          affine0,
+          affine: affine0,
+          textSpec0: activeData?.text
+            ? (JSON.parse(JSON.stringify(activeData.text)) as DrawTextSpec)
+            : null,
+          textImage0: activeData?.cutout?.image ?? null,
+        };
+        if (armCropDrag(drag)) {
+          cropDragRef.current = drag;
+          return true;
+        }
+        return false;
+      };
       // Draw-mode text edit (keim 2026-12-28): a tap (no
       // drag) opens the text input; a drag stays the
       // move / scale / rotate operation.
@@ -2881,11 +2927,16 @@ function onCropPointerDown(e: ReactPointerEvent<HTMLElement>) {
         const activeSpec0 = drawLayerDataRef.current.get(
           drawActiveLayerRef.current,
         )?.text;
+        const textFrame0 =
+          activeSpec0?.variant === "text"
+            ? activeLayerFrameQuad()
+            : null;
         const zoneHit =
-          !!activeSpec0?.balloon &&
-          drawBalloonTool === "balloon" &&
-          (balloonVertexAt(activeSpec0, point) != null ||
-            balloonMoveAt(activeSpec0, point) != null);
+          (!!activeSpec0?.balloon &&
+            drawBalloonTool === "balloon" &&
+            (balloonVertexAt(activeSpec0, point) != null ||
+              balloonMoveAt(activeSpec0, point) != null)) ||
+          (textFrame0 != null && handleAt(textFrame0) != null);
         const hit = zoneHit ? null : textItemHitAt(point);
         const eff = effectiveTextSelection();
         textPressWasSelectedRef.current = {
@@ -3067,14 +3118,15 @@ function onCropPointerDown(e: ReactPointerEvent<HTMLElement>) {
         }
         return;
       }
-      // Plain text layer draw (keim 2026-12-29): several
-      // texts share the layer properties; each carries
-      // only xy + text. Inside a text block: tap edits
-      // that text, drag moves it. Outside: drag adds a
-      // new text at the drag point (tap adds nothing, as
-      // balloons).
-      // The whole-layer move / scale / rotate stays in
-      // the layer tool.
+      // Plain text layer draw (keim 2026-12-30, one
+      // placement): like the layer function, corner /
+      // edge handles scale (font size follows) and the
+      // rotation handle rotates; inside drag moves the
+      // text, tap re-tap edits. No drag-point judgment
+      // frame is drawn for a text layer (keim
+      // 2026-12-30); the selection dashed frame and the
+      // transform handles remain. Outside drag adds
+      // nothing — a new placement is a new layer.
       const textSpec = drawLayerDataRef.current.get(
         drawActiveLayerRef.current,
       )?.text;
@@ -3084,40 +3136,39 @@ function onCropPointerDown(e: ReactPointerEvent<HTMLElement>) {
         textSpec.variant === "text"
       ) {
         cropTapRef.current = null;
-        const startSpec = canvasToTextSpec(point);
-        if (startSpec && !activeLayerLocked()) {
-          const itemIndex = textItemIndexAt(textSpec, startSpec);
-          if (itemIndex != null) {
-            setDrawBalloonLobeIndex(itemIndex);
-            const anchor = textAnchorOf(textSpec, itemIndex);
-            textItemDragRef.current = {
-              pointerId: e.pointerId,
-              startCanvas: { x: point.x, y: point.y },
-              startSpec,
-              itemIndex,
-              mode: "move",
-              x0: anchor.x,
-              y0: anchor.y,
-              extra0: undefined,
-              active: false,
-            };
-          } else {
-            textItemDragRef.current = {
-              pointerId: e.pointerId,
-              startCanvas: { x: point.x, y: point.y },
-              startSpec,
-              itemIndex: (textSpec.extraTexts?.length ?? 0),
-              mode: "add",
-              x0: startSpec.x,
-              y0: startSpec.y,
-              extra0: textSpec.extraTexts
-                ? JSON.parse(JSON.stringify(textSpec.extraTexts))
-                : undefined,
-              active: false,
-            };
+        if (!activeLayerLocked()) {
+          const frame = activeLayerFrameQuad();
+          const kind = frame ? handleAt(frame) : null;
+          if (frame && kind && kind !== "move") {
+            setDrawBalloonLobeIndex(-1);
+            setDrawTextSelection({
+              layerId: drawActiveLayerRef.current, index: -1,
+            });
+            if (armScale(kind, quadBBox(frame), frame)) {
+              renderDrawBBoxOverlay();
+              return;
+            }
           }
-          renderDrawBBoxOverlay();
+          const startSpec = canvasToTextSpec(point);
+          if (startSpec) {
+            const itemIndex = textItemIndexAt(textSpec, startSpec);
+            if (itemIndex != null) {
+              setDrawBalloonLobeIndex(-1);
+              const anchor = textAnchorOf(textSpec, -1);
+              textItemDragRef.current = {
+                pointerId: e.pointerId,
+                startCanvas: { x: point.x, y: point.y },
+                startSpec,
+                itemIndex: -1,
+                mode: "move",
+                x0: anchor.x,
+                y0: anchor.y,
+                active: false,
+              };
+            }
+          }
         }
+        renderDrawBBoxOverlay();
         return;
       }
       // Layer tool: move / transform. A grab on the ACTIVE
@@ -3126,66 +3177,6 @@ function onCropPointerDown(e: ReactPointerEvent<HTMLElement>) {
       // often transparent, and the pixel pick below must
       // not steal a handle drag. Handles are the 9 points
       // of the rotated frame (keim 2026-12-19).
-      const handleAt = (
-        quad: LayerQuad,
-      ): CropDragState["kind"] | null => {
-        const tol = DRAG_HIT_HALF_PX * (point.scale || 1);
-        const handles = layerFrameHandles(
-          quad,
-          ROT_HANDLE_DIST_PX * (point.scale || 1),
-        );
-        let best: (typeof handles)[number] | null = null;
-        let bestDist = Infinity;
-        for (const h of handles) {
-          if (
-            Math.abs(h.x - point.x) <= tol &&
-            Math.abs(h.y - point.y) <= tol
-          ) {
-            const d = Math.hypot(h.x - point.x, h.y - point.y);
-            if (d < bestDist) {
-              bestDist = d;
-              best = h;
-            }
-          }
-        }
-        return best ? best.kind : null;
-      };
-      const armScale = (
-        kind: CropDragState["kind"],
-        bbox: DrawBBox,
-        quad0: LayerQuad,
-      ) => {
-        const activeData = drawLayerDataRef.current.get(
-          drawActiveLayerRef.current,
-        );
-        const affine0 = activeData?.cutout
-          ? { ...activeData.cutout.affine }
-          : activeData?.affine
-            ? { ...activeData.affine }
-            : null;
-        const drag: CropDragState = {
-          pointerId: e.pointerId,
-          kind,
-          start: { x: point.x, y: point.y },
-          bbox0: { ...bbox },
-          snapshot: null,
-          region: null,
-          active: false,
-          quad0,
-          quad: quad0,
-          affine0,
-          affine: affine0,
-          textSpec0: activeData?.text
-            ? (JSON.parse(JSON.stringify(activeData.text)) as DrawTextSpec)
-            : null,
-          textImage0: activeData?.cutout?.image ?? null,
-        };
-        if (armCropDrag(drag)) {
-          cropDragRef.current = drag;
-          return true;
-        }
-        return false;
-      };
       // Stamp layer (keim 2026-12-28): a press on a paste
       // selects that paste and drags it individually; its
       // frame handles scale / rotate the one matrix. A
@@ -3547,32 +3538,10 @@ function onCropPointerMove(e: ReactPointerEvent<HTMLElement>) {
         odx = (m.d * dx - m.c * dy) / det;
         ody = (-m.b * dx + m.a * dy) / det;
       }
-      if (tid.mode === "add") {
-        const extras = [
-          ...(tid.extra0 ?? []),
-          {
-            text: "",
-            x: Math.round(tid.startSpec.x + odx),
-            y: Math.round(tid.startSpec.y + ody),
-          },
-        ];
-        setDrawBalloonLobeIndex(extras.length - 1);
-      setDrawTextSelection({ layerId: drawActiveLayerRef.current, index: extras.length - 1 });
-        updateActiveTextLayer({ extraTexts: extras });
-      } else if (tid.itemIndex < 0) {
-        updateActiveTextLayer({
-          x: Math.round(tid.x0 + odx),
-          y: Math.round(tid.y0 + ody),
-        });
-      } else {
-        updateActiveTextLayer({
-          extraTexts: (spec.extraTexts ?? []).map((t, i) =>
-            i === tid.itemIndex
-              ? { ...t, x: Math.round(tid.x0 + odx), y: Math.round(tid.y0 + ody) }
-              : t,
-          ),
-        });
-      }
+      updateActiveTextLayer({
+        x: Math.round(tid.x0 + odx),
+        y: Math.round(tid.y0 + ody),
+      });
       renderDrawBBoxOverlay();
       return;
     }
@@ -3842,9 +3811,7 @@ function onCropPointerUp(e: ReactPointerEvent<HTMLElement>) {
       cropTapRef.current = null;
       release();
       if (!activeLayerLocked()) {
-        if (tidUp.mode === "add") {
-          if (tidUp.active) setDrawTextEditOpen(true);
-        } else if (!tidUp.active && textPressWasSelectedRef.current?.wasSelected) {
+        if (!tidUp.active && textPressWasSelectedRef.current?.wasSelected) {
           setDrawBalloonLobeIndex(tidUp.itemIndex);
           setDrawTextEditOpen(true);
         }
@@ -3896,6 +3863,30 @@ function onCropPointerUp(e: ReactPointerEvent<HTMLElement>) {
       cropTapRef.current = null;
       if (drag.active) {
         markProcessModified();
+        // Font size changed by layer enlargement (keim
+        // 2026-12-30) is a size setting change, so it
+        // becomes the last-used text size like the
+        // slider does (judgment).
+        const settledText = drawLayerDataRef.current.get(
+          drawActiveLayerRef.current,
+        )?.text;
+        if (
+          settledText?.variant === "text" &&
+          drag.textSpec0?.variant === "text" &&
+          settledText.params.fontSize !==
+            drag.textSpec0.params.fontSize
+        ) {
+          recordLastTextSettings({
+            fontFamily: settledText.params.fontFamily,
+            fontSize: settledText.params.fontSize,
+            color: settledText.params.color,
+            outline:
+              settledText.outline ??
+              { ...DEFAULT_TEXT_OUTLINE_EFFECT },
+            letterSpacing: settledText.params.letterSpacing ?? 0,
+            lineHeight: settledText.params.lineHeight,
+          });
+        }
         // The transformed pixels and the live bbox are
         // already in place; settle the layer bookkeeping.
         // A cutout drag also writes its final affine back to

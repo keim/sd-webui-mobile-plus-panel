@@ -33,7 +33,6 @@ import {
   type DrawBBox,
   type DrawTextSpec,
   type LayerQuad,
-  type TextItem,
   type TextLayerParams,
 } from "../geometry";
 
@@ -88,12 +87,8 @@ export function lobeParams(
   lobeIndex: number,
 ): TextLayerParams {
   if (spec.variant === "text") {
-    // Plain text items (keim 2026-12-29): -1 = primary,
-    // otherwise the extraTexts index; shared properties,
-    // own text.
-    if (lobeIndex < 0) return spec.params;
-    const item = spec.extraTexts?.[lobeIndex];
-    return { ...spec.params, text: item?.text ?? "" };
+    // One placement per text layer (keim 2026-12-30).
+    return spec.params;
   }
   if (lobeIndex < 0) return spec.params;
   const lobe = balloonLobes(spec)[lobeIndex + 1];
@@ -106,27 +101,21 @@ export function lobeParams(
   };
 }
 
-// Plain-text items of a text layer (keim 2026-12-29):
-// the primary and every extra carry an xy anchor; there
-// is no rect (keim 2026-12-29 rect deletion). Index -1 =
-// primary in the helpers below, otherwise the
-// extraTexts index.
+// The single plain-text placement (keim 2026-12-30:
+// one text per layer; the former extraTexts are gone).
+// Index -1 is the only item index, kept so balloon /
+// text selection shares one index space.
 export function textAnchorOf(
   spec: DrawTextSpec,
-  itemIndex: number,
+  _itemIndex = -1,
 ): { x: number; y: number } {
-  if (itemIndex >= 0) {
-    const item = spec.extraTexts?.[itemIndex];
-    if (item) return { x: item.x, y: item.y };
-  }
   if (spec.x != null && spec.y != null) return { x: spec.x, y: spec.y };
   return textAnchorFromRect(spec.params, spec.rect);
 }
-// Normalize a plain-text spec (keim 2026-12-29): the
-// primary anchor is materialized, params offset is
-// meaningless and zeroed, and rect becomes the derived
-// union of every text block — the layer range. Balloon
-// specs pass through untouched.
+// Normalize a plain-text spec: the anchor is
+// materialized, params offset is meaningless and
+// zeroed, and rect becomes the derived text block —
+// the layer range. Balloon specs pass through.
 export function normalizeTextSpec(spec: DrawTextSpec): DrawTextSpec {
   if (spec.variant !== "text") return spec;
   const a = textAnchorOf(spec, -1);
@@ -137,55 +126,34 @@ export function normalizeTextSpec(spec: DrawTextSpec): DrawTextSpec {
     x: a.x,
     y: a.y,
     balloon: null,
-    rect: textLayerBBox(params, a.x, a.y, spec.extraTexts ?? []),
+    rect: textLayerBBox(params, a.x, a.y),
   };
 }
-export function textItemCount(spec: DrawTextSpec): number {
-  return 1 + (spec.variant === "text" ? (spec.extraTexts?.length ?? 0) : 0);
+export function textItemCount(_spec: DrawTextSpec): number {
+  return 1;
 }
-// Topmost plain-text item whose block contains a spec
-// point (keim 2026-12-29); -1 = primary, otherwise the
-// extraTexts index, null = outside every block. An empty
-// text still gets a font-size square block so it can be
-// tapped and edited.
+// The single text block contains a spec point; -1 =
+// hit, null = outside. An empty text still gets a
+// font-size square block so it can be tapped / edited.
 export function textItemIndexAt(
   spec: DrawTextSpec,
   p: { x: number; y: number },
 ): number | null {
-  for (let i = textItemCount(spec) - 2; i >= -1; i--) {
-    const bb = textBlockBBox(spec, i);
-    if (p.x >= bb.minX && p.x <= bb.maxX && p.y >= bb.minY && p.y <= bb.maxY)
-      return i;
-  }
-  return null;
+  const bb = textBlockBBox(spec, -1);
+  return p.x >= bb.minX && p.x <= bb.maxX &&
+    p.y >= bb.minY && p.y <= bb.maxY
+    ? -1
+    : null;
 }
-// Eraser-mode plain-text removal (keim 2026-12-29):
-// deleting an extra drops it; deleting the primary
-// promotes the first extra into the primary anchor;
-// deleting the last text leaves an empty primary.
+// Deleting the single text (keim 2026-12-30) leaves
+// an empty text layer keeping its anchor / settings.
 export function textItemRemoved(
   spec: DrawTextSpec,
-  itemIndex: number,
+  _itemIndex = -1,
 ): DrawTextSpec {
-  const extras = spec.extraTexts ?? [];
-  if (itemIndex >= 0)
-    return normalizeTextSpec({
-      ...spec,
-      extraTexts: extras.filter((_, i) => i !== itemIndex),
-    });
-  const [first, ...rest] = extras;
-  if (!first)
-    return normalizeTextSpec({
-      ...spec,
-      params: { ...spec.params, text: "" },
-      extraTexts: [],
-    });
   return normalizeTextSpec({
     ...spec,
-    x: first.x,
-    y: first.y,
-    params: { ...spec.params, text: first.text },
-    extraTexts: rest,
+    params: { ...spec.params, text: "" },
   });
 }
 
@@ -216,8 +184,8 @@ import {
 // the balloon can make the text overflow it).
 export function textBitmapBBox(spec: DrawTextSpec): DrawBBox {
   if (spec.variant === "text") {
-    // No rect (keim 2026-12-29): the bitmap extent is the
-    // union of every text block plus the outline band.
+    // No rect (keim 2026-12-29): the bitmap extent is
+    // the text block plus the outline band.
     const n = normalizeTextSpec(spec);
     const bb = { ...n.rect };
     const outline = spec.outline;
@@ -399,8 +367,28 @@ export function textScaleDrag(
     y: (spec0.rect.minY + spec0.rect.maxY) / 2,
   });
   const center1 = affineApply(m, center0.x, center0.y);
+  // Plain text (keim 2026-12-30): layer enlargement
+  // changes the font size itself (uniform scale; the
+  // drag quad keeps aspect for text layers), clamped
+  // to the text font-size ladder range. Balloon text
+  // stays absolute — balloon size is the margin.
+  const fontScale = Math.sqrt(Math.max(0.01, sx * sy));
   const spec: DrawTextSpec = {
     ...spec0,
+    ...(spec0.variant === "text"
+      ? {
+          params: {
+            ...spec0.params,
+            fontSize:
+              Math.round(
+                Math.min(
+                  256,
+                  Math.max(12, spec0.params.fontSize * fontScale),
+                ) * 10,
+              ) / 10,
+          },
+        }
+      : {}),
     rect: {
       minX: center1.x - w / 2,
       minY: center1.y - h / 2,
@@ -434,13 +422,6 @@ export function textScaleDrag(
         },
         tail: dragTail(lobe.tail),
       };
-    }),
-    // Extra plain texts follow the drag transform by
-    // their xy anchor (keim 2026-12-29).
-    extraTexts: (spec0.extraTexts ?? []).map((item) => {
-      const p0 = toCanvas(item);
-      const c = affineApply(m, p0.x, p0.y);
-      return { ...item, x: c.x, y: c.y };
     }),
     // The primary plain text rides the same transform by
     // its xy anchor (keim 2026-12-29 rect deletion).
@@ -1102,12 +1083,11 @@ function drawTextAt(
   }
 }
 
-// One extra plain text (keim 2026-12-29): shared params
-// with the item's own text at its xy anchor.
+// The single plain text at its xy anchor.
 function drawTextItem(
   ctx: CanvasRenderingContext2D,
   spec: DrawTextSpec,
-  item: TextItem,
+  item: { text: string; x: number; y: number },
 ): void {
   const params = { ...spec.params, text: item.text };
   if (!params.text) return;
@@ -1298,8 +1278,6 @@ export function renderTextBitmap(spec: DrawTextSpec): {
         text: spec.params.text,
         ...textAnchorOf(spec, -1),
       });
-      for (const item of spec.extraTexts ?? [])
-        drawTextItem(gctx, spec, item);
     }
     if (outline.position === "outside") paintBand(glyphCanvas);
     ctx.drawImage(glyphCanvas, 0, 0);
@@ -1313,9 +1291,6 @@ export function renderTextBitmap(spec: DrawTextSpec): {
         ...textAnchorOf(spec, -1),
       });
     else drawText(ctx, spec.params, spec.rect);
-    if (spec.variant === "text")
-      for (const item of spec.extraTexts ?? [])
-        drawTextItem(ctx, spec, item);
     ctx.restore();
   }
   return { canvas, bbox };

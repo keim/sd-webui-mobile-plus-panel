@@ -58,7 +58,6 @@ import {
   type StampPlacement,
   type FillType,
   type DrawBBox,
-  type TextItem,
   type TextLayerParams,
   type TextLayerVariant,
   type LayerQuad,
@@ -408,7 +407,7 @@ export type ImageLayer = LayerBase & {
   tile?: boolean;
 };
 
-export type { BalloonItem, BalloonSpec, BalloonTail, DrawEffectSpec, DrawGradientSpec, DrawStampSpec, FillType, TextItem, TextLayerParams, TextLayerVariant };
+export type { BalloonItem, BalloonSpec, BalloonTail, DrawEffectSpec, DrawGradientSpec, DrawStampSpec, FillType, TextLayerParams, TextLayerVariant };
 export { DEFAULT_BALLOON_OUTLINE_EFFECT, DEFAULT_TEXT_OUTLINE_EFFECT };
 
 
@@ -453,10 +452,10 @@ export type TextLayer = LayerBase & {
   // one-way from params and rendering never consumed it,
   // so it is derivable dead weight.
   // Balloon rect. A plain text layer has no rect (keim
-  // 2026-12-29): the primary text carries an xy anchor
-  // (x / y, same form as extraTexts), the layer range is
-  // the union of every text block, and rect here is that
-  // derived union in memory only — never stored.
+  // 2026-12-29): the single text (keim 2026-12-30)
+  // carries an xy anchor (x / y), the layer range is
+  // its text block, and rect here is that derived
+  // block in memory only — never stored.
   rect: DrawBBox;
   x?: number;
   y?: number;
@@ -471,10 +470,6 @@ export type TextLayer = LayerBase & {
   // so the outline follows the merged contour. Absent =
   // single balloon.
   extraBalloons?: BalloonItem[];
-  // Additional plain texts (keim 2026-12-29, text variant
-  // only): shared layer properties, each extra carries
-  // only its xy anchor and text. Absent = single text.
-  extraTexts?: TextItem[];
   // Per-kind outline (keim 2026-12-27): for a balloon layer
   // this IS the balloon's own outline line (default outside
   // / black / 100% / 6px / threshold 128, no UI yet); for a
@@ -1210,14 +1205,14 @@ export function createTextLayer(
   outline: LayerOutlineEffect | null = null,
 ): TextLayer {
   // Plain text (keim 2026-12-29): the creation rect only
-  // seeds the primary xy anchor; the layer rect is the
-  // derived union of its text blocks.
+  // seeds the xy anchor; the layer rect is the
+  // derived single text block.
   const anchor =
     variant === "text" ? textAnchorFromRect(params, rect) : null;
   const textParams =
     variant === "text" ? { ...params, offsetX: 0, offsetY: 0 } : params;
   const layerRect = anchor
-    ? textLayerBBox(textParams, anchor.x, anchor.y, [])
+    ? textLayerBBox(textParams, anchor.x, anchor.y)
     : rect;
   return {
     ...layerBase(idGen("layer"), name),
@@ -1378,15 +1373,12 @@ export function expandStoredDocument(doc: MangaDocument): MangaDocument {
           }
         : null;
     const textRect = textAnchor
-      ? textLayerBBox(
-          filled.params,
-          textAnchor.x,
-          textAnchor.y,
-          filled.extraTexts ?? [],
-        )
+      ? textLayerBBox(filled.params, textAnchor.x, textAnchor.y)
       : filled.rect;
+    const { extraTexts: _droppedExtraTexts, ...filledRest } =
+      filled as typeof filled & { extraTexts?: unknown };
     return {
-      ...filled,
+      ...filledRest,
       variant,
       rect: textRect,
       ...(textAnchor ? { x: textAnchor.x, y: textAnchor.y } : {}),
@@ -1425,14 +1417,6 @@ export function expandStoredDocument(doc: MangaDocument): MangaDocument {
               offsetX: b.offsetX ?? 0,
               offsetY: b.offsetY ?? 0,
             })),
-      extraTexts:
-        variant === "text"
-          ? (filled.extraTexts ?? []).map((t) => ({
-              text: t.text ?? "",
-              x: t.x ?? 0,
-              y: t.y ?? 0,
-            }))
-          : undefined,
       // Per-kind outline (keim 2026-12-27): absent = the
       // kind default (balloon outline line / text glyph
       // border); explicit null = no outline.
@@ -1526,7 +1510,7 @@ export function stripDerivableDocument(doc: MangaDocument): MangaDocument {
     } else if (layer.kind === "text") {
       if (layer.variant !== "text") delete l.variant;
       // Plain text rect is derived, never stored (keim
-      // 2026-12-29); x / y + extraTexts carry the range.
+      // 2026-12-29); x / y carry the range.
       if (layer.variant === "text") delete l.rect;
       // align is fixed left and not a parameter (keim
       // 2026-12-28); never store a legacy value.
@@ -1552,7 +1536,7 @@ export function stripDerivableDocument(doc: MangaDocument): MangaDocument {
           if (!b.offsetY)
             delete (b as Record<string, unknown>).offsetY;
         }
-      if (!layer.extraTexts?.length) delete l.extraTexts;
+      delete l.extraTexts;
       if (layer.balloon == null) delete l.balloon;
       else {
         if (layer.balloon.tail == null)
