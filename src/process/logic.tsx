@@ -113,6 +113,7 @@ import {
 import { coverAffine, DEFAULT_EFFECT_SPEC } from "../manga/model";
 import type { ImageCandidate } from "../ImageCandidateGrid";
 import {
+  balloonAdjustSettings,
   initialBalloonLettering,
   initialTextLettering,
   recordLastBalloonSettings,
@@ -784,8 +785,9 @@ function addTextDrawLayer(variant: TextLayerVariant = "balloon") {
           rect: balloonRect,
           balloon: {
             shape: "ellipse",
-            shapeValue: 4,
-            widthWobble: 0,
+            // Per-shape remembered adjustment (keim
+            // 2026-12-30), shared app-wide.
+            ...balloonAdjustSettings("ellipse"),
             seed: newBalloonSeed(),
             tail: null,
             fill: initialBalloon.fill,

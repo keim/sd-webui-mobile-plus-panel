@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { balloonItemFromPress, balloonOutlinePoints, balloonOutlineWidthScale, balloonOvershoot, pointInBalloon, balloonLobeMoved, balloonLobeRemoved, balloonLobeResized, balloonLobes, balloonTailDropSettled, balloonTailRemoved, lobeIndexAt, lobeParams, tailFromDrag, textBitmapBBox, textBlockBBox, textItemIndexAt, textItemRemoved, normalizeTextSpec, textScaleDrag } from "./textRender";
 import {
+  BALLOON_ELLIPSE_N,
+  BALLOON_HEIGHT_SCALE,
+  BALLOON_UNEASY_NOISE_SCALE,
   affineApply,
   affineCompose,
   affineFromQuads,
@@ -593,9 +596,26 @@ describe("balloon shapes (keim 2026-12-30 reorganization)", () => {
       .toBeLessThan(innerR(balloonOutlinePoints(rect, "cloud", 42, 0)));
     // Uneasy shape value is the superellipse n: n4 fuller
     // at the corner than n2, default n3, noise on top.
+    // Seven stops 0-6 with n3.5 added (keim 2026-12-30).
+    expect(BALLOON_ELLIPSE_N).toEqual([2, 2.25, 2.5, 2.75, 3, 3.5, 4]);
+    expect(BALLOON_HEIGHT_SCALE).toHaveLength(7);
+    expect(BALLOON_HEIGHT_SCALE[4]).toBe(1.3); // spike baseline
     const corner = { x: 500 + 78, y: 350 + 117 };
     expect(pointInBalloon(lobeOf("uneasy", 42, 0), corner)).toBe(false);
-    expect(pointInBalloon(lobeOf("uneasy", 42, 5), corner)).toBe(true);
+    expect(pointInBalloon(lobeOf("uneasy", 42, 6), corner)).toBe(true);
+    // Uneasy width wobble scales the Perlin noise (keim
+    // 2026-12-30): stop 0 = reported noise, stop 4 =
+    // 1.2x, so the outline deviation from the plain
+    // superellipse grows by that factor.
+    expect(BALLOON_UNEASY_NOISE_SCALE).toEqual([1, 1.05, 1.1, 1.15, 1.2]);
+    const plain = balloonOutlinePoints(rect, "ellipse", 42, 4);
+    const dev = (pts: { x: number; y: number }[]) =>
+      Math.max(...pts.map((p, i) =>
+        Math.hypot(p.x - plain[i]!.x, p.y - plain[i]!.y)));
+    const dev0 = dev(balloonOutlinePoints(rect, "uneasy", 42, 4, 0));
+    const dev4 = dev(balloonOutlinePoints(rect, "uneasy", 42, 4, 4));
+    expect(dev0).toBeGreaterThan(0);
+    expect(dev4 / dev0).toBeCloseTo(1.2, 5);
     expect(balloonOutlinePoints(rect, "uneasy", 42))
       .not.toEqual(balloonOutlinePoints(rect, "ellipse", 42, 4));
   });

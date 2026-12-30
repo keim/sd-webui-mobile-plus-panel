@@ -17,8 +17,6 @@ import {
   balloonShapeLabel,
   clampBalloonShapeValue,
   clampBalloonWidthWobble,
-  defaultBalloonShapeValue,
-  defaultBalloonWidthWobble,
   newBalloonSeed,
   DRAW_BLEND_MODES,
   DRAW_LAYER_MAX,
@@ -35,6 +33,10 @@ import { listStampLibrary } from "../manga/stampRender";
 import type { FontView, StampPatternView } from "../types";
 import { loadInstalledFonts } from "../fonts";
 import { lobeParams } from "../manga/textRender";
+import {
+  balloonAdjustSettings,
+  recordBalloonAdjustSettings,
+} from "../manga/model";
 import {
   BLUR_PX_LIST,
   DRAW_BRUSH_SIZES,
@@ -3522,10 +3524,11 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                                   ? null
                                   : {
                                       shape: value,
-                                      shapeValue:
-                                        defaultBalloonShapeValue(value),
-                                      widthWobble:
-                                        defaultBalloonWidthWobble(value),
+                                      // Per-shape remembered
+                                      // adjustment (keim
+                                      // 2026-12-30), shared
+                                      // app-wide.
+                                      ...balloonAdjustSettings(value),
                                       seed:
                                         activeText.balloon?.seed ??
                                         newBalloonSeed(),
@@ -3555,11 +3558,11 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                     <div className="grid gap-1">
                       <div className="grid items-center gap-1" style={{ gridTemplateColumns: "6.5rem 1fr" }}>
                         <span className="text-xs font-semibold">形状値 {activeText.balloon.shape === "ellipse" || activeText.balloon.shape === "uneasy" ? `n${BALLOON_ELLIPSE_N[clampBalloonShapeValue(activeText.balloon.shapeValue, activeText.balloon.shape)]}` : activeText.balloon.shape === "rect" ? `角丸${BALLOON_RECT_CORNER_PX[clampBalloonShapeValue(activeText.balloon.shapeValue, "rect")]}px` : `高低差${BALLOON_HEIGHT_SCALE[clampBalloonShapeValue(activeText.balloon.shapeValue, activeText.balloon.shape)]}`}</span>
-                        <input type="range" min={0} max={5} step={1} aria-label="フキダシ形状値" value={clampBalloonShapeValue(activeText.balloon.shapeValue, activeText.balloon.shape)} onChange={(e) => { const b = activeText.balloon; if (b) updateActiveTextLayer({ balloon: { ...b, shapeValue: Number(e.target.value) } }); }} className="w-full" style={{ height: "1.25rem", minHeight: "1.25rem", padding: 0, margin: 0 }} />
+                        <input type="range" min={0} max={6} step={1} aria-label="フキダシ形状値" value={clampBalloonShapeValue(activeText.balloon.shapeValue, activeText.balloon.shape)} onChange={(e) => { const b = activeText.balloon; if (b) { const shapeValue = Number(e.target.value); recordBalloonAdjustSettings(b.shape, { shapeValue, widthWobble: clampBalloonWidthWobble(b.widthWobble, b.shape) }); updateActiveTextLayer({ balloon: { ...b, shapeValue } }); } }} className="w-full" style={{ height: "1.25rem", minHeight: "1.25rem", padding: 0, margin: 0 }} />
                       </div>
                       <div className="grid items-center gap-1" style={{ gridTemplateColumns: "6.5rem 1fr" }}>
                         <span className="text-xs font-semibold">太さゆれ {clampBalloonWidthWobble(activeText.balloon.widthWobble, activeText.balloon.shape)}</span>
-                        <input type="range" min={0} max={4} step={1} aria-label="フキダシ太さゆれ" value={clampBalloonWidthWobble(activeText.balloon.widthWobble, activeText.balloon.shape)} onChange={(e) => { const b = activeText.balloon; if (b) updateActiveTextLayer({ balloon: { ...b, widthWobble: Number(e.target.value) } }); }} className="w-full" style={{ height: "1.25rem", minHeight: "1.25rem", padding: 0, margin: 0 }} />
+                        <input type="range" min={0} max={4} step={1} aria-label="フキダシ太さゆれ" value={clampBalloonWidthWobble(activeText.balloon.widthWobble, activeText.balloon.shape)} onChange={(e) => { const b = activeText.balloon; if (b) { const widthWobble = Number(e.target.value); recordBalloonAdjustSettings(b.shape, { shapeValue: clampBalloonShapeValue(b.shapeValue, b.shape), widthWobble }); updateActiveTextLayer({ balloon: { ...b, widthWobble } }); } }} className="w-full" style={{ height: "1.25rem", minHeight: "1.25rem", padding: 0, margin: 0 }} />
                       </div>
                       {/* Seed row (keim 2026-12-30): the primary
                           lobe's pattern seed + random reroll. */}

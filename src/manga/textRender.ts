@@ -15,6 +15,7 @@ import {
   BALLOON_CLOUD_SHARPEN,
   BALLOON_HEIGHT_SCALE,
   BALLOON_SPIKE_SHARPEN,
+  BALLOON_UNEASY_NOISE_SCALE,
   BALLOON_RECT_CORNER_PX,
   BALLOON_WOBBLE_AMPLITUDE,
   clampBalloonShapeValue,
@@ -527,6 +528,7 @@ export function balloonOutlinePoints(
   shape: BalloonSpec["shape"],
   seed = 1,
   shapeValue?: number,
+  widthWobble?: number,
 ): { x: number; y: number }[] {
   const sv = clampBalloonShapeValue(shapeValue, shape);
   const heightScale = BALLOON_HEIGHT_SCALE[sv] ?? 1;
@@ -624,20 +626,28 @@ export function balloonOutlinePoints(
   // Superellipse family: the exponent n comes from the
   // shape value for ellipse AND uneasy (keim 2026-12-30
   // revision: 不安の形状値は超楕円n値; 2 / 2.25 / 2.5 /
-  // 2.75 / 3 / 4, default n=3); uneasy adds radial
-  // noise at the fixed reported width.
+  // 2.75 / 3 / 3.5 / 4, default n=3). Uneasy adds
+  // radial Perlin-like noise whose multiplier follows
+  // the width-wobble stop (same-day revision: stop 0 =
+  // the reported noise, stop 4 = 1.2x it), coupled with
+  // the thickness wobble in balloonOutlineWidthScale.
   // Parametric form sign(cos)|cos|^(2/n) keeps the
   // outline on the rect bbox at the four side midpoints.
   const n = BALLOON_ELLIPSE_N[sv] ?? 3;
   const rng = balloonRng(seed);
   const phases = [rng() * 6.28, rng() * 6.28, rng() * 6.28, rng() * 6.28];
+  const noiseScale =
+    BALLOON_UNEASY_NOISE_SCALE[
+      clampBalloonWidthWobble(widthWobble, shape)
+    ] ?? 1;
   const noise = (t: number) =>
     shape === "uneasy"
       ? 1 +
-        (0.016 * Math.sin(3 * t + phases[0]!) +
-          0.012 * Math.sin(5 * t + phases[1]!) +
-          0.008 * Math.sin(8 * t + phases[2]!) +
-          0.005 * Math.sin(13 * t + phases[3]!))
+        noiseScale *
+          (0.016 * Math.sin(3 * t + phases[0]!) +
+            0.012 * Math.sin(5 * t + phases[1]!) +
+            0.008 * Math.sin(8 * t + phases[2]!) +
+            0.005 * Math.sin(13 * t + phases[3]!))
       : 1;
   const out: { x: number; y: number }[] = [];
   const steps = 96;
@@ -682,7 +692,7 @@ function balloonBodyPath(
     );
     return;
   }
-  const pts = balloonOutlinePoints(rect, balloon.shape, balloon.seed ?? 1, balloon.shapeValue);
+  const pts = balloonOutlinePoints(rect, balloon.shape, balloon.seed ?? 1, balloon.shapeValue, balloon.widthWobble);
   pts.forEach((p, i) => {
     if (i === 0) ctx.moveTo(p.x, p.y);
     else ctx.lineTo(p.x, p.y);
@@ -703,7 +713,7 @@ export function pointInBalloon(
   if (lobe.shape === "rect")
     return p.x >= rect.minX && p.x <= rect.maxX &&
       p.y >= rect.minY && p.y <= rect.maxY;
-  const pts = balloonOutlinePoints(rect, lobe.shape, lobe.seed ?? 1, lobe.shapeValue);
+  const pts = balloonOutlinePoints(rect, lobe.shape, lobe.seed ?? 1, lobe.shapeValue, lobe.widthWobble);
   let inside = false;
   for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
     const a = pts[i]!;
@@ -1147,7 +1157,9 @@ function outlineBandCanvas(
 //   then falls again so a far tail tip still tapers).
 // - ellipse / rect / uneasy: seeded low-frequency
 //   circumferential wobble (hand-drawn pen); uneasy
-//   also thins with radius as before.
+//   also thins with radius as before, and its stop
+//   additionally scales the outline Perlin noise
+//   (keim 2026-12-30: 0 = reported, 4 = 1.2x).
 // Null when the wobble stop is 0 (uniform width).
 export function balloonOutlineWidthScale(
   spec: DrawTextSpec,

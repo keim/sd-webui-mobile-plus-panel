@@ -9,6 +9,8 @@ import {
   placeEditLayersInPanel,
   editLayersForNewPanel,
   createBalloonLayerInPanel,
+  balloonAdjustSettings,
+  recordBalloonAdjustSettings,
   initialBalloonLettering,
   initialTextLettering,
   recordLastBalloonSettings,
@@ -1733,6 +1735,40 @@ describe("last-used lettering settings (keim 2026-12-29)", () => {
       expect(text.outline).toMatchObject({ width: 0, enabled: false });
       // Balloon previous value is untouched by the text one.
       expect(initialBalloonLettering(rect, "").params.fontSize).toBe(44);
+    } finally {
+      if (prevWindow === undefined) delete g.window;
+      else g.window = prevWindow;
+    }
+  });
+});
+
+describe("per-shape balloon adjustment memory (keim 2026-12-30)", () => {
+  it("each shape remembers independently; standards otherwise", () => {
+    const store = new Map<string, string>();
+    const g = globalThis as Record<string, unknown>;
+    const prevWindow = g.window;
+    g.window = {
+      localStorage: {
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => store.set(k, v),
+      },
+    };
+    try {
+      // Standards: ellipse n3/0, spike height 1.3 (stop
+      // 4)/2, cloud 3/2, rect 3/0, uneasy 4/2.
+      expect(balloonAdjustSettings("ellipse")).toEqual({ shapeValue: 4, widthWobble: 0 });
+      expect(balloonAdjustSettings("spike")).toEqual({ shapeValue: 4, widthWobble: 2 });
+      expect(balloonAdjustSettings("cloud")).toEqual({ shapeValue: 3, widthWobble: 2 });
+      expect(balloonAdjustSettings("rect")).toEqual({ shapeValue: 3, widthWobble: 0 });
+      expect(balloonAdjustSettings("uneasy")).toEqual({ shapeValue: 4, widthWobble: 2 });
+      recordBalloonAdjustSettings("spike", { shapeValue: 6, widthWobble: 4 });
+      recordBalloonAdjustSettings("ellipse", { shapeValue: 5, widthWobble: 1 });
+      expect(balloonAdjustSettings("spike")).toEqual({ shapeValue: 6, widthWobble: 4 });
+      expect(balloonAdjustSettings("ellipse")).toEqual({ shapeValue: 5, widthWobble: 1 });
+      // Other shapes untouched; out-of-range clamps.
+      expect(balloonAdjustSettings("cloud")).toEqual({ shapeValue: 3, widthWobble: 2 });
+      recordBalloonAdjustSettings("cloud", { shapeValue: 99, widthWobble: -1 });
+      expect(balloonAdjustSettings("cloud")).toEqual({ shapeValue: 6, widthWobble: 0 });
     } finally {
       if (prevWindow === undefined) delete g.window;
       else g.window = prevWindow;

@@ -22,8 +22,6 @@ import {
   BALLOON_HEIGHT_SCALE,
   BALLOON_RECT_CORNER_PX,
   balloonShapeLabel,
-  defaultBalloonShapeValue,
-  defaultBalloonWidthWobble,
   newBalloonSeed,
   TEXT_DRAG_POINT_BELOW_PX,
   detentLetteringOffset,
@@ -60,6 +58,8 @@ import {
   placeEditLayersInPanel,
   editLayersForNewPanel,
   createBalloonLayerInPanel,
+  balloonAdjustSettings,
+  recordBalloonAdjustSettings,
   lastBalloonSettings,
   recordLastBalloonSettings,
   panelAtPoint,
@@ -669,12 +669,13 @@ export function MangaPane(props: {
   >("ellipse");
   // Adjustment values (keim 2026-12-30): creation
   // defaults, also applied to the last touched balloon
-  // layer like 種類 / サイズ. Switching shape resets
-  // them to that shape's standard.
-  const [balloonAdjust, setBalloonAdjust] = useState({
-    shapeValue: defaultBalloonShapeValue("ellipse"),
-    widthWobble: defaultBalloonWidthWobble("ellipse"),
-  });
+  // layer like 種類 / サイズ. Each shape's setting is
+  // remembered independently, shared app-wide:
+  // switching shape applies that shape's remembered
+  // values, moving a slider records them.
+  const [balloonAdjust, setBalloonAdjust] = useState(() =>
+    balloonAdjustSettings("ellipse"),
+  );
   // Pattern seed (keim 2026-12-30): shown at the bottom
   // of the adjustment popup; the next created balloon
   // uses it (then it rerolls so creations differ), and
@@ -1707,11 +1708,7 @@ export function MangaPane(props: {
   // touched in this function when there is one.
   const applyBalloonKind = (shape: BalloonSpec["shape"] | null) => {
     setBalloonShape(shape);
-    if (shape)
-      setBalloonAdjust({
-        shapeValue: defaultBalloonShapeValue(shape),
-        widthWobble: defaultBalloonWidthWobble(shape),
-      });
+    if (shape) setBalloonAdjust(balloonAdjustSettings(shape));
     setBalloonPopup(null);
     const target = balloonTargetRef.current;
     if (!page || !target) return;
@@ -1726,8 +1723,7 @@ export function MangaPane(props: {
       balloon: shape
         ? {
             shape,
-            shapeValue: defaultBalloonShapeValue(shape),
-            widthWobble: defaultBalloonWidthWobble(shape),
+            ...balloonAdjustSettings(shape),
             seed: spec.balloon?.seed ?? newBalloonSeed(),
             tail: spec.balloon?.tail ?? null,
             fill: spec.balloon?.fill ?? lastBalloonSettings().fill,
@@ -1756,6 +1752,7 @@ export function MangaPane(props: {
   const applyBalloonAdjust = (patch: Partial<typeof balloonAdjust>) => {
     const next = { ...balloonAdjust, ...patch };
     setBalloonAdjust(next);
+    if (balloonShape) recordBalloonAdjustSettings(balloonShape, next);
     const target = balloonTargetRef.current;
     if (!page || !target) return;
     const panel = page.panels.find((pn) => pn.id === target.panelId);
@@ -3785,7 +3782,7 @@ export function MangaPane(props: {
               <div className="grid gap-1 px-2 py-1" role="group" aria-label="フキダシの調整値">
                 <label className="grid items-center gap-1" style={{ gridTemplateColumns: "6.5rem 1fr" }}>
                   <span className="text-xs font-semibold">形状値 {balloonShape === "rect" ? `角丸${BALLOON_RECT_CORNER_PX[balloonAdjust.shapeValue]}px` : balloonShape === "spike" || balloonShape === "cloud" ? `高低差${BALLOON_HEIGHT_SCALE[balloonAdjust.shapeValue]}` : `n${BALLOON_ELLIPSE_N[balloonAdjust.shapeValue]}`}</span>
-                  <input type="range" min={0} max={5} step={1} aria-label="フキダシ形状値" value={balloonAdjust.shapeValue} onChange={(e) => applyBalloonAdjust({ shapeValue: Number(e.target.value) })} className="w-full" />
+                  <input type="range" min={0} max={6} step={1} aria-label="フキダシ形状値" value={balloonAdjust.shapeValue} onChange={(e) => applyBalloonAdjust({ shapeValue: Number(e.target.value) })} className="w-full" />
                 </label>
                 <label className="grid items-center gap-1" style={{ gridTemplateColumns: "6.5rem 1fr" }}>
                   <span className="text-xs font-semibold">太さゆれ {balloonAdjust.widthWobble}</span>

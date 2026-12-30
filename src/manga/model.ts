@@ -34,6 +34,8 @@
 // future version 1 is decided then. No code here converts
 // or repairs documents written by older specs.
 import {
+  clampBalloonShapeValue,
+  clampBalloonWidthWobble,
   defaultBalloonShapeValue,
   defaultBalloonWidthWobble,
   DRAW_LAYER_MAX,
@@ -44,6 +46,7 @@ import {
   quadBBox,
   type AffineMatrix,
   type BalloonItem,
+  type BalloonShape,
   type BalloonSpec,
   type BalloonTail,
   type DrawEffectSpec,
@@ -1088,6 +1091,60 @@ export function recordLastTextSettings(settings: LastTextSettings): void {
   const store = loadLastTextSettings();
   store.text = { ...settings, outline: { ...settings.outline } };
   saveLastTextSettings(store);
+}
+// Per-shape balloon adjustment memory (keim 2026-12-30):
+// each balloon shape's 形状値 / 太さゆれ setting is
+// remembered independently and shared app-wide
+// (process pane and manga pane alike), in localStorage
+// beside the last-used lettering settings. Switching a
+// layer's shape applies that shape's remembered values;
+// moving a slider records them. A shape never adjusted
+// falls back to its standard values. Merely selecting
+// an existing layer never records (its values stay its
+// own), and generation-JSON import keeps the standards.
+export type BalloonAdjustSettings = {
+  shapeValue: number;
+  widthWobble: number;
+};
+const BALLOON_ADJUST_KEY = "mobile-plus-balloon-adjust-settings";
+type BalloonAdjustStore = Partial<
+  Record<BalloonShape, Partial<BalloonAdjustSettings>>
+>;
+function loadBalloonAdjustStore(): BalloonAdjustStore {
+  try {
+    if (typeof window === "undefined") return {};
+    const raw = window.localStorage.getItem(BALLOON_ADJUST_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as BalloonAdjustStore;
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+export function balloonAdjustSettings(
+  shape: BalloonShape,
+): BalloonAdjustSettings {
+  const saved = loadBalloonAdjustStore()[shape];
+  return {
+    shapeValue: clampBalloonShapeValue(saved?.shapeValue, shape),
+    widthWobble: clampBalloonWidthWobble(saved?.widthWobble, shape),
+  };
+}
+export function recordBalloonAdjustSettings(
+  shape: BalloonShape,
+  adjust: BalloonAdjustSettings,
+): void {
+  try {
+    if (typeof window === "undefined") return;
+    const store = loadBalloonAdjustStore();
+    store[shape] = {
+      shapeValue: clampBalloonShapeValue(adjust.shapeValue, shape),
+      widthWobble: clampBalloonWidthWobble(adjust.widthWobble, shape),
+    };
+    window.localStorage.setItem(BALLOON_ADJUST_KEY, JSON.stringify(store));
+  } catch {
+    // Storage unavailable: settings simply do not persist.
+  }
 }
 // Initial lettering for a newly created balloon: last-used
 // settings, lettering at the default center difference
