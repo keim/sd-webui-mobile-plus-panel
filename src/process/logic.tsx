@@ -910,6 +910,8 @@ function updateActiveTextLayer(patch: Partial<DrawTextSpec>) {
       prev.params.fontFamily !== spec.params.fontFamily ||
       prev.params.fontSize !== spec.params.fontSize ||
       prev.params.color !== spec.params.color ||
+      (prev.params.letterSpacing ?? 0) !== (spec.params.letterSpacing ?? 0) ||
+      prev.params.lineHeight !== spec.params.lineHeight ||
       outlineChanged
     ) {
       recordLastTextSettings({
@@ -917,6 +919,8 @@ function updateActiveTextLayer(patch: Partial<DrawTextSpec>) {
         fontSize: spec.params.fontSize,
         color: spec.params.color,
         outline: spec.outline ?? { ...DEFAULT_TEXT_OUTLINE_EFFECT },
+        letterSpacing: spec.params.letterSpacing ?? 0,
+        lineHeight: spec.params.lineHeight,
       });
     }
   } else {
@@ -926,6 +930,8 @@ function updateActiveTextLayer(patch: Partial<DrawTextSpec>) {
       prev.params.fontFamily !== spec.params.fontFamily ||
       prev.params.fontSize !== spec.params.fontSize ||
       prev.params.color !== spec.params.color ||
+      (prev.params.letterSpacing ?? 0) !== (spec.params.letterSpacing ?? 0) ||
+      prev.params.lineHeight !== spec.params.lineHeight ||
       (prev.balloon?.fill ?? null) !== (spec.balloon?.fill ?? null) ||
       outlineChanged
     ) {
@@ -935,6 +941,8 @@ function updateActiveTextLayer(patch: Partial<DrawTextSpec>) {
         color: spec.params.color,
         fill: spec.balloon?.fill ?? "#ffffff",
         outline: spec.outline ?? { ...DEFAULT_BALLOON_OUTLINE_EFFECT },
+        letterSpacing: spec.params.letterSpacing ?? 0,
+        lineHeight: spec.params.lineHeight,
       });
     }
   }

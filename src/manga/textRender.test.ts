@@ -92,6 +92,40 @@ describe("textBlockBBox (keim 2026-12-28)", () => {
     expect(bb.minY).toBeCloseTo(350 - 84);
     expect(bb.maxY).toBeCloseTo(350 + 84);
   });
+  it("文字間 / 行間 expand the block around its center (keim 2026-12-30)", () => {
+    // Vertical: 3 chars at 32px, letterSpacing 0.25em
+    // adds 2 gaps x 8px; lineHeight 2.0 widens the
+    // single column advance to 64. Center stays (500,350).
+    const bb = textBlockBBox({
+      ...base,
+      params: { ...base.params, letterSpacing: 0.25, lineHeight: 2 },
+    });
+    expect(bb.maxX - bb.minX).toBeCloseTo(64);
+    expect(bb.maxY - bb.minY).toBeCloseTo(96 + 16);
+    expect((bb.minX + bb.maxX) / 2).toBeCloseTo(500);
+    expect((bb.minY + bb.maxY) / 2).toBeCloseTo(350);
+    // Horizontal: 2-char line at 60px, -0.1em tightens
+    // by one 6px gap; lineHeight 1.0 halves the pair.
+    const hb = textBlockBBox({
+      ...base,
+      params: {
+        ...DEFAULT_TEXT_PARAMS,
+        text: "あい\nう",
+        letterSpacing: -0.1,
+        lineHeight: 1,
+      },
+    });
+    expect(hb.maxX - hb.minX).toBeCloseTo(120 - 6);
+    expect(hb.maxY - hb.minY).toBeCloseTo(120);
+    expect((hb.minX + hb.maxX) / 2).toBeCloseTo(500);
+    expect((hb.minY + hb.maxY) / 2).toBeCloseTo(350);
+    // Single character never grows from letter spacing.
+    const one = textBlockBBox({
+      ...base,
+      params: { ...base.params, text: "あ", letterSpacing: 0.3 },
+    });
+    expect(one.maxY - one.minY).toBe(32);
+  });
 });
 
 describe("expandStoredDocument", () => {

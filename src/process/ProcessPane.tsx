@@ -22,6 +22,10 @@ import {
   DRAW_LAYER_MAX,
   fontSizeStopIndex,
   fontSizeStopsOf,
+  LETTER_SPACING_MIN,
+  LETTER_SPACING_MAX,
+  LINE_HEIGHT_MIN,
+  LINE_HEIGHT_MAX,
   panelLogicalSize,
   panelMaskBBox,
   STAMP_SIZE_STOPS,
@@ -3389,6 +3393,31 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                           aria-label="テキストの文字サイズ"
                           value={fontSizeStopIndex(fontSizeStopsOf(activeText.variant), activeText.params.fontSize)}
                           onChange={(e) => updateActiveTextLayer({ params: { ...activeText.params, fontSize: fontSizeStopsOf(activeText.variant)[Number(e.target.value)] as number } })}
+                          className="w-full"
+                          style={{ height: "1.25rem", minHeight: "1.25rem", padding: 0, margin: 0 }}
+                        />
+                      </div>
+                      {/* 文字間 / 行間 (keim 2026-12-30):
+                          layer-shared, last-used carry-over,
+                          balloon lettering included. */}
+                      <div className="grid items-center gap-1" style={{ gridTemplateColumns: "7rem 1fr" }}>
+                        <span className="text-xs font-semibold">文字間 {(activeText.params.letterSpacing ?? 0).toFixed(2)}em</span>
+                        <input
+                          type="range" min={LETTER_SPACING_MIN} max={LETTER_SPACING_MAX} step={0.05}
+                          aria-label="文字間"
+                          value={activeText.params.letterSpacing ?? 0}
+                          onChange={(e) => updateActiveTextLayer({ params: { ...activeText.params, letterSpacing: Number(e.target.value) } })}
+                          className="w-full"
+                          style={{ height: "1.25rem", minHeight: "1.25rem", padding: 0, margin: 0 }}
+                        />
+                      </div>
+                      <div className="grid items-center gap-1" style={{ gridTemplateColumns: "7rem 1fr" }}>
+                        <span className="text-xs font-semibold">行間 {activeText.params.lineHeight.toFixed(1)}</span>
+                        <input
+                          type="range" min={LINE_HEIGHT_MIN} max={LINE_HEIGHT_MAX} step={0.1}
+                          aria-label="行間"
+                          value={activeText.params.lineHeight}
+                          onChange={(e) => updateActiveTextLayer({ params: { ...activeText.params, lineHeight: Number(e.target.value) } })}
                           className="w-full"
                           style={{ height: "1.25rem", minHeight: "1.25rem", padding: 0, margin: 0 }}
                         />

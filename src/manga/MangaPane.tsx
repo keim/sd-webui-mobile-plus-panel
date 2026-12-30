@@ -35,6 +35,10 @@ import {
   affineInvert,
   BALLOON_FONT_SIZE_STOPS,
   fontSizeStopIndex,
+  LETTER_SPACING_MIN,
+  LETTER_SPACING_MAX,
+  LINE_HEIGHT_MIN,
+  LINE_HEIGHT_MAX,
   drawImageLayerBitmap,
   imageSpecOf,
   type BalloonSpec,
@@ -62,6 +66,8 @@ import {
   recordBalloonAdjustSettings,
   lastBalloonSettings,
   recordLastBalloonSettings,
+  lastTextSettings,
+  recordLastTextSettings,
   panelAtPoint,
   coverAffine,
   createDocument,
@@ -694,6 +700,15 @@ export function MangaPane(props: {
   const [balloonSeed, setBalloonSeed] = useState(() => newBalloonSeed());
   const [balloonFontSize, setBalloonFontSize] = useState(
     () => lastBalloonSettings().fontSize,
+  );
+  // 文字間 / 行間 (keim 2026-12-30): creation defaults in
+  // the サイズ popup, applied to the last touched layer
+  // like サイズ, recorded as last-used settings.
+  const [balloonLetterSpacing, setBalloonLetterSpacing] = useState(
+    () => lastBalloonSettings().letterSpacing,
+  );
+  const [balloonLineHeight, setBalloonLineHeight] = useState(
+    () => lastBalloonSettings().lineHeight,
   );
   const [balloonPopup, setBalloonPopup] = useState<
     "kind" | "size" | "adjust" | null
@@ -1782,6 +1797,40 @@ export function MangaPane(props: {
     applyBalloonSpec(panel.id, layer.id, {
       ...spec,
       params: { ...spec.params, fontSize },
+    });
+  };
+
+  const applyBalloonSpacing = (patch: {
+    letterSpacing?: number;
+    lineHeight?: number;
+  }) => {
+    if (patch.letterSpacing != null)
+      setBalloonLetterSpacing(patch.letterSpacing);
+    if (patch.lineHeight != null) setBalloonLineHeight(patch.lineHeight);
+    const target = balloonTargetRef.current;
+    const panel =
+      page && target
+        ? page.panels.find((pn) => pn.id === target.panelId)
+        : undefined;
+    const layer =
+      panel && target
+        ? (panel.layers.find(
+            (l) => l.id === target.layerId && l.kind === "text",
+          ) as TextLayer | undefined)
+        : undefined;
+    // Record into the touched layer's own last-used set
+    // (plain text vs balloon), or the balloon set when
+    // nothing is touched yet (creation default).
+    if (layer?.variant === "text") {
+      recordLastTextSettings({ ...lastTextSettings(), ...patch });
+    } else {
+      recordLastBalloonSettings({ ...lastBalloonSettings(), ...patch });
+    }
+    if (!panel || !layer) return;
+    const spec = balloonSpecOf(layer);
+    applyBalloonSpec(panel.id, layer.id, {
+      ...spec,
+      params: { ...spec.params, ...patch },
     });
   };
 
@@ -3927,6 +3976,18 @@ export function MangaPane(props: {
                   className="w-full"
                 />
               </label>
+            )}
+            {balloonPopup === "size" && (
+              <div className="grid gap-1 px-2 py-1">
+                <label className="grid items-center gap-1" style={{ gridTemplateColumns: "6.5rem 1fr" }}>
+                  <span className="text-xs font-semibold">文字間 {balloonLetterSpacing.toFixed(2)}em</span>
+                  <input type="range" min={LETTER_SPACING_MIN} max={LETTER_SPACING_MAX} step={0.05} aria-label="文字間" value={balloonLetterSpacing} onChange={(e) => applyBalloonSpacing({ letterSpacing: Number(e.target.value) })} className="w-full" />
+                </label>
+                <label className="grid items-center gap-1" style={{ gridTemplateColumns: "6.5rem 1fr" }}>
+                  <span className="text-xs font-semibold">行間 {balloonLineHeight.toFixed(1)}</span>
+                  <input type="range" min={LINE_HEIGHT_MIN} max={LINE_HEIGHT_MAX} step={0.1} aria-label="行間" value={balloonLineHeight} onChange={(e) => applyBalloonSpacing({ lineHeight: Number(e.target.value) })} className="w-full" />
+                </label>
+              </div>
             )}
             <div
               className="grid"

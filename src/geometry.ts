@@ -57,7 +57,13 @@ export type TextLayerParams = {
   // coincide; absent / 0 omitted stored).
   offsetX?: number;
   offsetY?: number;
+  // 行間 (keim 2026-12-30): line/column advance as a
+  // multiple of fontSize, slider 1.0-2.0 (default 1.4).
   lineHeight: number;
+  // 文字間 (keim 2026-12-30): extra advance between
+  // characters in em, slider -0.1..+0.3; absent / 0 =
+  // standard spacing (omitted stored).
+  letterSpacing?: number;
   fontWeight: number;
 };
 // Balloon tail (keim 2026-12-28): {x, y} is the apex
@@ -421,24 +427,60 @@ export type TextItem = {
 // Widths use the per-character fontSize estimate (no
 // canvas measurement in a pure helper). An empty text
 // still gets a font-size square so it can be tapped.
+// Lettering spacing (keim 2026-12-30): 文字間 slider in
+// em (-0.1..+0.3, 0.05 steps) and 行間 slider as a
+// fontSize multiple (1.0..2.0, 0.1 steps). Shared by the
+// process-pane 設定 popup and the manga-pane サイズ popup;
+// values are layer-shared params and carry over as
+// last-used settings like font / size / color.
+export const LETTER_SPACING_MIN = -0.1;
+export const LETTER_SPACING_MAX = 0.3;
+export const LINE_HEIGHT_MIN = 1;
+export const LINE_HEIGHT_MAX = 2;
+export const DEFAULT_LINE_HEIGHT = 1.4;
+export function clampLetterSpacing(value: number | undefined): number {
+  return typeof value === "number" && Number.isFinite(value)
+    ? Math.min(LETTER_SPACING_MAX, Math.max(LETTER_SPACING_MIN, value))
+    : 0;
+}
+export function clampLineHeight(value: number | undefined): number {
+  return typeof value === "number" && Number.isFinite(value)
+    ? Math.min(LINE_HEIGHT_MAX, Math.max(LINE_HEIGHT_MIN, value))
+    : DEFAULT_LINE_HEIGHT;
+}
+// Lettering block size: spacing sits BETWEEN characters
+// (no trailing advance), so a single character never
+// grows; line advance keeps the historical lines*advance
+// extent. Glyph cells stay fontSize wide, so punctuation
+// keeps its in-cell position at any spacing.
+export function textBlockSizeOf(
+  params: TextLayerParams,
+  text: string,
+): { width: number; height: number; lines: string[]; lineAdvance: number; charAdvance: number } {
+  const lines = text.split("\n");
+  const lineAdvance = params.fontSize * clampLineHeight(params.lineHeight);
+  const charAdvance =
+    params.fontSize * (1 + clampLetterSpacing(params.letterSpacing));
+  const maxChars = Math.max(1, ...lines.map((l) => [...l].length));
+  const along = params.fontSize + (maxChars - 1) * charAdvance;
+  const across = lines.length * lineAdvance;
+  return params.writingMode === "vertical-rl"
+    ? { width: across, height: along, lines, lineAdvance, charAdvance }
+    : { width: along, height: across, lines, lineAdvance, charAdvance };
+}
+
 export function textBlockBBoxOf(
   params: TextLayerParams,
   text: string,
   a: { x: number; y: number },
 ): DrawBBox {
-  const lines = text.split("\n");
-  const advance = params.fontSize * params.lineHeight;
-  const maxChars = Math.max(1, ...lines.map((l) => [...l].length));
+  const { width: blockW, height: blockH } = textBlockSizeOf(params, text);
   if (params.writingMode === "vertical-rl") {
-    const blockW = lines.length * advance;
-    const blockH = maxChars * params.fontSize;
     return {
       minX: a.x - blockW / 2, minY: a.y,
       maxX: a.x + blockW / 2, maxY: a.y + blockH,
     };
   }
-  const blockW = maxChars * params.fontSize;
-  const blockH = lines.length * advance;
   return {
     minX: a.x, minY: a.y - blockH / 2,
     maxX: a.x + blockW, maxY: a.y + blockH / 2,

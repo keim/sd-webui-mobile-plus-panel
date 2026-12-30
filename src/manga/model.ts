@@ -36,6 +36,8 @@
 import {
   clampBalloonShapeValue,
   clampBalloonWidthWobble,
+  clampLetterSpacing,
+  clampLineHeight,
   defaultBalloonShapeValue,
   defaultBalloonWidthWobble,
   DRAW_LAYER_MAX,
@@ -957,6 +959,7 @@ export const DEFAULT_BALLOON_PARAMS: TextLayerParams = {
   color: "#000000",
   fontFamily: "sans-serif",
   lineHeight: 1.4,
+  letterSpacing: 0,
   fontWeight: 400,
 };
 // Plain text layer defaults (keim 2026-12-25): horizontal, 60px.
@@ -983,12 +986,17 @@ export type LastBalloonSettings = {
   color: string;
   fill: string;
   outline: LayerOutlineEffect;
+  // 文字間 / 行間 (keim 2026-12-30) carry over too.
+  letterSpacing: number;
+  lineHeight: number;
 };
 export type LastTextSettings = {
   fontFamily: string;
   fontSize: number;
   color: string;
   outline: LayerOutlineEffect;
+  letterSpacing: number;
+  lineHeight: number;
 };
 const LAST_TEXT_SETTINGS_KEY = "mobile-plus-text-last-settings";
 type LastTextSettingsStore = {
@@ -1062,6 +1070,8 @@ export function lastBalloonSettings(): LastBalloonSettings {
         : DEFAULT_BALLOON_PARAMS.color,
     fill: typeof saved?.fill === "string" ? saved.fill : "#ffffff",
     outline: validOutline(saved?.outline, DEFAULT_BALLOON_OUTLINE_EFFECT),
+    letterSpacing: clampLetterSpacing(saved?.letterSpacing),
+    lineHeight: clampLineHeight(saved?.lineHeight),
   };
 }
 export function lastTextSettings(): LastTextSettings {
@@ -1080,6 +1090,8 @@ export function lastTextSettings(): LastTextSettings {
         ? saved.color
         : DEFAULT_TEXT_PARAMS.color,
     outline: validOutline(saved?.outline, DEFAULT_TEXT_OUTLINE_EFFECT),
+    letterSpacing: clampLetterSpacing(saved?.letterSpacing),
+    lineHeight: clampLineHeight(saved?.lineHeight),
   };
 }
 export function recordLastBalloonSettings(settings: LastBalloonSettings): void {
@@ -1161,6 +1173,8 @@ export function initialBalloonLettering(
       fontFamily: last.fontFamily,
       fontSize: last.fontSize,
       color: last.color,
+      letterSpacing: last.letterSpacing,
+      lineHeight: last.lineHeight,
       offsetX: 0,
       offsetY: 0,
     },
@@ -1179,6 +1193,8 @@ export function initialTextLettering(
       fontFamily: last.fontFamily,
       fontSize: last.fontSize,
       color: last.color,
+      letterSpacing: last.letterSpacing,
+      lineHeight: last.lineHeight,
     },
     outline: { ...last.outline },
   };
@@ -1521,6 +1537,10 @@ export function stripDerivableDocument(doc: MangaDocument): MangaDocument {
         delete (layer.params as Record<string, unknown>).offsetX;
       if (!layer.params.offsetY)
         delete (layer.params as Record<string, unknown>).offsetY;
+      // 文字間 0 = standard spacing (keim 2026-12-30);
+      // omitted stored, absent reads as 0.
+      if (!layer.params.letterSpacing)
+        delete (layer.params as Record<string, unknown>).letterSpacing;
       if (!layer.extraBalloons?.length) delete l.extraBalloons;
       else
         for (const b of layer.extraBalloons) {

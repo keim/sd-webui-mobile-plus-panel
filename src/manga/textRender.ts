@@ -23,6 +23,8 @@ import {
   newBalloonSeed,
   textAnchorFromRect,
   textBlockBBoxOf,
+  textBlockSizeOf,
+  clampLetterSpacing,
   textLayerBBox,
   type AffineMatrix,
   type BalloonItem,
@@ -319,9 +321,6 @@ export function textBlockBBox(
   lobeIndex = -1,
 ): DrawBBox {
   const params = lobeParams(spec, lobeIndex);
-  const lines = params.text.split("\n");
-  const advance = params.fontSize * params.lineHeight;
-  const maxChars = Math.max(1, ...lines.map((l) => [...l].length));
   if (spec.variant === "text") {
     // Plain text (keim 2026-12-29): block from its xy
     // anchor; no rect is involved.
@@ -334,14 +333,10 @@ export function textBlockBBox(
   // Center-difference position (keim 2026-12-30): the
   // text bbox center sits at the balloon bbox center
   // plus the offset; default 0,0.
-  const blockW =
-    params.writingMode === "vertical-rl"
-      ? lines.length * advance
-      : maxChars * params.fontSize;
-  const blockH =
-    params.writingMode === "vertical-rl"
-      ? maxChars * params.fontSize
-      : lines.length * advance;
+  const { width: blockW, height: blockH } = textBlockSizeOf(
+    params,
+    params.text,
+  );
   const cx = (rect.minX + rect.maxX) / 2 + (params.offsetX ?? 0);
   const cy = (rect.minY + rect.maxY) / 2 + (params.offsetY ?? 0);
   return {
@@ -1050,17 +1045,7 @@ function drawText(
   // x = block center, y = top; horizontal: x = left,
   // y = block center). 文字寄せは左寄せ固定 within the
   // block itself.
-  const lines = text.split("\n");
-  const advance = params.fontSize * params.lineHeight;
-  const maxChars = Math.max(1, ...lines.map((l) => [...l].length));
-  const blockW =
-    params.writingMode === "vertical-rl"
-      ? lines.length * advance
-      : maxChars * params.fontSize;
-  const blockH =
-    params.writingMode === "vertical-rl"
-      ? maxChars * params.fontSize
-      : lines.length * advance;
+  const { width: blockW, height: blockH } = textBlockSizeOf(params, text);
   const cx = (rect.minX + rect.maxX) / 2 + (params.offsetX ?? 0);
   const cy = (rect.minY + rect.maxY) / 2 + (params.offsetY ?? 0);
   const anchor =
@@ -1083,17 +1068,16 @@ function drawTextAt(
 ): void {
   const text = params.text;
   if (!text) return;
-  const lines = text.split("\n");
-  const advance = params.fontSize * params.lineHeight;
+  const { lines, lineAdvance: advance, charAdvance, width: blockW, height: blockH } =
+    textBlockSizeOf(params, text);
   if (params.writingMode === "vertical-rl") {
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-    const blockW = lines.length * advance;
     let colX = anchor.x + blockW / 2 - advance / 2;
     for (const line of lines) {
       const chars = [...line];
       chars.forEach((ch, i) => {
-        const y = anchor.y + params.fontSize / 2 + i * params.fontSize;
+        const y = anchor.y + params.fontSize / 2 + i * charAdvance;
         ctx.fillText(ch, colX, y);
       });
       colX -= advance;
@@ -1101,10 +1085,18 @@ function drawTextAt(
   } else {
     ctx.textBaseline = "middle";
     ctx.textAlign = "left";
-    const blockH = lines.length * advance;
     let y = anchor.y - blockH / 2 + advance / 2;
     for (const line of lines) {
-      ctx.fillText(line, anchor.x, y);
+      if (clampLetterSpacing(params.letterSpacing) === 0) {
+        // Standard spacing keeps the whole-line draw, so
+        // proportional glyphs and punctuation render
+        // exactly as before (keim 2026-12-30 judgment).
+        ctx.fillText(line, anchor.x, y);
+      } else {
+        [...line].forEach((ch, i) => {
+          ctx.fillText(ch, anchor.x + i * charAdvance, y);
+        });
+      }
       y += advance;
     }
   }
