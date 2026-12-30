@@ -19,7 +19,7 @@ import {
   BALLOON_MOVE_HIT_PX,
   BALLOON_SHAPE_OPTIONS,
   BALLOON_ELLIPSE_N,
-  BALLOON_RANDOM_SCALE,
+  BALLOON_HEIGHT_SCALE,
   BALLOON_RECT_CORNER_PX,
   balloonShapeLabel,
   defaultBalloonShapeValue,
@@ -675,6 +675,12 @@ export function MangaPane(props: {
     shapeValue: defaultBalloonShapeValue("ellipse"),
     widthWobble: defaultBalloonWidthWobble("ellipse"),
   });
+  // Pattern seed (keim 2026-12-30): shown at the bottom
+  // of the adjustment popup; the next created balloon
+  // uses it (then it rerolls so creations differ), and
+  // the random button also applies it to the balloon
+  // layer last touched, like the other adjust values.
+  const [balloonSeed, setBalloonSeed] = useState(() => newBalloonSeed());
   const [balloonFontSize, setBalloonFontSize] = useState(
     () => lastBalloonSettings().fontSize,
   );
@@ -1765,6 +1771,24 @@ export function MangaPane(props: {
     });
   };
 
+  const applyBalloonSeedRandom = () => {
+    const seed = newBalloonSeed();
+    setBalloonSeed(seed);
+    const target = balloonTargetRef.current;
+    if (!page || !target) return;
+    const panel = page.panels.find((pn) => pn.id === target.panelId);
+    const layer = panel?.layers.find(
+      (l) => l.id === target.layerId && l.kind === "text",
+    ) as TextLayer | undefined;
+    if (!panel || !layer) return;
+    const spec = balloonSpecOf(layer);
+    if (!spec.balloon) return;
+    applyBalloonSpec(panel.id, layer.id, {
+      ...spec,
+      balloon: { ...spec.balloon, seed },
+    });
+  };
+
   const onPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     activePointersRef.current.add(e.pointerId);
     zoom.handlers.onPointerDown(e);
@@ -2398,11 +2422,13 @@ export function MangaPane(props: {
         if (pt && panel) {
           const placed = createBalloonLayerInPanel(
             panel, balloonDrag.startPage, pt,
-            balloonShape, balloonFontSize, undefined, balloonAdjust);
+            balloonShape, balloonFontSize, undefined,
+            { ...balloonAdjust, seed: balloonSeed });
           if (!placed) {
             setBalloonMessage("レイヤー上限（10枚）に達しています。");
           } else {
             updatePage(replacePanel(page, placed.panel));
+            setBalloonSeed(newBalloonSeed());
             setSelectedPanelId(panel.id);
             openBalloonText(panel.id, placed.layer, -1);
           }
@@ -3758,13 +3784,17 @@ export function MangaPane(props: {
             {balloonPopup === "adjust" && (
               <div className="grid gap-1 px-2 py-1" role="group" aria-label="フキダシの調整値">
                 <label className="grid items-center gap-1" style={{ gridTemplateColumns: "6.5rem 1fr" }}>
-                  <span className="text-xs font-semibold">形状値 {balloonShape === "rect" ? `角丸${BALLOON_RECT_CORNER_PX[balloonAdjust.shapeValue]}px` : balloonShape && balloonShape !== "ellipse" ? `乱数幅${BALLOON_RANDOM_SCALE[balloonAdjust.shapeValue]}` : `n${BALLOON_ELLIPSE_N[balloonAdjust.shapeValue]}`}</span>
+                  <span className="text-xs font-semibold">形状値 {balloonShape === "rect" ? `角丸${BALLOON_RECT_CORNER_PX[balloonAdjust.shapeValue]}px` : balloonShape === "spike" || balloonShape === "cloud" ? `高低差${BALLOON_HEIGHT_SCALE[balloonAdjust.shapeValue]}` : `n${BALLOON_ELLIPSE_N[balloonAdjust.shapeValue]}`}</span>
                   <input type="range" min={0} max={5} step={1} aria-label="フキダシ形状値" value={balloonAdjust.shapeValue} onChange={(e) => applyBalloonAdjust({ shapeValue: Number(e.target.value) })} className="w-full" />
                 </label>
                 <label className="grid items-center gap-1" style={{ gridTemplateColumns: "6.5rem 1fr" }}>
                   <span className="text-xs font-semibold">太さゆれ {balloonAdjust.widthWobble}</span>
                   <input type="range" min={0} max={4} step={1} aria-label="フキダシ太さゆれ" value={balloonAdjust.widthWobble} onChange={(e) => applyBalloonAdjust({ widthWobble: Number(e.target.value) })} className="w-full" />
                 </label>
+                <div className="grid items-center gap-1" style={{ gridTemplateColumns: "auto 1fr" }}>
+                  <span className="text-xs font-semibold whitespace-nowrap">シード値 {balloonSeed}</span>
+                  <button type="button" aria-label="フキダシシードをランダム変更" onClick={applyBalloonSeedRandom} className="flex items-center justify-center border border-[var(--border)] px-1 text-xs font-semibold" style={{ minHeight: "1.5rem" }}>ランダム変更</button>
+                </div>
               </div>
             )}
             {balloonPopup === "size" && (

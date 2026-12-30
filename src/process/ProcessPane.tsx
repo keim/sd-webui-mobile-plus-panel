@@ -12,7 +12,7 @@ import { temperatureGains } from "../constants";
 import {
   BALLOON_SHAPE_OPTIONS,
   BALLOON_ELLIPSE_N,
-  BALLOON_RANDOM_SCALE,
+  BALLOON_HEIGHT_SCALE,
   BALLOON_RECT_CORNER_PX,
   balloonShapeLabel,
   clampBalloonShapeValue,
@@ -3554,12 +3554,18 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                   <div className="absolute z-30 border border-[var(--border)] bg-[var(--surface)] px-2 py-1" role="group" aria-label="フキダシの調整値" style={{ bottom: "11.25rem", left: 0, width: "calc(100% * 5 / 6)" }}>
                     <div className="grid gap-1">
                       <div className="grid items-center gap-1" style={{ gridTemplateColumns: "6.5rem 1fr" }}>
-                        <span className="text-xs font-semibold">形状値 {activeText.balloon.shape === "ellipse" ? `n${BALLOON_ELLIPSE_N[clampBalloonShapeValue(activeText.balloon.shapeValue, "ellipse")]}` : activeText.balloon.shape === "rect" ? `角丸${BALLOON_RECT_CORNER_PX[clampBalloonShapeValue(activeText.balloon.shapeValue, "rect")]}px` : `乱数幅${BALLOON_RANDOM_SCALE[clampBalloonShapeValue(activeText.balloon.shapeValue, activeText.balloon.shape)]}`}</span>
+                        <span className="text-xs font-semibold">形状値 {activeText.balloon.shape === "ellipse" || activeText.balloon.shape === "uneasy" ? `n${BALLOON_ELLIPSE_N[clampBalloonShapeValue(activeText.balloon.shapeValue, activeText.balloon.shape)]}` : activeText.balloon.shape === "rect" ? `角丸${BALLOON_RECT_CORNER_PX[clampBalloonShapeValue(activeText.balloon.shapeValue, "rect")]}px` : `高低差${BALLOON_HEIGHT_SCALE[clampBalloonShapeValue(activeText.balloon.shapeValue, activeText.balloon.shape)]}`}</span>
                         <input type="range" min={0} max={5} step={1} aria-label="フキダシ形状値" value={clampBalloonShapeValue(activeText.balloon.shapeValue, activeText.balloon.shape)} onChange={(e) => { const b = activeText.balloon; if (b) updateActiveTextLayer({ balloon: { ...b, shapeValue: Number(e.target.value) } }); }} className="w-full" style={{ height: "1.25rem", minHeight: "1.25rem", padding: 0, margin: 0 }} />
                       </div>
                       <div className="grid items-center gap-1" style={{ gridTemplateColumns: "6.5rem 1fr" }}>
                         <span className="text-xs font-semibold">太さゆれ {clampBalloonWidthWobble(activeText.balloon.widthWobble, activeText.balloon.shape)}</span>
                         <input type="range" min={0} max={4} step={1} aria-label="フキダシ太さゆれ" value={clampBalloonWidthWobble(activeText.balloon.widthWobble, activeText.balloon.shape)} onChange={(e) => { const b = activeText.balloon; if (b) updateActiveTextLayer({ balloon: { ...b, widthWobble: Number(e.target.value) } }); }} className="w-full" style={{ height: "1.25rem", minHeight: "1.25rem", padding: 0, margin: 0 }} />
+                      </div>
+                      {/* Seed row (keim 2026-12-30): the primary
+                          lobe's pattern seed + random reroll. */}
+                      <div className="grid items-center gap-1" style={{ gridTemplateColumns: "auto 1fr" }}>
+                        <span className="text-xs font-semibold whitespace-nowrap">シード値 {activeText.balloon.seed ?? "-"}</span>
+                        <button type="button" aria-label="フキダシシードをランダム変更" onClick={() => { const b = activeText.balloon; if (b) updateActiveTextLayer({ balloon: { ...b, seed: newBalloonSeed() } }); }} className="flex items-center justify-center border border-[var(--border)] px-1 text-xs font-semibold" style={{ minHeight: "1.5rem" }}>ランダム変更</button>
                       </div>
                     </div>
                   </div>

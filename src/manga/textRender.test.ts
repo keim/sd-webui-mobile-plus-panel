@@ -572,18 +572,32 @@ describe("balloon shapes (keim 2026-12-30 reorganization)", () => {
     expect(typeof balloonItemFromPress(base, { x: 0, y: 0 }, { x: 100, y: 100 }).seed)
       .toBe("number");
   });
-  it("shape value scales the random width (0 = uniform)", () => {
+  it("shape value: spike/cloud height difference, uneasy n (keim 2026-12-30)", () => {
     const spread = (pts: { x: number; y: number }[]) =>
       Math.max(...pts.map((p) => p.x)) - Math.min(...pts.map((p) => p.x));
-    const uniform = balloonOutlinePoints(rect, "spike", 42, 0);
+    // Spike height difference: taller tips at higher stops,
+    // scatter fixed at width 1 (stop 0 still irregular).
+    const low = balloonOutlinePoints(rect, "spike", 42, 0);
     const standard = balloonOutlinePoints(rect, "spike", 42, 3);
-    const wild = balloonOutlinePoints(rect, "spike", 42, 5);
-    expect(spread(uniform)).toBeLessThan(spread(standard));
-    expect(spread(standard)).toBeLessThan(spread(wild));
+    const high = balloonOutlinePoints(rect, "spike", 42, 5);
+    expect(spread(low)).toBeLessThan(spread(standard));
+    expect(spread(standard)).toBeLessThan(spread(high));
+    expect(low).not.toEqual(balloonOutlinePoints(rect, "spike", 43, 0));
     expect(balloonOvershoot("spike", 5)).toBeGreaterThan(balloonOvershoot("spike", 3));
-    // Uneasy at 0 is the clean n3 outline.
-    expect(balloonOutlinePoints(rect, "uneasy", 42, 0))
-      .toEqual(balloonOutlinePoints(rect, "ellipse", 42, 4));
+    // Cloud height difference deepens the joints: the
+    // innermost outline point moves toward the center.
+    const innerR = (pts: { x: number; y: number }[]) =>
+      Math.min(...pts.map((pt) =>
+        Math.hypot((pt.x - 500) / 100, (pt.y - 350) / 150)));
+    expect(innerR(balloonOutlinePoints(rect, "cloud", 42, 5)))
+      .toBeLessThan(innerR(balloonOutlinePoints(rect, "cloud", 42, 0)));
+    // Uneasy shape value is the superellipse n: n4 fuller
+    // at the corner than n2, default n3, noise on top.
+    const corner = { x: 500 + 78, y: 350 + 117 };
+    expect(pointInBalloon(lobeOf("uneasy", 42, 0), corner)).toBe(false);
+    expect(pointInBalloon(lobeOf("uneasy", 42, 5), corner)).toBe(true);
+    expect(balloonOutlinePoints(rect, "uneasy", 42))
+      .not.toEqual(balloonOutlinePoints(rect, "ellipse", 42, 4));
   });
   it("width wobble modulates the SDF band width, seed-fixed", () => {
     const bbox = { minX: 380, minY: 180, maxX: 620, maxY: 520 };
@@ -595,12 +609,28 @@ describe("balloon shapes (keim 2026-12-30 reorganization)", () => {
     const a = balloonOutlineWidthScale(specOf(4), 240, 340, bbox)!;
     const b = balloonOutlineWidthScale(specOf(4), 240, 340, bbox)!;
     expect(a).toEqual(b);
+    // Spike sharpening is NOT random (keim 2026-12-30):
+    // another seed gives the identical modulation, and
+    // the factor depends only on normalized radius.
+    const otherSeed = balloonOutlineWidthScale(
+      { ...base, balloon: { shape: "spike", seed: 999, shapeValue: 3, widthWobble: 4, tail: null, fill: "#ffffff" } },
+      240, 340, bbox)!;
+    expect(otherSeed).toEqual(a);
     const at = (x: number, y: number) => a[(y - bbox.minY) * 240 + (x - bbox.minX)]!;
     // Tip region (far right, normalized r ~1.15) is
     // thinner than the valley/root region (r ~0.86).
     expect(at(615, 350)).toBeLessThan(at(586, 350));
+    expect(at(615, 350)).toBeLessThan(0.6);
     expect(Math.max(...a)).toBeGreaterThan(1.2);
     expect(Math.min(...a)).toBeGreaterThanOrEqual(0.25);
+    // Cloud sharpening: inner joints thin, bulges thick,
+    // also seed-independent.
+    const cloud = balloonOutlineWidthScale(
+      { ...base, balloon: { shape: "cloud", seed: 42, shapeValue: 3, widthWobble: 4, tail: null, fill: "#ffffff" } },
+      240, 340, bbox)!;
+    const cat = (x: number, y: number) => cloud[(y - bbox.minY) * 240 + (x - bbox.minX)]!;
+    expect(cat(595, 350)).toBeLessThan(cat(610, 350)); // r .95 < r 1.10
+    expect(cat(595, 350)).toBeLessThan(0.8);
     // Ellipse wobble is circumferential only: same radius,
     // different angle gives different factors somewhere.
     const ell = balloonOutlineWidthScale(

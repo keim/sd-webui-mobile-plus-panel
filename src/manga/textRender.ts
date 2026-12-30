@@ -12,7 +12,9 @@
 import {
   affineApply,
   BALLOON_ELLIPSE_N,
-  BALLOON_RANDOM_SCALE,
+  BALLOON_CLOUD_SHARPEN,
+  BALLOON_HEIGHT_SCALE,
+  BALLOON_SPIKE_SHARPEN,
   BALLOON_RECT_CORNER_PX,
   BALLOON_WOBBLE_AMPLITUDE,
   clampBalloonShapeValue,
@@ -495,18 +497,19 @@ export function balloonOvershoot(
   shapeValue?: number,
 ): number {
   // Outline extent past the rect, as a fraction of the
-  // half-size, following the random-width scale (keim
-  // 2026-12-30): spike tips reach 1.15 + 0.09 * scale,
-  // cloud bulges about 1.07 + 0.03 * scale, uneasy noise
-  // about 0.045 * scale.
-  const scale =
-    BALLOON_RANDOM_SCALE[clampBalloonShapeValue(shapeValue, shape)] ?? 1;
+  // half-size (keim 2026-12-30 revision): spike tips
+  // reach 1.005 + 0.145 * height + 0.09 scatter; cloud
+  // bulges stay near 1.07 whatever the height difference
+  // (joints deepen instead); uneasy noise is fixed at
+  // the reported width (~0.041).
+  const height =
+    BALLOON_HEIGHT_SCALE[clampBalloonShapeValue(shapeValue, shape)] ?? 1;
   return shape === "spike"
-    ? 0.17 + 0.09 * scale
+    ? 0.115 + 0.145 * height
     : shape === "cloud"
-      ? 0.12 + 0.03 * scale
+      ? 0.1 + 0.02 * height
       : shape === "uneasy"
-        ? 0.01 + 0.045 * scale
+        ? 0.06
         : 0;
 }
 function balloonRng(seed: number): () => number {
@@ -526,7 +529,7 @@ export function balloonOutlinePoints(
   shapeValue?: number,
 ): { x: number; y: number }[] {
   const sv = clampBalloonShapeValue(shapeValue, shape);
-  const randomScale = BALLOON_RANDOM_SCALE[sv] ?? 1;
+  const heightScale = BALLOON_HEIGHT_SCALE[sv] ?? 1;
   const cx = (rect.minX + rect.maxX) / 2;
   const cy = (rect.minY + rect.maxY) / 2;
   const rx = Math.max(1, (rect.maxX - rect.minX) / 2);
@@ -559,12 +562,19 @@ export function balloonOutlinePoints(
     const verts: { x: number; y: number }[] = [];
     for (let i = 0; i < spikes; i++) {
       const step = (Math.PI * 2) / spikes;
-      const tipAngle =
-        i * step + (rng() - 0.5) * step * 0.4 * randomScale;
+      // Height difference (keim 2026-12-30): tip / valley
+      // means split around 1.005 by the height scale;
+      // the scatter itself is fixed at width 1 (tip
+      // +-0.09, valley +-0.04, angle jitter as reported).
+      const tipAngle = i * step + (rng() - 0.5) * step * 0.4;
       const valleyAngle =
-        (i + 0.5) * step + (rng() - 0.5) * step * 0.3 * randomScale;
-      verts.push(pt(tipAngle, 1.15 + (rng() - 0.5) * 0.18 * randomScale));
-      verts.push(pt(valleyAngle, 0.86 + (rng() - 0.5) * 0.08 * randomScale));
+        (i + 0.5) * step + (rng() - 0.5) * step * 0.3;
+      verts.push(
+        pt(tipAngle, 1.005 + 0.145 * heightScale + (rng() - 0.5) * 0.18),
+      );
+      verts.push(
+        pt(valleyAngle, 1.005 - 0.145 * heightScale + (rng() - 0.5) * 0.08),
+      );
     }
     const out: { x: number; y: number }[] = [verts[0]!];
     for (let i = 1; i <= verts.length; i++) {
@@ -573,7 +583,7 @@ export function balloonOutlinePoints(
       // Reverse arc: the control point is pulled toward
       // the center past the chord midpoint, so each side
       // caves in and the tip reads as a needle.
-      const pull = 0.83 + (rng() - 0.5) * 0.1 * randomScale;
+      const pull = 0.83 + (rng() - 0.5) * 0.1;
       const c = {
         x: cx + ((p0.x + p1.x) / 2 - cx) * pull,
         y: cy + ((p0.y + p1.y) / 2 - cy) * pull,
@@ -588,10 +598,13 @@ export function balloonOutlinePoints(
     const joints: { x: number; y: number }[] = [];
     for (let i = 0; i < bumps; i++) {
       const step = (Math.PI * 2) / bumps;
+      // Height difference (keim 2026-12-30): joint /
+      // bulge-control means split around 1.0675 by the
+      // height scale; scatter fixed at width 1.
       joints.push(
         pt(
-          i * step + (rng() - 0.5) * step * 0.5 * randomScale,
-          0.985 + (rng() - 0.5) * 0.07 * randomScale,
+          i * step + (rng() - 0.5) * step * 0.5,
+          1.0675 - 0.0825 * heightScale + (rng() - 0.5) * 0.07,
         ),
       );
     }
@@ -603,28 +616,28 @@ export function balloonOutlinePoints(
         (p0.y + p1.y) / 2 - cy,
         (p0.x + p1.x) / 2 - cx,
       );
-      const c = pt(midAngle, 1.15 + (rng() - 0.5) * 0.1 * randomScale);
+      const c = pt(midAngle, 1.0675 + 0.0825 * heightScale + (rng() - 0.5) * 0.1);
       quad(out, p0, c, p1, 8);
     }
     return out;
   }
-  // Superellipse family: the ellipse's exponent n comes
-  // from the shape value (keim 2026-12-30: 2 / 2.25 /
-  // 2.5 / 2.75 / 3 / 4, default n=3); uneasy stays n=3
-  // with radial noise scaled by the shape value.
+  // Superellipse family: the exponent n comes from the
+  // shape value for ellipse AND uneasy (keim 2026-12-30
+  // revision: 不安の形状値は超楕円n値; 2 / 2.25 / 2.5 /
+  // 2.75 / 3 / 4, default n=3); uneasy adds radial
+  // noise at the fixed reported width.
   // Parametric form sign(cos)|cos|^(2/n) keeps the
   // outline on the rect bbox at the four side midpoints.
-  const n = shape === "ellipse" ? (BALLOON_ELLIPSE_N[sv] ?? 3) : 3;
+  const n = BALLOON_ELLIPSE_N[sv] ?? 3;
   const rng = balloonRng(seed);
   const phases = [rng() * 6.28, rng() * 6.28, rng() * 6.28, rng() * 6.28];
   const noise = (t: number) =>
     shape === "uneasy"
       ? 1 +
-        randomScale *
-          (0.016 * Math.sin(3 * t + phases[0]!) +
-            0.012 * Math.sin(5 * t + phases[1]!) +
-            0.008 * Math.sin(8 * t + phases[2]!) +
-            0.005 * Math.sin(13 * t + phases[3]!))
+        (0.016 * Math.sin(3 * t + phases[0]!) +
+          0.012 * Math.sin(5 * t + phases[1]!) +
+          0.008 * Math.sin(8 * t + phases[2]!) +
+          0.005 * Math.sin(13 * t + phases[3]!))
       : 1;
   const out: { x: number; y: number }[] = [];
   const steps = 96;
@@ -1122,15 +1135,20 @@ function outlineBandCanvas(
 }
 
 // Balloon outline width modulation (keim 2026-12-30,
-// 太さゆれ): a per-pixel multiplier for the SDF band
-// width. Around the circumference the width wobbles by
-// seeded low-frequency noise (hand-drawn pen); for the
-// hand-drawn shapes (spike / uneasy / cloud) it also
-// thins with the normalized distance from the lobe
-// center, so spike tips and tail tips taper while
-// valleys / roots stay thick. Each pixel follows the
-// lobe with the smallest normalized radius. Null when
-// the wobble stop is 0 (uniform width, as before).
+// 太さゆれ; revised the same day): a per-pixel
+// multiplier for the SDF band width, following the lobe
+// with the smallest normalized radius.
+// - spike: NOT random. Deterministic corner sharpening:
+//   the factor falls with normalized radius, so outer
+//   tips (and the tail tip) thin while valleys / roots
+//   stay thick; the stop is its strength.
+// - cloud: NOT random. Inner joints thin, bulges thick
+//   (factor rises with radius up to the bulge range,
+//   then falls again so a far tail tip still tapers).
+// - ellipse / rect / uneasy: seeded low-frequency
+//   circumferential wobble (hand-drawn pen); uneasy
+//   also thins with radius as before.
+// Null when the wobble stop is 0 (uniform width).
 export function balloonOutlineWidthScale(
   spec: DrawTextSpec,
   w: number,
@@ -1139,12 +1157,11 @@ export function balloonOutlineWidthScale(
 ): Float32Array | null {
   if (!spec.balloon) return null;
   const shape = spec.balloon.shape;
-  const amp =
-    BALLOON_WOBBLE_AMPLITUDE[
-      clampBalloonWidthWobble(spec.balloon.widthWobble, shape)
-    ] ?? 0;
-  if (amp <= 0) return null;
-  const radial = shape === "spike" || shape === "uneasy" || shape === "cloud";
+  const stop = clampBalloonWidthWobble(spec.balloon.widthWobble, shape);
+  if (stop <= 0) return null;
+  const amp = BALLOON_WOBBLE_AMPLITUDE[stop] ?? 0;
+  const spikeSharpen = BALLOON_SPIKE_SHARPEN[stop] ?? 0;
+  const cloudSharpen = BALLOON_CLOUD_SHARPEN[stop] ?? 0;
   const lobes = balloonLobes(spec).map((lobe) => {
     const rng = balloonRng((lobe.seed ?? 1) ^ 0x9e3779b9);
     return {
@@ -1174,12 +1191,23 @@ export function balloonOutlineWidthScale(
           bestAngle = Math.atan2(ny, nx);
         }
       }
-      const noise =
-        0.55 * Math.sin(3 * bestAngle + best.phases[0]!) +
-        0.3 * Math.sin(5 * bestAngle + best.phases[1]!) +
-        0.15 * Math.sin(8 * bestAngle + best.phases[2]!);
-      let factor = 1 + amp * noise;
-      if (radial) factor *= 1 + amp * 1.6 * (1.02 - bestR);
+      let factor: number;
+      if (shape === "spike") {
+        factor = 1 - spikeSharpen * (bestR - 0.95);
+      } else if (shape === "cloud") {
+        factor =
+          1 +
+          cloudSharpen * (Math.min(bestR, 1.12) - 1.02) -
+          (BALLOON_SPIKE_SHARPEN[stop] ?? 0) *
+            Math.max(0, bestR - 1.12);
+      } else {
+        const noise =
+          0.55 * Math.sin(3 * bestAngle + best.phases[0]!) +
+          0.3 * Math.sin(5 * bestAngle + best.phases[1]!) +
+          0.15 * Math.sin(8 * bestAngle + best.phases[2]!);
+        factor = 1 + amp * noise;
+        if (shape === "uneasy") factor *= 1 + amp * 1.6 * (1.02 - bestR);
+      }
       out[y * w + x] = Math.min(1.9, Math.max(0.25, factor));
     }
   }

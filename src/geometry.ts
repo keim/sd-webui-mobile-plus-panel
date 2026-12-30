@@ -109,24 +109,40 @@ export function balloonShapeLabel(shape: BalloonShape): string {
 // for the ellipse: 2 / 2.25 / 2.5 / 2.75 / 3 / 4, so the
 // slider is 0-5); the width wobble has five stops 0-4.
 // Both are shared layer properties like shape / fill.
-// Switching shape resets both to that shape's standard
-// (the pre-slider appearance: ellipse n=3, rect corner
-// 18px, random shapes at their reported widths), and
-// the wobble defaults to 0 for ellipse / rect (clean
-// line) and 2 for the hand-drawn shapes (pen-like
-// thickness modulation on by default).
+// Switching shape resets both to that shape's standard.
+// Meaning per shape (keim 2026-12-30 revision): ellipse
+// and uneasy shape value = superellipse exponent n;
+// rect = corner radius; spike / cloud = height
+// difference scale (tip-valley / bulge-joint), with the
+// random scatter width fixed at the reported 1. Width
+// wobble: ellipse / rect / uneasy keep the seeded
+// circumferential thickness wobble; spike / cloud are
+// NOT random — the stop is the strength of the
+// deterministic corner-sharpening thickness modulation
+// (spike: outer tips thin; cloud: inner joints thin).
+// Wobble defaults to 0 for ellipse / rect (clean line)
+// and 2 for the hand-drawn shapes.
 export const BALLOON_SHAPE_VALUE_MAX = 5;
 export const BALLOON_WIDTH_WOBBLE_MAX = 4;
 export const BALLOON_ELLIPSE_N = [2, 2.25, 2.5, 2.75, 3, 4] as const;
 export const BALLOON_RECT_CORNER_PX = [0, 6, 12, 18, 32, 56] as const;
-// Random-width scale for spike / uneasy / cloud; stop 3
-// is the width reported to keim on 2026-12-30.
-export const BALLOON_RANDOM_SCALE = [0, 0.4, 0.7, 1, 1.4, 1.9] as const;
+// Height-difference scale for spike / cloud; stop 3
+// (= 1) is the pre-slider appearance. The random
+// scatter around it stays at the reported width 1
+// (keim 2026-12-30: 乱数幅は1採用).
+export const BALLOON_HEIGHT_SCALE = [0.3, 0.6, 0.85, 1, 1.3, 1.7] as const;
 // SDF width modulation amplitude (fraction of the base
-// width) per wobble stop.
+// width) per wobble stop, for the seeded circumferential
+// wobble (ellipse / rect / uneasy).
 export const BALLOON_WOBBLE_AMPLITUDE = [0, 0.15, 0.3, 0.5, 0.75] as const;
+// Corner-sharpening strength per wobble stop for spike
+// (factor falls with normalized radius) and cloud
+// (factor rises with normalized radius: inner joints
+// thin). Deterministic, no random component.
+export const BALLOON_SPIKE_SHARPEN = [0, 0.6, 1.2, 1.9, 2.7] as const;
+export const BALLOON_CLOUD_SHARPEN = [0, 1.5, 3, 4.5, 6] as const;
 export function defaultBalloonShapeValue(shape: BalloonShape): number {
-  return shape === "ellipse" ? 4 : 3;
+  return shape === "ellipse" || shape === "uneasy" ? 4 : 3;
 }
 export function defaultBalloonWidthWobble(shape: BalloonShape): number {
   return shape === "ellipse" || shape === "rect" ? 0 : 2;
@@ -151,9 +167,9 @@ export function newBalloonSeed(): number {
 export type BalloonSpec = {
   shape: BalloonShape;
   // Adjustment values (keim 2026-12-30), shared by every
-  // lobe: shapeValue 0-5 (ellipse exponent n / rect
-  // corner radius / random width of spike, uneasy,
-  // cloud), widthWobble 0-4 (SDF outline thickness
+  // lobe: shapeValue 0-5 (ellipse / uneasy exponent n /
+  // rect corner radius / spike, cloud height
+  // difference), widthWobble 0-4 (SDF outline thickness
   // modulation). Absent = the shape's standard value.
   shapeValue?: number;
   widthWobble?: number;

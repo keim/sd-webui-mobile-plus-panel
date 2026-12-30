@@ -1190,7 +1190,7 @@ export function createBalloonLayerInPanel(
   shape: BalloonSpec["shape"] | null = "ellipse",
   fontSize?: number,
   idGen: IdGen = defaultIdGen,
-  adjust?: { shapeValue: number; widthWobble: number },
+  adjust?: { shapeValue: number; widthWobble: number; seed?: number },
 ): { panel: PanelGroup; layer: TextLayer } | null {
   if (!canAddLayer(panel)) return null;
   const rect: DrawBBox = {
@@ -1220,7 +1220,7 @@ export function createBalloonLayerInPanel(
           shapeValue: adjust?.shapeValue ?? defaultBalloonShapeValue(shape),
           widthWobble:
             adjust?.widthWobble ?? defaultBalloonWidthWobble(shape),
-          seed: newBalloonSeed(),
+          seed: adjust?.seed ?? newBalloonSeed(),
           tail: null,
           fill: initial.fill,
         }
