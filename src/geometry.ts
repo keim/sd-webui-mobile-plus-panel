@@ -72,31 +72,29 @@ export type BalloonTail = {
   base?: { x: number; y: number };
   baseWidth?: number;
 };
-// Balloon shapes (keim 2026-12-30 reorganization): the
-// default is the n=3 superellipse (between ellipse and
-// rounded rect, no straight sides, lettering fits better
-// than the ellipse), then ellipse / rect / reverse-arc
-// jagged (spike) / uneasy (n3 + weak low-frequency noise,
-// hand-drawn wobble) / cloud (hand-drawn random scallops).
-// The former normal (= ellipse) and jagged (straight
-// spikes) are replaced; stored documents are development
-// version 0, so old shape values are not converted.
+// Balloon shapes (keim 2026-12-30, reorganized again the
+// same day): six kinds including none (balloon=null) —
+// ellipse / rect / spike (reverse-arc jagged) / uneasy
+// (n3 + weak low-frequency noise) / cloud (hand-random
+// scallops). The former n3 kind is folded into the
+// ellipse's shape value (the superellipse exponent n);
+// the creation default stays n=3. Stored documents are
+// development version 0, so old shape values are not
+// converted.
 export type BalloonShape =
-  | "n3"
   | "ellipse"
   | "rect"
   | "spike"
   | "uneasy"
   | "cloud";
-export const DEFAULT_BALLOON_SHAPE: BalloonShape = "n3";
+export const DEFAULT_BALLOON_SHAPE: BalloonShape = "ellipse";
 export const BALLOON_SHAPE_OPTIONS: readonly {
   value: BalloonShape;
   label: string;
 }[] = [
-  { value: "n3", label: "n3楕円" },
   { value: "ellipse", label: "楕円" },
-  { value: "rect", label: "四角形" },
-  { value: "spike", label: "逆弧ギザ" },
+  { value: "rect", label: "四角" },
+  { value: "spike", label: "ギザ" },
   { value: "uneasy", label: "不安" },
   { value: "cloud", label: "雲形" },
 ];
@@ -104,6 +102,42 @@ export function balloonShapeLabel(shape: BalloonShape): string {
   return (
     BALLOON_SHAPE_OPTIONS.find((o) => o.value === shape)?.label ?? shape
   );
+}
+// Adjustment values (keim 2026-12-30): two sliders in the
+// balloon operation panel's formerly blank cell. The
+// shape value has six stops (keim listed six n values
+// for the ellipse: 2 / 2.25 / 2.5 / 2.75 / 3 / 4, so the
+// slider is 0-5); the width wobble has five stops 0-4.
+// Both are shared layer properties like shape / fill.
+// Switching shape resets both to that shape's standard
+// (the pre-slider appearance: ellipse n=3, rect corner
+// 18px, random shapes at their reported widths), and
+// the wobble defaults to 0 for ellipse / rect (clean
+// line) and 2 for the hand-drawn shapes (pen-like
+// thickness modulation on by default).
+export const BALLOON_SHAPE_VALUE_MAX = 5;
+export const BALLOON_WIDTH_WOBBLE_MAX = 4;
+export const BALLOON_ELLIPSE_N = [2, 2.25, 2.5, 2.75, 3, 4] as const;
+export const BALLOON_RECT_CORNER_PX = [0, 6, 12, 18, 32, 56] as const;
+// Random-width scale for spike / uneasy / cloud; stop 3
+// is the width reported to keim on 2026-12-30.
+export const BALLOON_RANDOM_SCALE = [0, 0.4, 0.7, 1, 1.4, 1.9] as const;
+// SDF width modulation amplitude (fraction of the base
+// width) per wobble stop.
+export const BALLOON_WOBBLE_AMPLITUDE = [0, 0.15, 0.3, 0.5, 0.75] as const;
+export function defaultBalloonShapeValue(shape: BalloonShape): number {
+  return shape === "ellipse" ? 4 : 3;
+}
+export function defaultBalloonWidthWobble(shape: BalloonShape): number {
+  return shape === "ellipse" || shape === "rect" ? 0 : 2;
+}
+export function clampBalloonShapeValue(v: number | undefined, shape: BalloonShape): number {
+  const n = v == null || !Number.isFinite(v) ? defaultBalloonShapeValue(shape) : Math.round(v);
+  return Math.min(BALLOON_SHAPE_VALUE_MAX, Math.max(0, n));
+}
+export function clampBalloonWidthWobble(v: number | undefined, shape: BalloonShape): number {
+  const n = v == null || !Number.isFinite(v) ? defaultBalloonWidthWobble(shape) : Math.round(v);
+  return Math.min(BALLOON_WIDTH_WOBBLE_MAX, Math.max(0, n));
 }
 // Per-lobe pattern seed (keim 2026-12-30): the random
 // shapes (spike / uneasy / cloud) derive their hand-drawn
@@ -116,6 +150,13 @@ export function newBalloonSeed(): number {
 }
 export type BalloonSpec = {
   shape: BalloonShape;
+  // Adjustment values (keim 2026-12-30), shared by every
+  // lobe: shapeValue 0-5 (ellipse exponent n / rect
+  // corner radius / random width of spike, uneasy,
+  // cloud), widthWobble 0-4 (SDF outline thickness
+  // modulation). Absent = the shape's standard value.
+  shapeValue?: number;
+  widthWobble?: number;
   seed?: number;
   tail: BalloonTail | null;
   // Balloon color (keim 2026-12-27); default white.

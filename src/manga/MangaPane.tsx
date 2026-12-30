@@ -18,7 +18,12 @@ import {
   SNAP_PX,
   BALLOON_MOVE_HIT_PX,
   BALLOON_SHAPE_OPTIONS,
+  BALLOON_ELLIPSE_N,
+  BALLOON_RANDOM_SCALE,
+  BALLOON_RECT_CORNER_PX,
   balloonShapeLabel,
+  defaultBalloonShapeValue,
+  defaultBalloonWidthWobble,
   newBalloonSeed,
   TEXT_DRAG_POINT_BELOW_PX,
   detentLetteringOffset,
@@ -661,12 +666,20 @@ export function MangaPane(props: {
   const [balloonEraser, setBalloonEraser] = useState(false);
   const [balloonShape, setBalloonShape] = useState<
     BalloonSpec["shape"] | null
-  >("n3");
+  >("ellipse");
+  // Adjustment values (keim 2026-12-30): creation
+  // defaults, also applied to the last touched balloon
+  // layer like 種類 / サイズ. Switching shape resets
+  // them to that shape's standard.
+  const [balloonAdjust, setBalloonAdjust] = useState({
+    shapeValue: defaultBalloonShapeValue("ellipse"),
+    widthWobble: defaultBalloonWidthWobble("ellipse"),
+  });
   const [balloonFontSize, setBalloonFontSize] = useState(
     () => lastBalloonSettings().fontSize,
   );
   const [balloonPopup, setBalloonPopup] = useState<
-    "kind" | "size" | null
+    "kind" | "size" | "adjust" | null
   >(null);
   const [balloonText, setBalloonText] = useState<{
     panelId: string;
@@ -1688,6 +1701,11 @@ export function MangaPane(props: {
   // touched in this function when there is one.
   const applyBalloonKind = (shape: BalloonSpec["shape"] | null) => {
     setBalloonShape(shape);
+    if (shape)
+      setBalloonAdjust({
+        shapeValue: defaultBalloonShapeValue(shape),
+        widthWobble: defaultBalloonWidthWobble(shape),
+      });
     setBalloonPopup(null);
     const target = balloonTargetRef.current;
     if (!page || !target) return;
@@ -1702,6 +1720,8 @@ export function MangaPane(props: {
       balloon: shape
         ? {
             shape,
+            shapeValue: defaultBalloonShapeValue(shape),
+            widthWobble: defaultBalloonWidthWobble(shape),
             seed: spec.balloon?.seed ?? newBalloonSeed(),
             tail: spec.balloon?.tail ?? null,
             fill: spec.balloon?.fill ?? lastBalloonSettings().fill,
@@ -1724,6 +1744,24 @@ export function MangaPane(props: {
     applyBalloonSpec(panel.id, layer.id, {
       ...spec,
       params: { ...spec.params, fontSize },
+    });
+  };
+
+  const applyBalloonAdjust = (patch: Partial<typeof balloonAdjust>) => {
+    const next = { ...balloonAdjust, ...patch };
+    setBalloonAdjust(next);
+    const target = balloonTargetRef.current;
+    if (!page || !target) return;
+    const panel = page.panels.find((pn) => pn.id === target.panelId);
+    const layer = panel?.layers.find(
+      (l) => l.id === target.layerId && l.kind === "text",
+    ) as TextLayer | undefined;
+    if (!panel || !layer) return;
+    const spec = balloonSpecOf(layer);
+    if (!spec.balloon) return;
+    applyBalloonSpec(panel.id, layer.id, {
+      ...spec,
+      balloon: { ...spec.balloon, ...next },
     });
   };
 
@@ -2360,7 +2398,7 @@ export function MangaPane(props: {
         if (pt && panel) {
           const placed = createBalloonLayerInPanel(
             panel, balloonDrag.startPage, pt,
-            balloonShape, balloonFontSize);
+            balloonShape, balloonFontSize, undefined, balloonAdjust);
           if (!placed) {
             setBalloonMessage("レイヤー上限（10枚）に達しています。");
           } else {
@@ -3717,6 +3755,18 @@ export function MangaPane(props: {
                 ))}
               </div>
             )}
+            {balloonPopup === "adjust" && (
+              <div className="grid gap-1 px-2 py-1" role="group" aria-label="フキダシの調整値">
+                <label className="grid items-center gap-1" style={{ gridTemplateColumns: "6.5rem 1fr" }}>
+                  <span className="text-xs font-semibold">形状値 {balloonShape === "rect" ? `角丸${BALLOON_RECT_CORNER_PX[balloonAdjust.shapeValue]}px` : balloonShape && balloonShape !== "ellipse" ? `乱数幅${BALLOON_RANDOM_SCALE[balloonAdjust.shapeValue]}` : `n${BALLOON_ELLIPSE_N[balloonAdjust.shapeValue]}`}</span>
+                  <input type="range" min={0} max={5} step={1} aria-label="フキダシ形状値" value={balloonAdjust.shapeValue} onChange={(e) => applyBalloonAdjust({ shapeValue: Number(e.target.value) })} className="w-full" />
+                </label>
+                <label className="grid items-center gap-1" style={{ gridTemplateColumns: "6.5rem 1fr" }}>
+                  <span className="text-xs font-semibold">太さゆれ {balloonAdjust.widthWobble}</span>
+                  <input type="range" min={0} max={4} step={1} aria-label="フキダシ太さゆれ" value={balloonAdjust.widthWobble} onChange={(e) => applyBalloonAdjust({ widthWobble: Number(e.target.value) })} className="w-full" />
+                </label>
+              </div>
+            )}
             {balloonPopup === "size" && (
               <label className="flex flex-col justify-center gap-1 px-2 py-1 text-[var(--text)]">
                 <span className="flex items-baseline justify-between text-[10px] leading-none">
@@ -3741,7 +3791,7 @@ export function MangaPane(props: {
             )}
             <div
               className="grid"
-              style={{ gridTemplateColumns: "repeat(5, minmax(0, 1fr))" }}
+              style={{ gridTemplateColumns: "repeat(6, minmax(0, 1fr))" }}
             >
               {(
                 [
@@ -3793,6 +3843,21 @@ export function MangaPane(props: {
                     : "なし"}
                 </span>
                 種類
+              </button>
+              <button
+                type="button"
+                aria-label="調整値"
+                aria-pressed={balloonPopup === "adjust"}
+                disabled={!page}
+                onClick={() =>
+                  setBalloonPopup(balloonPopup === "adjust" ? null : "adjust")}
+                className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 text-[10px] font-semibold whitespace-nowrap disabled:opacity-50"
+                style={{ minHeight: "3.25rem" }}
+              >
+                <span className="text-xs">
+                  {balloonAdjust.shapeValue}/{balloonAdjust.widthWobble}
+                </span>
+                調整値
               </button>
               <button
                 type="button"

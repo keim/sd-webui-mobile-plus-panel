@@ -11,7 +11,14 @@ import { DEFAULT_BALLOON_OUTLINE_EFFECT, DEFAULT_OUTLINE_EFFECT, DEFAULT_TEXT_OU
 import { temperatureGains } from "../constants";
 import {
   BALLOON_SHAPE_OPTIONS,
+  BALLOON_ELLIPSE_N,
+  BALLOON_RANDOM_SCALE,
+  BALLOON_RECT_CORNER_PX,
   balloonShapeLabel,
+  clampBalloonShapeValue,
+  clampBalloonWidthWobble,
+  defaultBalloonShapeValue,
+  defaultBalloonWidthWobble,
   newBalloonSeed,
   DRAW_BLEND_MODES,
   DRAW_LAYER_MAX,
@@ -3515,6 +3522,10 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                                   ? null
                                   : {
                                       shape: value,
+                                      shapeValue:
+                                        defaultBalloonShapeValue(value),
+                                      widthWobble:
+                                        defaultBalloonWidthWobble(value),
                                       seed:
                                         activeText.balloon?.seed ??
                                         newBalloonSeed(),
@@ -3536,6 +3547,20 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                           {label}
                         </button>
                       ))}
+                    </div>
+                  </div>
+                )}
+                {layerCellPopup === "balloonAdjust" && activeText?.balloon && (
+                  <div className="absolute z-30 border border-[var(--border)] bg-[var(--surface)] px-2 py-1" role="group" aria-label="フキダシの調整値" style={{ bottom: "11.25rem", left: 0, width: "calc(100% * 5 / 6)" }}>
+                    <div className="grid gap-1">
+                      <div className="grid items-center gap-1" style={{ gridTemplateColumns: "6.5rem 1fr" }}>
+                        <span className="text-xs font-semibold">形状値 {activeText.balloon.shape === "ellipse" ? `n${BALLOON_ELLIPSE_N[clampBalloonShapeValue(activeText.balloon.shapeValue, "ellipse")]}` : activeText.balloon.shape === "rect" ? `角丸${BALLOON_RECT_CORNER_PX[clampBalloonShapeValue(activeText.balloon.shapeValue, "rect")]}px` : `乱数幅${BALLOON_RANDOM_SCALE[clampBalloonShapeValue(activeText.balloon.shapeValue, activeText.balloon.shape)]}`}</span>
+                        <input type="range" min={0} max={5} step={1} aria-label="フキダシ形状値" value={clampBalloonShapeValue(activeText.balloon.shapeValue, activeText.balloon.shape)} onChange={(e) => { const b = activeText.balloon; if (b) updateActiveTextLayer({ balloon: { ...b, shapeValue: Number(e.target.value) } }); }} className="w-full" style={{ height: "1.25rem", minHeight: "1.25rem", padding: 0, margin: 0 }} />
+                      </div>
+                      <div className="grid items-center gap-1" style={{ gridTemplateColumns: "6.5rem 1fr" }}>
+                        <span className="text-xs font-semibold">太さゆれ {clampBalloonWidthWobble(activeText.balloon.widthWobble, activeText.balloon.shape)}</span>
+                        <input type="range" min={0} max={4} step={1} aria-label="フキダシ太さゆれ" value={clampBalloonWidthWobble(activeText.balloon.widthWobble, activeText.balloon.shape)} onChange={(e) => { const b = activeText.balloon; if (b) updateActiveTextLayer({ balloon: { ...b, widthWobble: Number(e.target.value) } }); }} className="w-full" style={{ height: "1.25rem", minHeight: "1.25rem", padding: 0, margin: 0 }} />
+                      </div>
                     </div>
                   </div>
                 )}
@@ -3748,10 +3773,19 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                         () => toggleLayerCellPopup("balloonKind"),
                         { pressed: layerCellPopup === "balloonKind" },
                       )}
-                      {/* しっぽ cell deleted (keim
-                          2026-12-29): the position stays
-                          blank. */}
-                      <div aria-hidden="true" />
+                      {/* 調整値 cell (keim 2026-12-30):
+                          the formerly blank second cell;
+                          opens the shape-value / width-
+                          wobble sliders. */}
+                      {layerCell(
+                        "調整値",
+                        activeText.balloon
+                          ? `${clampBalloonShapeValue(activeText.balloon.shapeValue, activeText.balloon.shape)}/${clampBalloonWidthWobble(activeText.balloon.widthWobble, activeText.balloon.shape)}`
+                          : "-",
+                        "吹き出しの調整値",
+                        () => toggleLayerCellPopup("balloonAdjust"),
+                        { pressed: layerCellPopup === "balloonAdjust" },
+                      )}
                       {layerCell("色", "", "吹き出しの色", () => toggleLayerCellPopup("balloonColor"), {
                         pressed: layerCellPopup === "balloonColor",
                         swatch: activeText.balloon?.fill ?? "#ffffff",

@@ -34,6 +34,8 @@
 // future version 1 is decided then. No code here converts
 // or repairs documents written by older specs.
 import {
+  defaultBalloonShapeValue,
+  defaultBalloonWidthWobble,
   DRAW_LAYER_MAX,
   newBalloonSeed,
   textAnchorFromRect,
@@ -1185,9 +1187,10 @@ export function createBalloonLayerInPanel(
   panel: PanelGroup,
   start: { x: number; y: number },
   point: { x: number; y: number },
-  shape: BalloonSpec["shape"] | null = "n3",
+  shape: BalloonSpec["shape"] | null = "ellipse",
   fontSize?: number,
   idGen: IdGen = defaultIdGen,
+  adjust?: { shapeValue: number; widthWobble: number },
 ): { panel: PanelGroup; layer: TextLayer } | null {
   if (!canAddLayer(panel)) return null;
   const rect: DrawBBox = {
@@ -1212,7 +1215,15 @@ export function createBalloonLayerInPanel(
     },
     rect,
     shape
-      ? { shape, seed: newBalloonSeed(), tail: null, fill: initial.fill }
+      ? {
+          shape,
+          shapeValue: adjust?.shapeValue ?? defaultBalloonShapeValue(shape),
+          widthWobble:
+            adjust?.widthWobble ?? defaultBalloonWidthWobble(shape),
+          seed: newBalloonSeed(),
+          tail: null,
+          fill: initial.fill,
+        }
       : null,
     idGen,
     "吹き出し",
@@ -1321,6 +1332,12 @@ export function expandStoredDocument(doc: MangaDocument): MangaDocument {
           : filled.balloon
             ? {
                 ...filled.balloon,
+                shapeValue:
+                  filled.balloon.shapeValue ??
+                  defaultBalloonShapeValue(filled.balloon.shape),
+                widthWobble:
+                  filled.balloon.widthWobble ??
+                  defaultBalloonWidthWobble(filled.balloon.shape),
                 tail: filled.balloon.tail ?? null,
                 // Balloon color default white (keim 2026-12-27).
                 fill: filled.balloon.fill ?? "#ffffff",
@@ -1469,6 +1486,19 @@ export function stripDerivableDocument(doc: MangaDocument): MangaDocument {
         // 2026-12-27); expansion fills it back.
         if ((layer.balloon.fill ?? "#ffffff") === "#ffffff")
           delete (layer.balloon as Record<string, unknown>).fill;
+        // Adjustment values equal to the shape standard
+        // are omitted (keim 2026-12-30); expansion fills
+        // them back.
+        if (
+          layer.balloon.shapeValue ===
+          defaultBalloonShapeValue(layer.balloon.shape)
+        )
+          delete (layer.balloon as Record<string, unknown>).shapeValue;
+        if (
+          layer.balloon.widthWobble ===
+          defaultBalloonWidthWobble(layer.balloon.shape)
+        )
+          delete (layer.balloon as Record<string, unknown>).widthWobble;
       }
       // Per-kind outline equal to the kind default is
       // omitted (keim 2026-12-27); explicit null (no

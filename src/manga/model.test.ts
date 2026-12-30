@@ -146,7 +146,7 @@ describe("panel translation (page coordinates shared)", () => {
     const text = createTextLayer(
       { ...DEFAULT_TEXT_PARAMS, text: "hi" },
       { minX: 150, minY: 150, maxX: 250, maxY: 300 },
-      { shape: "n3", tail: { x: 200, y: 350 }, fill: "#fff" },
+      { shape: "ellipse", tail: { x: 200, y: 350 }, fill: "#fff" },
       ids,
     );
     const filled = { ...panel, layers: [layer, text] };
@@ -214,7 +214,7 @@ describe("text layer defaults", () => {
     const txt = createTextLayer(
       DEFAULT_TEXT_PARAMS,
       rect,
-      { shape: "n3", tail: null, fill: "#fff" },
+      { shape: "ellipse", tail: null, fill: "#fff" },
       seqIds(),
       "テキスト",
       "text",
@@ -265,7 +265,7 @@ describe("derivable-value stripping (keim 2026-12-26)", () => {
     const eff = createEffectLinesLayer(
       { ...DEFAULT_EFFECT_SPEC, rect, center: { x: 300, y: 250 } }, ids);
     const txt = createTextLayer(DEFAULT_BALLOON_PARAMS, rect,
-      { shape: "n3", tail: null, fill: "#ffffff" }, ids);
+      { shape: "ellipse", tail: null, fill: "#ffffff" }, ids);
     const withLayers = {
       ...doc,
       pages: [{ ...page, panels: page.panels.map((pn, i) =>
@@ -325,7 +325,7 @@ describe("per-kind outline (keim 2026-12-27)", () => {
     };
     const bal = {
       ...createTextLayer(DEFAULT_BALLOON_PARAMS, rect,
-        { shape: "n3" as const, tail: null, fill: "#ffeecc" }, ids),
+        { shape: "ellipse" as const, tail: null, fill: "#ffeecc" }, ids),
       outline: custom,
     };
     const txt = {
@@ -1663,13 +1663,13 @@ describe("manga-pane balloon drag creation (keim 2026-12-30)", () => {
     expect(placed.layer.params).toMatchObject({ text: "", fontSize: 44, writingMode: "vertical-rl" });
     expect(placed.layer.balloon).toMatchObject({ shape: "cloud", tail: null, fill: "#ffffff" });
     expect(typeof placed.layer.balloon?.seed).toBe("number");
-    // Default shape is n3 (keim 2026-12-30).
+    // Default shape is ellipse at n3 (keim 2026-12-30).
     const dflt = createBalloonLayerInPanel(
       panel, { x: 400, y: 500 }, { x: 600, y: 800 }, undefined, undefined, seqIds())!;
-    expect(dflt.layer.balloon?.shape).toBe("n3");
+    expect(dflt.layer.balloon).toMatchObject({ shape: "ellipse", shapeValue: 4, widthWobble: 0 });
     // A side under 40px expands in the drag direction.
     const small = createBalloonLayerInPanel(
-      panel, { x: 500, y: 700 }, { x: 490, y: 690 }, "n3", undefined, seqIds())!;
+      panel, { x: 500, y: 700 }, { x: 490, y: 690 }, "ellipse", undefined, seqIds())!;
     expect(small.layer.rect).toEqual({ minX: 460, minY: 660, maxX: 500, maxY: 700 });
     // Shape null = balloon-none layer.
     const none = createBalloonLayerInPanel(
@@ -1684,7 +1684,7 @@ describe("manga-pane balloon drag creation (keim 2026-12-30)", () => {
         createTextLayer({ ...DEFAULT_BALLOON_PARAMS }, { minX: 0, minY: 0, maxX: 10, maxY: 10 }, null, seqIds())),
     };
     expect(createBalloonLayerInPanel(
-      full, { x: 100, y: 100 }, { x: 300, y: 300 }, "n3", undefined, seqIds())).toBeNull();
+      full, { x: 100, y: 100 }, { x: 300, y: 300 }, "ellipse", undefined, seqIds())).toBeNull();
   });
 });
 

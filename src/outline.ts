@@ -217,6 +217,10 @@ export function outlineBandRGBA(
   w: number,
   h: number,
   effect: LayerOutlineEffect,
+  // Per-pixel width multiplier (keim 2026-12-30 balloon
+  // width wobble): the band width at a pixel is
+  // effect.width * widthScale[i]. Absent = uniform.
+  widthScale?: Float32Array | null,
 ): {
   rgba: Uint8ClampedArray;
   bounds: { minX: number; minY: number; maxX: number; maxY: number } | null;
@@ -230,7 +234,7 @@ export function outlineBandRGBA(
   for (let y = 0; y < h; y++) {
     for (let x = 0; x < w; x++) {
       const i = y * w + x;
-      const c = outlineCoverage(sdf[i] ?? INF, effect.position, effect.width);
+      const c = outlineCoverage(sdf[i] ?? INF, effect.position, effect.width * (widthScale?.[i] ?? 1));
       if (c <= 0) continue;
       rgba[i * 4] = r;
       rgba[i * 4 + 1] = g;

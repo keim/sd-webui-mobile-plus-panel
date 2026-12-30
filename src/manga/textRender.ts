@@ -11,6 +11,12 @@
 // plain text layer it is the glyph border.
 import {
   affineApply,
+  BALLOON_ELLIPSE_N,
+  BALLOON_RANDOM_SCALE,
+  BALLOON_RECT_CORNER_PX,
+  BALLOON_WOBBLE_AMPLITUDE,
+  clampBalloonShapeValue,
+  clampBalloonWidthWobble,
   newBalloonSeed,
   textAnchorFromRect,
   textBlockBBoxOf,
@@ -40,7 +46,12 @@ export type BalloonLobe = BalloonSpec & {
 };
 export function balloonLobes(spec: DrawTextSpec): BalloonLobe[] {
   if (spec.variant === "text" || !spec.balloon) return [];
-  const shared = { shape: spec.balloon.shape, fill: spec.balloon.fill };
+  const shared = {
+    shape: spec.balloon.shape,
+    shapeValue: spec.balloon.shapeValue,
+    widthWobble: spec.balloon.widthWobble,
+    fill: spec.balloon.fill,
+  };
   return [
     {
       ...shared,
@@ -223,7 +234,7 @@ export function textBitmapBBox(spec: DrawTextSpec): DrawBBox {
   const r = spec.rect;
   const rx = (r.maxX - r.minX) / 2;
   const ry = (r.maxY - r.minY) / 2;
-  const over = spec.balloon ? balloonOvershoot(spec.balloon.shape) : 0;
+  const over = spec.balloon ? balloonOvershoot(spec.balloon.shape, spec.balloon.shapeValue) : 0;
   let minX = r.minX - rx * over - 2;
   let minY = r.minY - ry * over - 2;
   let maxX = r.maxX + rx * over + 2;
@@ -245,12 +256,19 @@ export function textBitmapBBox(spec: DrawTextSpec): DrawBBox {
   // Outline band extent (keim 2026-12-27): outside extends
   // the full width past the shape, center half of it.
   const outline = spec.outline;
+  // Width wobble (keim 2026-12-30) can thicken the band
+  // past the base width; pad for the maximum factor.
+  const wobbleAmp = spec.balloon
+    ? (BALLOON_WOBBLE_AMPLITUDE[
+        clampBalloonWidthWobble(spec.balloon.widthWobble, spec.balloon.shape)
+      ] ?? 0)
+    : 0;
   const outlinePad =
     outline?.enabled && spec.balloon
       ? (outline.position === "outside"
-          ? outline.width
+          ? outline.width * (1 + wobbleAmp * 1.4)
           : outline.position === "center"
-            ? outline.width / 2
+            ? (outline.width * (1 + wobbleAmp * 1.4)) / 2
             : 0) + 2
       : 0;
   minX -= outlinePad;
@@ -260,7 +278,7 @@ export function textBitmapBBox(spec: DrawTextSpec): DrawBBox {
   for (const lobe of balloonLobes(spec)) {
     const lrx = (lobe.rect.maxX - lobe.rect.minX) / 2;
     const lry = (lobe.rect.maxY - lobe.rect.minY) / 2;
-    const lover = balloonOvershoot(lobe.shape);
+    const lover = balloonOvershoot(lobe.shape, lobe.shapeValue);
     minX = Math.min(minX, lobe.rect.minX - lrx * lover - 2 - outlinePad);
     minY = Math.min(minY, lobe.rect.minY - lry * lover - 2 - outlinePad);
     maxX = Math.max(maxX, lobe.rect.maxX + lrx * lover + 2 + outlinePad);
@@ -472,16 +490,23 @@ export function textScaleDrag(
 // cloud = hand-random scallops (bump angle / radius /
 // bulge scattered). Rect keeps roundRect; its inside test
 // is the rect itself (judgment, as before).
-export function balloonOvershoot(shape: BalloonSpec["shape"]): number {
+export function balloonOvershoot(
+  shape: BalloonSpec["shape"],
+  shapeValue?: number,
+): number {
   // Outline extent past the rect, as a fraction of the
-  // half-size: spike tips reach 1.24, cloud bulges 1.20,
-  // uneasy noise ~1.04.
+  // half-size, following the random-width scale (keim
+  // 2026-12-30): spike tips reach 1.15 + 0.09 * scale,
+  // cloud bulges about 1.07 + 0.03 * scale, uneasy noise
+  // about 0.045 * scale.
+  const scale =
+    BALLOON_RANDOM_SCALE[clampBalloonShapeValue(shapeValue, shape)] ?? 1;
   return shape === "spike"
-    ? 0.26
+    ? 0.17 + 0.09 * scale
     : shape === "cloud"
-      ? 0.22
+      ? 0.12 + 0.03 * scale
       : shape === "uneasy"
-        ? 0.06
+        ? 0.01 + 0.045 * scale
         : 0;
 }
 function balloonRng(seed: number): () => number {
@@ -498,7 +523,10 @@ export function balloonOutlinePoints(
   rect: DrawBBox,
   shape: BalloonSpec["shape"],
   seed = 1,
+  shapeValue?: number,
 ): { x: number; y: number }[] {
+  const sv = clampBalloonShapeValue(shapeValue, shape);
+  const randomScale = BALLOON_RANDOM_SCALE[sv] ?? 1;
   const cx = (rect.minX + rect.maxX) / 2;
   const cy = (rect.minY + rect.maxY) / 2;
   const rx = Math.max(1, (rect.maxX - rect.minX) / 2);
@@ -531,11 +559,12 @@ export function balloonOutlinePoints(
     const verts: { x: number; y: number }[] = [];
     for (let i = 0; i < spikes; i++) {
       const step = (Math.PI * 2) / spikes;
-      const tipAngle = i * step + (rng() - 0.5) * step * 0.4;
+      const tipAngle =
+        i * step + (rng() - 0.5) * step * 0.4 * randomScale;
       const valleyAngle =
-        (i + 0.5) * step + (rng() - 0.5) * step * 0.3;
-      verts.push(pt(tipAngle, 1.06 + rng() * 0.18));
-      verts.push(pt(valleyAngle, 0.82 + rng() * 0.08));
+        (i + 0.5) * step + (rng() - 0.5) * step * 0.3 * randomScale;
+      verts.push(pt(tipAngle, 1.15 + (rng() - 0.5) * 0.18 * randomScale));
+      verts.push(pt(valleyAngle, 0.86 + (rng() - 0.5) * 0.08 * randomScale));
     }
     const out: { x: number; y: number }[] = [verts[0]!];
     for (let i = 1; i <= verts.length; i++) {
@@ -544,7 +573,7 @@ export function balloonOutlinePoints(
       // Reverse arc: the control point is pulled toward
       // the center past the chord midpoint, so each side
       // caves in and the tip reads as a needle.
-      const pull = 0.78 + rng() * 0.1;
+      const pull = 0.83 + (rng() - 0.5) * 0.1 * randomScale;
       const c = {
         x: cx + ((p0.x + p1.x) / 2 - cx) * pull,
         y: cy + ((p0.y + p1.y) / 2 - cy) * pull,
@@ -560,7 +589,10 @@ export function balloonOutlinePoints(
     for (let i = 0; i < bumps; i++) {
       const step = (Math.PI * 2) / bumps;
       joints.push(
-        pt(i * step + (rng() - 0.5) * step * 0.5, 0.95 + rng() * 0.07),
+        pt(
+          i * step + (rng() - 0.5) * step * 0.5 * randomScale,
+          0.985 + (rng() - 0.5) * 0.07 * randomScale,
+        ),
       );
     }
     const out: { x: number; y: number }[] = [joints[0]!];
@@ -571,25 +603,28 @@ export function balloonOutlinePoints(
         (p0.y + p1.y) / 2 - cy,
         (p0.x + p1.x) / 2 - cx,
       );
-      const c = pt(midAngle, 1.1 + rng() * 0.1);
+      const c = pt(midAngle, 1.15 + (rng() - 0.5) * 0.1 * randomScale);
       quad(out, p0, c, p1, 8);
     }
     return out;
   }
-  // Superellipse family: ellipse n=2, n3 n=3, uneasy
-  // n=3 with radial noise. Parametric form
-  // sign(cos)|cos|^(2/n) keeps the outline on the rect
-  // bbox at the four side midpoints.
-  const n = shape === "ellipse" ? 2 : 3;
+  // Superellipse family: the ellipse's exponent n comes
+  // from the shape value (keim 2026-12-30: 2 / 2.25 /
+  // 2.5 / 2.75 / 3 / 4, default n=3); uneasy stays n=3
+  // with radial noise scaled by the shape value.
+  // Parametric form sign(cos)|cos|^(2/n) keeps the
+  // outline on the rect bbox at the four side midpoints.
+  const n = shape === "ellipse" ? (BALLOON_ELLIPSE_N[sv] ?? 3) : 3;
   const rng = balloonRng(seed);
   const phases = [rng() * 6.28, rng() * 6.28, rng() * 6.28, rng() * 6.28];
   const noise = (t: number) =>
     shape === "uneasy"
       ? 1 +
-        0.016 * Math.sin(3 * t + phases[0]!) +
-        0.012 * Math.sin(5 * t + phases[1]!) +
-        0.008 * Math.sin(8 * t + phases[2]!) +
-        0.005 * Math.sin(13 * t + phases[3]!)
+        randomScale *
+          (0.016 * Math.sin(3 * t + phases[0]!) +
+            0.012 * Math.sin(5 * t + phases[1]!) +
+            0.008 * Math.sin(8 * t + phases[2]!) +
+            0.005 * Math.sin(13 * t + phases[3]!))
       : 1;
   const out: { x: number; y: number }[] = [];
   const steps = 96;
@@ -620,7 +655,11 @@ function balloonBodyPath(
   if (balloon.shape === "rect") {
     const rx = Math.max(1, (rect.maxX - rect.minX) / 2);
     const ry = Math.max(1, (rect.maxY - rect.minY) / 2);
-    const rad = Math.min(18, rx, ry);
+    const rad = Math.min(
+      BALLOON_RECT_CORNER_PX[clampBalloonShapeValue(balloon.shapeValue, "rect")] ?? 18,
+      rx,
+      ry,
+    );
     ctx.roundRect(
       rect.minX,
       rect.minY,
@@ -630,7 +669,7 @@ function balloonBodyPath(
     );
     return;
   }
-  const pts = balloonOutlinePoints(rect, balloon.shape, balloon.seed ?? 1);
+  const pts = balloonOutlinePoints(rect, balloon.shape, balloon.seed ?? 1, balloon.shapeValue);
   pts.forEach((p, i) => {
     if (i === 0) ctx.moveTo(p.x, p.y);
     else ctx.lineTo(p.x, p.y);
@@ -651,7 +690,7 @@ export function pointInBalloon(
   if (lobe.shape === "rect")
     return p.x >= rect.minX && p.x <= rect.maxX &&
       p.y >= rect.minY && p.y <= rect.maxY;
-  const pts = balloonOutlinePoints(rect, lobe.shape, lobe.seed ?? 1);
+  const pts = balloonOutlinePoints(rect, lobe.shape, lobe.seed ?? 1, lobe.shapeValue);
   let inside = false;
   for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
     const a = pts[i]!;
@@ -1064,6 +1103,7 @@ function drawTextItem(
 function outlineBandCanvas(
   subject: HTMLCanvasElement,
   effect: LayerOutlineEffect,
+  widthScale?: Float32Array | null,
 ): HTMLCanvasElement | null {
   const w = subject.width;
   const h = subject.height;
@@ -1073,12 +1113,77 @@ function outlineBandCanvas(
   const alpha = new Uint8ClampedArray(w * h);
   for (let i = 0; i < w * h; i++) alpha[i] = img.data[i * 4 + 3] ?? 0;
   const sdf = signedDistanceField(alpha, w, h, effect.threshold);
-  const { rgba } = outlineBandRGBA(sdf, w, h, effect);
+  const { rgba } = outlineBandRGBA(sdf, w, h, effect, widthScale);
   const band = document.createElement("canvas");
   band.width = w;
   band.height = h;
   band.getContext("2d")?.putImageData(new ImageData(rgba, w, h), 0, 0);
   return band;
+}
+
+// Balloon outline width modulation (keim 2026-12-30,
+// 太さゆれ): a per-pixel multiplier for the SDF band
+// width. Around the circumference the width wobbles by
+// seeded low-frequency noise (hand-drawn pen); for the
+// hand-drawn shapes (spike / uneasy / cloud) it also
+// thins with the normalized distance from the lobe
+// center, so spike tips and tail tips taper while
+// valleys / roots stay thick. Each pixel follows the
+// lobe with the smallest normalized radius. Null when
+// the wobble stop is 0 (uniform width, as before).
+export function balloonOutlineWidthScale(
+  spec: DrawTextSpec,
+  w: number,
+  h: number,
+  bbox: DrawBBox,
+): Float32Array | null {
+  if (!spec.balloon) return null;
+  const shape = spec.balloon.shape;
+  const amp =
+    BALLOON_WOBBLE_AMPLITUDE[
+      clampBalloonWidthWobble(spec.balloon.widthWobble, shape)
+    ] ?? 0;
+  if (amp <= 0) return null;
+  const radial = shape === "spike" || shape === "uneasy" || shape === "cloud";
+  const lobes = balloonLobes(spec).map((lobe) => {
+    const rng = balloonRng((lobe.seed ?? 1) ^ 0x9e3779b9);
+    return {
+      cx: (lobe.rect.minX + lobe.rect.maxX) / 2,
+      cy: (lobe.rect.minY + lobe.rect.maxY) / 2,
+      rx: Math.max(1, (lobe.rect.maxX - lobe.rect.minX) / 2),
+      ry: Math.max(1, (lobe.rect.maxY - lobe.rect.minY) / 2),
+      phases: [rng() * 6.28, rng() * 6.28, rng() * 6.28],
+    };
+  });
+  if (lobes.length === 0) return null;
+  const out = new Float32Array(w * h);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const px = bbox.minX + x;
+      const py = bbox.minY + y;
+      let best = lobes[0]!;
+      let bestR = Infinity;
+      let bestAngle = 0;
+      for (const lobe of lobes) {
+        const nx = (px - lobe.cx) / lobe.rx;
+        const ny = (py - lobe.cy) / lobe.ry;
+        const r = Math.hypot(nx, ny);
+        if (r < bestR) {
+          bestR = r;
+          best = lobe;
+          bestAngle = Math.atan2(ny, nx);
+        }
+      }
+      const noise =
+        0.55 * Math.sin(3 * bestAngle + best.phases[0]!) +
+        0.3 * Math.sin(5 * bestAngle + best.phases[1]!) +
+        0.15 * Math.sin(8 * bestAngle + best.phases[2]!);
+      let factor = 1 + amp * noise;
+      if (radial) factor *= 1 + amp * 1.6 * (1.02 - bestR);
+      out[y * w + x] = Math.min(1.9, Math.max(0.25, factor));
+    }
+  }
+  return out;
 }
 
 // Render balloon+text into a transparent canvas whose origin
@@ -1101,9 +1206,12 @@ export function renderTextBitmap(spec: DrawTextSpec): {
   const ctx = canvas.getContext("2d");
   if (!ctx) return { canvas, bbox };
   const outline = spec.outline?.enabled ? spec.outline : null;
-  const paintBand = (subject: HTMLCanvasElement) => {
+  const paintBand = (
+    subject: HTMLCanvasElement,
+    widthScale?: Float32Array | null,
+  ) => {
     if (!outline) return;
-    const band = outlineBandCanvas(subject, outline);
+    const band = outlineBandCanvas(subject, outline, widthScale);
     if (!band) return;
     ctx.save();
     ctx.globalAlpha = outline.opacity / 100;
@@ -1130,9 +1238,13 @@ export function renderTextBitmap(spec: DrawTextSpec): {
     }
     // Outside band below the fill; center / inside band
     // above the fill (below the lettering either way).
-    if (outline?.position === "outside") paintBand(balloonCanvas);
+    const widthScale = outline
+      ? balloonOutlineWidthScale(spec, canvas.width, canvas.height, bbox)
+      : null;
+    if (outline?.position === "outside") paintBand(balloonCanvas, widthScale);
     ctx.drawImage(balloonCanvas, 0, 0);
-    if (outline && outline.position !== "outside") paintBand(balloonCanvas);
+    if (outline && outline.position !== "outside")
+      paintBand(balloonCanvas, widthScale);
     ctx.save();
     ctx.translate(-bbox.minX, -bbox.minY);
     // Each lobe's lettering over the union shape (keim

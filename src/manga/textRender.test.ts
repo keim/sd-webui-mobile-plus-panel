@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { balloonItemFromPress, balloonOutlinePoints, balloonOvershoot, pointInBalloon, balloonLobeMoved, balloonLobeRemoved, balloonLobeResized, balloonLobes, balloonTailDropSettled, balloonTailRemoved, lobeIndexAt, lobeParams, tailFromDrag, textBitmapBBox, textBlockBBox, textItemIndexAt, textItemRemoved, normalizeTextSpec, textScaleDrag } from "./textRender";
+import { balloonItemFromPress, balloonOutlinePoints, balloonOutlineWidthScale, balloonOvershoot, pointInBalloon, balloonLobeMoved, balloonLobeRemoved, balloonLobeResized, balloonLobes, balloonTailDropSettled, balloonTailRemoved, lobeIndexAt, lobeParams, tailFromDrag, textBitmapBBox, textBlockBBox, textItemIndexAt, textItemRemoved, normalizeTextSpec, textScaleDrag } from "./textRender";
 import {
   affineApply,
   affineCompose,
@@ -13,7 +13,7 @@ import type { DrawTextSpec } from "../geometry";
 const base: DrawTextSpec = {
   params: { ...DEFAULT_BALLOON_PARAMS, text: "セリフ" },
   rect: { minX: 400, minY: 200, maxX: 600, maxY: 500 },
-  balloon: { shape: "n3", tail: null, fill: "#ffffff" },
+  balloon: { shape: "ellipse", tail: null, fill: "#ffffff" },
   outline: null,
 };
 
@@ -128,7 +128,7 @@ describe("textScaleDrag", () => {
   it("keeps the center on the drag transform after rotation", () => {
     const spec0: DrawTextSpec = {
       ...base,
-      balloon: { shape: "n3", tail: { x: 320, y: 640 }, fill: "#ffffff" },
+      balloon: { shape: "ellipse", tail: { x: 320, y: 640 }, fill: "#ffffff" },
     };
     const bb0 = textBitmapBBox(spec0);
     const th = Math.PI / 6;
@@ -221,7 +221,7 @@ describe("multiple balloon lobes (keim 2026-12-28)", () => {
 });
 
 describe("tailFromDrag (keim 2026-12-28)", () => {
-  const lobe = { shape: "n3" as const, tail: null, fill: "#ffffff", rect: base.rect, text: "", offsetX: 0, offsetY: 0 };
+  const lobe = { shape: "ellipse" as const, tail: null, fill: "#ffffff", rect: base.rect, text: "", offsetX: 0, offsetY: 0 };
   it("apex at 60% toward drag point, base midpoint = start, base = 8% long side", () => {
     // rect 200x300, long side 300 -> base 24. Start center
     // (500,350), drag to (700,550): apex = start + 0.6*delta.
@@ -242,7 +242,7 @@ describe("tailFromDrag (keim 2026-12-28)", () => {
     const doc = createDocument("t", ids, 0, { width: 1000, height: 1200, template: "none" });
     const tail = tailFromDrag(lobe, { x: 500, y: 350 }, { x: 700, y: 550 });
     const layer = createTextLayer(DEFAULT_BALLOON_PARAMS, base.rect,
-      { shape: "n3", tail, fill: "#ffffff" }, ids);
+      { shape: "ellipse", tail, fill: "#ffffff" }, ids);
     const withLayer = { ...doc, pages: [{ ...doc.pages[0]!, panels: doc.pages[0]!.panels.map((pn, i) => i === 0 ? { ...pn, layers: [layer] } : pn) }] };
     const back = expandStoredDocument(withLayer).pages[0]!.panels[0]!.layers[0] as typeof layer;
     expect(back.balloon?.tail).toEqual(tail);
@@ -252,7 +252,7 @@ describe("tailFromDrag (keim 2026-12-28)", () => {
 describe("tail removal (keim 2026-12-30)", () => {
   const withTail: DrawTextSpec = {
     ...base,
-    balloon: { shape: "n3", tail: { x: 620, y: 470, base: { x: 500, y: 350 }, baseWidth: 24 }, fill: "#ffffff" },
+    balloon: { shape: "ellipse", tail: { x: 620, y: 470, base: { x: 500, y: 350 }, baseWidth: 24 }, fill: "#ffffff" },
     extraBalloons: [
       { tail: { x: 900, y: 900 },
         rect: { minX: 550, minY: 400, maxX: 750, maxY: 650 },
@@ -356,7 +356,7 @@ describe("per-lobe lettering + add balloon (keim 2026-12-28)", () => {
 describe("independent lobe move / resize (keim 2026-12-28)", () => {
   const multi: DrawTextSpec = {
     ...base,
-    balloon: { shape: "n3", fill: "#ffffff",
+    balloon: { shape: "ellipse", fill: "#ffffff",
       tail: { x: 700, y: 650, base: { x: 500, y: 350 }, baseWidth: 24 } },
     extraBalloons: [
       { tail: null,
@@ -511,16 +511,17 @@ describe("plain text has no rect (keim 2026-12-29)", () => {
 
 describe("balloon shapes (keim 2026-12-30 reorganization)", () => {
   const rect = { minX: 400, minY: 200, maxX: 600, maxY: 500 };
-  const lobeOf = (shape: "n3" | "ellipse" | "rect" | "spike" | "uneasy" | "cloud", seed = 42) => ({
-    shape, seed, tail: null, fill: "#ffffff", rect, text: "", offsetX: 0, offsetY: 0,
+  const lobeOf = (shape: "ellipse" | "rect" | "spike" | "uneasy" | "cloud", seed = 42, shapeValue?: number) => ({
+    shape, shapeValue, seed, tail: null, fill: "#ffffff", rect, text: "", offsetX: 0, offsetY: 0,
   });
-  it("n3 is fuller than ellipse at the corner, no straight sides", () => {
-    // Normalized (0.78, 0.78): ellipse 1.217 > 1 outside,
-    // n3 0.949 < 1 inside.
+  it("ellipse shape value n: n3 fuller than n2 at the corner", () => {
+    // Normalized (0.78, 0.78): n2 1.217 > 1 outside,
+    // n3 0.949 < 1 inside. Default shape value is n3.
     const p = { x: 500 + 78, y: 350 + 117 };
-    expect(pointInBalloon(lobeOf("ellipse"), p)).toBe(false);
-    expect(pointInBalloon(lobeOf("n3"), p)).toBe(true);
-    expect(pointInBalloon(lobeOf("n3"), { x: 500, y: 350 })).toBe(true);
+    expect(pointInBalloon(lobeOf("ellipse", 42, 0), p)).toBe(false);
+    expect(pointInBalloon(lobeOf("ellipse", 42, 4), p)).toBe(true);
+    expect(pointInBalloon(lobeOf("ellipse"), p)).toBe(true);
+    expect(pointInBalloon(lobeOf("ellipse"), { x: 500, y: 350 })).toBe(true);
     expect(pointInBalloon(lobeOf("rect"), { x: 405, y: 205 })).toBe(true);
   });
   it("random shapes are seed-deterministic and seed-sensitive", () => {
@@ -543,7 +544,7 @@ describe("balloon shapes (keim 2026-12-30 reorganization)", () => {
       expect(p.x).toBeLessThan(rect.maxX + 6);
     }
     expect(balloonOvershoot("spike")).toBeGreaterThan(balloonOvershoot("cloud"));
-    expect(balloonOvershoot("n3")).toBe(0);
+    expect(balloonOvershoot("ellipse")).toBe(0);
     const bb = textBitmapBBox({
       ...base, balloon: { shape: "spike", seed: 42, tail: null, fill: "#ffffff" },
     });
@@ -570,5 +571,54 @@ describe("balloon shapes (keim 2026-12-30 reorganization)", () => {
     expect(promoted.balloon?.seed).toBe(999);
     expect(typeof balloonItemFromPress(base, { x: 0, y: 0 }, { x: 100, y: 100 }).seed)
       .toBe("number");
+  });
+  it("shape value scales the random width (0 = uniform)", () => {
+    const spread = (pts: { x: number; y: number }[]) =>
+      Math.max(...pts.map((p) => p.x)) - Math.min(...pts.map((p) => p.x));
+    const uniform = balloonOutlinePoints(rect, "spike", 42, 0);
+    const standard = balloonOutlinePoints(rect, "spike", 42, 3);
+    const wild = balloonOutlinePoints(rect, "spike", 42, 5);
+    expect(spread(uniform)).toBeLessThan(spread(standard));
+    expect(spread(standard)).toBeLessThan(spread(wild));
+    expect(balloonOvershoot("spike", 5)).toBeGreaterThan(balloonOvershoot("spike", 3));
+    // Uneasy at 0 is the clean n3 outline.
+    expect(balloonOutlinePoints(rect, "uneasy", 42, 0))
+      .toEqual(balloonOutlinePoints(rect, "ellipse", 42, 4));
+  });
+  it("width wobble modulates the SDF band width, seed-fixed", () => {
+    const bbox = { minX: 380, minY: 180, maxX: 620, maxY: 520 };
+    const specOf = (widthWobble: number): DrawTextSpec => ({
+      ...base,
+      balloon: { shape: "spike", seed: 42, shapeValue: 3, widthWobble, tail: null, fill: "#ffffff" },
+    });
+    expect(balloonOutlineWidthScale(specOf(0), 240, 340, bbox)).toBeNull();
+    const a = balloonOutlineWidthScale(specOf(4), 240, 340, bbox)!;
+    const b = balloonOutlineWidthScale(specOf(4), 240, 340, bbox)!;
+    expect(a).toEqual(b);
+    const at = (x: number, y: number) => a[(y - bbox.minY) * 240 + (x - bbox.minX)]!;
+    // Tip region (far right, normalized r ~1.15) is
+    // thinner than the valley/root region (r ~0.86).
+    expect(at(615, 350)).toBeLessThan(at(586, 350));
+    expect(Math.max(...a)).toBeGreaterThan(1.2);
+    expect(Math.min(...a)).toBeGreaterThanOrEqual(0.25);
+    // Ellipse wobble is circumferential only: same radius,
+    // different angle gives different factors somewhere.
+    const ell = balloonOutlineWidthScale(
+      { ...base, balloon: { shape: "ellipse", seed: 7, shapeValue: 4, widthWobble: 4, tail: null, fill: "#ffffff" } },
+      240, 340, bbox)!;
+    expect(Math.max(...ell)).toBeGreaterThan(1.3);
+  });
+  it("adjustment values survive strip/expand; defaults omitted", async () => {
+    const { stripDerivableDocument } = await import("./model");
+    const ids = (() => { let n = 0; return (k: string) => `${k}-${++n}`; })();
+    const doc = createDocument("t", ids, 0, { width: 1000, height: 1200, template: "none" });
+    const layer = createTextLayer(DEFAULT_BALLOON_PARAMS, rect,
+      { shape: "ellipse", shapeValue: 5, widthWobble: 3, seed: 1, tail: null, fill: "#ffffff" }, ids);
+    const withLayer = { ...doc, pages: [{ ...doc.pages[0]!, panels: doc.pages[0]!.panels.map((pn, i) => i === 0 ? { ...pn, layers: [layer] } : pn) }] };
+    const stored = stripDerivableDocument(withLayer);
+    const back = expandStoredDocument(stored)
+      .pages[0]!.panels[0]!.layers[0] as typeof layer;
+    expect(back.balloon?.shapeValue).toBe(5);
+    expect(back.balloon?.widthWobble).toBe(3);
   });
 });

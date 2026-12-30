@@ -38,7 +38,11 @@ import {
   type ServerImageRef,
 } from "./model";
 import { defaultIdGen } from "./model";
-import { newBalloonSeed } from "../geometry";
+import {
+  defaultBalloonShapeValue,
+  defaultBalloonWidthWobble,
+  newBalloonSeed,
+} from "../geometry";
 import type { DrawBBox, LayerQuad } from "../geometry";
 
 export type ImportResult = {
@@ -123,7 +127,7 @@ function balloonOf(el: Json): BalloonSpec | null {
       ? shapeRaw
       : kind === "narration"
         ? "rect"
-        : "n3";
+        : "ellipse";
   const tailArr = asArray(el.tail);
   const tail =
     tailArr.length === 2 && asNumber(tailArr[0]) != null && asNumber(tailArr[1]) != null
@@ -131,6 +135,8 @@ function balloonOf(el: Json): BalloonSpec | null {
       : null;
   return {
     shape,
+    shapeValue: defaultBalloonShapeValue(shape),
+    widthWobble: defaultBalloonWidthWobble(shape),
     seed: newBalloonSeed(),
     tail,
     fill: asString(el.fill) ?? "#ffffff",

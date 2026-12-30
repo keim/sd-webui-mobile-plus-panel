@@ -783,7 +783,9 @@ function addTextDrawLayer(variant: TextLayerVariant = "balloon") {
           params: initialBalloon.params,
           rect: balloonRect,
           balloon: {
-            shape: "n3",
+            shape: "ellipse",
+            shapeValue: 4,
+            widthWobble: 0,
             seed: newBalloonSeed(),
             tail: null,
             fill: initialBalloon.fill,
