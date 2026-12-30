@@ -40,7 +40,8 @@ import {
   outwardCornerHit,
   BALLOON_MOVE_HIT_PX,
   TEXT_DRAG_POINT_BELOW_PX,
-  snapLetteringOffset,
+  detentLetteringOffset,
+  LETTERING_DETENT_BAND_PX,
   balloonMoveHit,
   DRAG_ARM_PX,
   SNAP_PX,
@@ -3518,16 +3519,30 @@ function onCropPointerMove(e: ReactPointerEvent<HTMLElement>) {
         odx = (m.d * dx - m.c * dy) / det;
         ody = (-m.b * dx + m.a * dy) / det;
       }
-      // Snap the relative position to 0,0 within the
-      // common SNAP_PX display range (keim 2026-12-30).
-      const snapped = snapLetteringOffset(
+      // Detent at relative position 0,0 (keim
+      // 2026-12-30): not a snap — the layer image-edge
+      // catch. The raw offset at drag start includes
+      // the drag-point shift, so the catch arms from
+      // that side; crossing 0 parks on 0 for the
+      // 20-display-px band (the drag point slides and
+      // may drift), past it the lettering trails.
+      let sdx = 0;
+      let sdy = btd.shiftY;
+      if (m) {
+        const det = m.a * m.d - m.b * m.c || 1;
+        sdx = (-m.c * btd.shiftY) / det;
+        sdy = (m.a * btd.shiftY) / det;
+      }
+      const detented = detentLetteringOffset(
         Math.round(btd.offsetX0 + odx),
         Math.round(btd.offsetY0 + ody),
-        SNAP_PX * (point.scale || 1),
+        btd.offsetX0 + sdx,
+        btd.offsetY0 + sdy,
+        LETTERING_DETENT_BAND_PX * (point.scale || 1),
       );
       updateLobeParams(btd.lobeIndex, {
         ...lobeParams(spec, btd.lobeIndex),
-        ...snapped,
+        ...detented,
       });
       renderDrawBBoxOverlay();
       return;

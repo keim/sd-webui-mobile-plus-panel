@@ -28,7 +28,8 @@ import {
   DEFAULT_IMAGE_SPEC,
   outwardCornerHit,
   outwardCornerHitZone,
-  snapLetteringOffset,
+  detentLetteringOffset,
+  LETTERING_DETENT_BAND_PX,
   balloonMoveHit,
   balloonMoveHitZone,
   BALLOON_MOVE_HIT_PX,
@@ -283,11 +284,41 @@ describe("balloon move green zone (keim 2026-12-30)", () => {
   });
 });
 
-describe("lettering offset snap to 0,0 (keim 2026-12-30)", () => {
-  it("snaps each axis within the range, keeps outside", () => {
-    expect(snapLetteringOffset(0, 0, 12)).toEqual({ offsetX: 0, offsetY: 0 });
-    expect(snapLetteringOffset(12, -12, 12)).toEqual({ offsetX: 0, offsetY: 0 });
-    expect(snapLetteringOffset(13, -5, 12)).toEqual({ offsetX: 13, offsetY: 0 });
-    expect(snapLetteringOffset(-40, 40, 12)).toEqual({ offsetX: -40, offsetY: 40 });
+describe("lettering offset detent at 0,0 (keim 2026-12-30)", () => {
+  it("band matches the layer image-edge detent", () => {
+    expect(LETTERING_DETENT_BAND_PX).toBe(20);
+  });
+  it("follows exactly until crossing 0, parks, then trails by the band", () => {
+    // Start positive: no pull-in near 0, park across 0
+    // for the band, then follow trailing by the band.
+    expect(detentLetteringOffset(5, 30, 40, 40, 20))
+      .toEqual({ offsetX: 5, offsetY: 30 });
+    expect(detentLetteringOffset(0, -1, 40, 40, 20))
+      .toEqual({ offsetX: 0, offsetY: 0 });
+    expect(detentLetteringOffset(-20, -20, 40, 40, 20))
+      .toEqual({ offsetX: 0, offsetY: 0 });
+    expect(detentLetteringOffset(-21, -50, 40, 40, 20))
+      .toEqual({ offsetX: -1, offsetY: -30 });
+    // Coming back: park again, then exact past 0.
+    expect(detentLetteringOffset(-5, 5, 40, 40, 20))
+      .toEqual({ offsetX: 0, offsetY: 5 });
+    // Start negative mirrors it, per axis independently.
+    expect(detentLetteringOffset(-5, 5, -40, -40, 20))
+      .toEqual({ offsetX: -5, offsetY: 0 });
+    expect(detentLetteringOffset(50, 21, -40, -40, 20))
+      .toEqual({ offsetX: 30, offsetY: 1 });
+  });
+  it("does not catch a raw offset that starts across 0", () => {
+    // Start-beyond guard, like the layer detent: the
+    // drag-point shift may put the raw offset across 0
+    // before the pointer moves; it must not be pulled.
+    expect(detentLetteringOffset(-5, 5, -40, 40, 20))
+      .toEqual({ offsetX: -5, offsetY: 5 });
+  });
+  it("starting on 0 catches in either direction", () => {
+    expect(detentLetteringOffset(20, -20, 0, 0, 20))
+      .toEqual({ offsetX: 0, offsetY: 0 });
+    expect(detentLetteringOffset(50, -50, 0, 0, 20))
+      .toEqual({ offsetX: 30, offsetY: -30 });
   });
 });

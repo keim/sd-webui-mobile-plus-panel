@@ -18,7 +18,8 @@ import {
   SNAP_PX,
   BALLOON_MOVE_HIT_PX,
   TEXT_DRAG_POINT_BELOW_PX,
-  snapLetteringOffset,
+  detentLetteringOffset,
+  LETTERING_DETENT_BAND_PX,
   VERTEX_OUTWARD_HIT_PX,
   VERTEX_INWARD_HIT_PX,
   balloonMoveHit,
@@ -2025,13 +2026,22 @@ export function MangaPane(props: {
                       y: inv.d * shiftPageY,
                     }
                   : { x: 0, y: shiftPageY };
-                // Snap the relative position to 0,0 within
-                // the common SNAP_PX display range
-                // (keim 2026-12-30).
-                const { offsetX, offsetY } = snapLetteringOffset(
+                // Detent at relative position 0,0 (keim
+                // 2026-12-30): not a snap — the layer
+                // image-edge catch. The raw offset at
+                // drag start includes the drag-point
+                // shift, so the catch arms from that
+                // side; crossing 0 parks on 0 for the
+                // 20-display-px band (the drag point
+                // slides and may drift), past it the
+                // lettering trails by the band.
+                const { offsetX, offsetY } = detentLetteringOffset(
                   Math.round(lobe.offsetX + dx + shiftSpec.x),
                   Math.round(lobe.offsetY + dy + shiftSpec.y),
-                  SNAP_PX / Math.max(displayScale(), 0.01),
+                  lobe.offsetX + shiftSpec.x,
+                  lobe.offsetY + shiftSpec.y,
+                  LETTERING_DETENT_BAND_PX /
+                    Math.max(displayScale(), 0.01),
                 );
                 next =
                   balloonDrag.lobeIndex < 0

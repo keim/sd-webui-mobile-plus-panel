@@ -774,18 +774,43 @@ export const BALLOON_MOVE_HIT_PX = 40;
 // point is shifted to 20 display px below the text
 // bbox, so the finger does not cover the text.
 export const TEXT_DRAG_POINT_BELOW_PX = 20;
-// Lettering offset snap (keim 2026-12-30): while dragging
-// balloon lettering, the relative position (center
-// difference) snaps to 0,0 within the common SNAP_PX
-// display range (converted to spec units by the caller).
-export function snapLetteringOffset(
+// Lettering offset detent (keim 2026-12-30): not a snap
+// — the same catch as a layer meeting the image edge.
+// While dragging balloon lettering, the relative
+// position (center difference) follows the pointer
+// exactly until it crosses 0 on an axis; across 0 it
+// parks ON 0 while the pointer's overshoot (up to the
+// band, the layer detent's 20 display px, converted to
+// spec units by the caller) is absorbed by the drag
+// point sliding — the drag point may drift from its
+// 20px-below position, which keim allowed. Past the
+// band it follows again, trailing by the band. Nothing
+// is pulled in and nothing jumps. The catch arms from
+// the side the raw offset starts on (startX / startY,
+// including the drag-point shift): a raw offset that
+// already starts across 0 is not caught, matching the
+// layer detent's start-beyond guard. Starting exactly
+// on 0 catches in either direction.
+export const LETTERING_DETENT_BAND_PX = 20;
+function detentLetteringAxis(
+  v: number,
+  v0: number,
+  band: number,
+): number {
+  if (v0 > 0) return v < -band ? v + band : v <= 0 ? 0 : v;
+  if (v0 < 0) return v > band ? v - band : v >= 0 ? 0 : v;
+  return Math.abs(v) <= band ? 0 : v - Math.sign(v) * band;
+}
+export function detentLetteringOffset(
   offsetX: number,
   offsetY: number,
-  snapSpec: number,
+  startX: number,
+  startY: number,
+  bandSpec: number,
 ): { offsetX: number; offsetY: number } {
   return {
-    offsetX: Math.abs(offsetX) <= snapSpec ? 0 : offsetX,
-    offsetY: Math.abs(offsetY) <= snapSpec ? 0 : offsetY,
+    offsetX: detentLetteringAxis(offsetX, startX, bandSpec),
+    offsetY: detentLetteringAxis(offsetY, startY, bandSpec),
   };
 }
 export function balloonMoveHitZone(
