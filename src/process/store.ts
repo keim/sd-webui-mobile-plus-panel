@@ -102,13 +102,13 @@ export type ProcessState = {
   // balloon layer in the draw tool opens the text input.
   drawTextEditOpen: boolean;
   setDrawTextEditOpen: Setter<boolean>;
-  // Balloon-layer draw tool (keim 2026-12-28): フキダシ
-  // (per-balloon move / bbox-vertex resize, no rotation)
-  // / テキスト
-  // (drag moves the lettering inside the balloon) /
-  // しっぽ (drag from inside the balloon adds a tail).
-  drawBalloonTool: "balloon" | "text" | "tail";
-  setDrawBalloonTool: Setter<"balloon" | "text" | "tail">;
+  // Balloon-layer draw tool (keim 2026-12-28; テキスト
+  // tool deleted 2026-12-30): フキダシ (green-zone drag
+  // moves the balloon, inside drag moves the lettering,
+  // bbox-vertex drag resizes) / しっぽ (drag from inside
+  // the balloon adds a tail).
+  drawBalloonTool: "balloon" | "tail";
+  setDrawBalloonTool: Setter<"balloon" | "tail">;
   // Balloon draw 消しゴム mode (keim 2026-12-28): toggled
   // from the draw panel mode cell; while on, tapping a
   // balloon deletes that lobe. Switching the tool exits it.
@@ -299,7 +299,7 @@ export const useProcessStore = create<ProcessState>()((set, get) => ({
   drawTextEditOpen: false,
   setDrawTextEditOpen: makeSetter<boolean>(set, get, "drawTextEditOpen"),
   drawBalloonTool: "balloon",
-  setDrawBalloonTool: makeSetter<"balloon" | "text" | "tail">(set, get, "drawBalloonTool"),
+  setDrawBalloonTool: makeSetter<"balloon" | "tail">(set, get, "drawBalloonTool"),
   drawBalloonEraser: false,
   setDrawBalloonEraser: makeSetter<boolean>(set, get, "drawBalloonEraser"),
   drawBalloonLobeIndex: -1,

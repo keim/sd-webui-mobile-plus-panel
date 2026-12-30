@@ -11,7 +11,6 @@
 // plain text layer it is the glyph border.
 import {
   affineApply,
-  balloonInitialOffsetY,
   textAnchorFromRect,
   textBlockBBoxOf,
   textLayerBBox,
@@ -56,7 +55,7 @@ export function balloonLobes(spec: DrawTextSpec): BalloonLobe[] {
       rect: b.rect,
       text: b.text ?? "",
       offsetX: b.offsetX ?? 0,
-      offsetY: b.offsetY ?? balloonInitialOffsetY(b.rect),
+      offsetY: b.offsetY ?? 0,
     })),
   ];
 }
@@ -233,34 +232,15 @@ export function textBitmapBBox(spec: DrawTextSpec): DrawBBox {
   // 2026-12-29): balloon lobes share the layer params
   // with their own text / offset anchored to their rect;
   // plain-text extras anchor by xy (handled below).
-  const letterings: { params: TextLayerParams; rect: DrawBBox }[] =
-    balloonLobes(spec).map((lobe, i) => ({
-      params: lobeParams(spec, i - 1),
-      rect: lobe.rect,
-    }));
-  for (const { params, rect: lr } of letterings) {
-    const lines = params.text.split("\n");
-    const advance = params.fontSize * params.lineHeight;
-    const blockW =
-      params.writingMode === "vertical-rl"
-        ? lines.length * advance
-        : Math.max(0, ...lines.map((l) => [...l].length)) * params.fontSize;
-    const blockH =
-      params.writingMode === "vertical-rl"
-        ? Math.max(0, ...lines.map((l) => [...l].length)) * params.fontSize
-        : lines.length * advance;
-    const cx = (lr.minX + lr.maxX) / 2 + (params.offsetX ?? 0);
-    const cy = (lr.minY + lr.maxY) / 2 + (params.offsetY ?? 0);
-    minX = Math.min(minX, cx - blockW / 2 - 2);
-    maxX = Math.max(maxX, cx + blockW / 2 + 2);
-    minY = Math.min(minY, cy - blockH / 2 - 2);
-    maxY = Math.max(maxY, cy + blockH / 2 + 2);
-    // The lettering start edge also rides on the offset
-    // (left/top fixed): cover the shifted block fully.
-    minX = Math.min(minX, lr.minX + (params.offsetX ?? 0) - 2);
-    minY = Math.min(minY, lr.minY + (params.offsetY ?? 0) - 2);
-    maxX = Math.max(maxX, lr.minX + (params.offsetX ?? 0) + blockW + 2);
-    maxY = Math.max(maxY, lr.minY + (params.offsetY ?? 0) + blockH + 2);
+  // Every lettering (keim 2026-12-28; shared properties
+  // 2026-12-29; center-difference position 2026-12-30):
+  // cover each lobe's text block.
+  for (let i = 0; i < balloonLobes(spec).length; i++) {
+    const bb = textBlockBBox(spec, i - 1);
+    minX = Math.min(minX, bb.minX - 2);
+    minY = Math.min(minY, bb.minY - 2);
+    maxX = Math.max(maxX, bb.maxX + 2);
+    maxY = Math.max(maxY, bb.maxY + 2);
   }
   // Outline band extent (keim 2026-12-27): outside extends
   // the full width past the shape, center half of it.
@@ -331,26 +311,23 @@ export function textBlockBBox(
     lobeIndex < 0
       ? spec.rect
       : (spec.extraBalloons?.[lobeIndex]?.rect ?? spec.rect);
-  const ox = params.offsetX ?? 0;
-  const oy = params.offsetY ?? 0;
-  if (params.writingMode === "vertical-rl") {
-    const blockW = lines.length * advance;
-    const blockH = maxChars * params.fontSize;
-    const cx = (rect.minX + rect.maxX) / 2 + ox;
-    return {
-      minX: cx - blockW / 2,
-      minY: rect.minY + oy,
-      maxX: cx + blockW / 2,
-      maxY: rect.minY + oy + blockH,
-    };
-  }
-  const blockW = maxChars * params.fontSize;
-  const blockH = lines.length * advance;
-  const cy = (rect.minY + rect.maxY) / 2 + oy;
+  // Center-difference position (keim 2026-12-30): the
+  // text bbox center sits at the balloon bbox center
+  // plus the offset; default 0,0.
+  const blockW =
+    params.writingMode === "vertical-rl"
+      ? lines.length * advance
+      : maxChars * params.fontSize;
+  const blockH =
+    params.writingMode === "vertical-rl"
+      ? maxChars * params.fontSize
+      : lines.length * advance;
+  const cx = (rect.minX + rect.maxX) / 2 + (params.offsetX ?? 0);
+  const cy = (rect.minY + rect.maxY) / 2 + (params.offsetY ?? 0);
   return {
-    minX: rect.minX + ox,
+    minX: cx - blockW / 2,
     minY: cy - blockH / 2,
-    maxX: rect.minX + ox + blockW,
+    maxX: cx + blockW / 2,
     maxY: cy + blockH / 2,
   };
 }
@@ -588,8 +565,8 @@ export function tailFromDrag(
 // to drag point, each side at least 40px (expanded in
 // the drag direction). Every property is shared with the
 // layer (keim 2026-12-29), so the new lobe carries only
-// its rect, an empty text, and the initial lettering
-// position lowered 10% of the balloon height.
+// its rect, an empty text, and the default lettering
+// position (center difference 0,0, keim 2026-12-30).
 export function balloonItemFromPress(
   _spec: DrawTextSpec,
   start: { x: number; y: number },
@@ -614,7 +591,7 @@ export function balloonItemFromPress(
     rect,
     text: "",
     offsetX: 0,
-    offsetY: balloonInitialOffsetY(rect),
+    offsetY: 0,
   };
 }
 
@@ -752,7 +729,7 @@ export function balloonLobeRemoved(
       ...spec.params,
       text: first.text ?? "",
       offsetX: first.offsetX ?? 0,
-      offsetY: first.offsetY ?? balloonInitialOffsetY(first.rect),
+      offsetY: first.offsetY ?? 0,
     },
     extraBalloons: rest,
   };
@@ -807,15 +784,10 @@ function balloonTailPath(
   return true;
 }
 
-function drawText(
+function setupTextFont(
   ctx: CanvasRenderingContext2D,
   params: TextLayerParams,
-  rect: DrawBBox,
 ): void {
-  const text = params.text;
-  if (!text) return;
-  // Glyphs are fill only here; the outline band is painted
-  // from the alpha by renderTextBitmap.
   ctx.fillStyle = params.color;
   // Quote the family: an unquoted digit-leading name
   // (851マカポップ) is an invalid CSS identifier, the
@@ -827,16 +799,41 @@ function drawText(
     ? params.fontFamily
     : `"${params.fontFamily.replace(/["\\]/g, "\\$&")}"`;
   ctx.font = `${params.fontWeight} ${params.fontSize}px ${family}`;
-  // 文字寄せは左寄せ固定 (keim 2026-12-28): horizontal
-  // lines start at the rect's left edge; vertical columns
-  // start at the top. The block itself stays centered in
-  // the rect on the cross axis.
-  const ox = params.offsetX ?? 0;
-  const oy = params.offsetY ?? 0;
+}
+
+function drawText(
+  ctx: CanvasRenderingContext2D,
+  params: TextLayerParams,
+  rect: DrawBBox,
+): void {
+  const text = params.text;
+  if (!text) return;
+  // Glyphs are fill only here; the outline band is painted
+  // from the alpha by renderTextBitmap.
+  setupTextFont(ctx, params);
+  // Center-difference position (keim 2026-12-30): the
+  // text bbox center is the balloon bbox center plus the
+  // offset. Convert to the drawTextAt anchor (vertical:
+  // x = block center, y = top; horizontal: x = left,
+  // y = block center). 文字寄せは左寄せ固定 within the
+  // block itself.
+  const lines = text.split("\n");
+  const advance = params.fontSize * params.lineHeight;
+  const maxChars = Math.max(1, ...lines.map((l) => [...l].length));
+  const blockW =
+    params.writingMode === "vertical-rl"
+      ? lines.length * advance
+      : maxChars * params.fontSize;
+  const blockH =
+    params.writingMode === "vertical-rl"
+      ? maxChars * params.fontSize
+      : lines.length * advance;
+  const cx = (rect.minX + rect.maxX) / 2 + (params.offsetX ?? 0);
+  const cy = (rect.minY + rect.maxY) / 2 + (params.offsetY ?? 0);
   const anchor =
     params.writingMode === "vertical-rl"
-      ? { x: (rect.minX + rect.maxX) / 2 + ox, y: rect.minY + oy }
-      : { x: rect.minX + ox, y: (rect.minY + rect.maxY) / 2 + oy };
+      ? { x: cx, y: cy - blockH / 2 }
+      : { x: cx - blockW / 2, y: cy };
   drawTextAt(ctx, params, anchor);
 }
 
@@ -881,19 +878,16 @@ function drawTextAt(
 }
 
 // One extra plain text (keim 2026-12-29): shared params
-// with the item's own text at its xy anchor. Goes through
-// drawText on a zero-size rect at the anchor so the font
-// setup stays in one place.
+// with the item's own text at its xy anchor.
 function drawTextItem(
   ctx: CanvasRenderingContext2D,
   spec: DrawTextSpec,
   item: TextItem,
 ): void {
-  drawText(
-    ctx,
-    { ...spec.params, text: item.text, offsetX: 0, offsetY: 0 },
-    { minX: item.x, minY: item.y, maxX: item.x, maxY: item.y },
-  );
+  const params = { ...spec.params, text: item.text };
+  if (!params.text) return;
+  setupTextFont(ctx, params);
+  drawTextAt(ctx, params, { x: item.x, y: item.y });
 }
 
 // Outline band canvas from a subject canvas's alpha (same

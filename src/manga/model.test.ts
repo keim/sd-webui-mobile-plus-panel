@@ -1684,7 +1684,7 @@ describe("manga-pane balloon drag creation (keim 2026-12-30)", () => {
 });
 
 describe("last-used lettering settings (keim 2026-12-29)", () => {
-  it("initial balloon text is lowered 10% of the height; settings carry over via localStorage", () => {
+  it("initial balloon text at center difference 0,0; settings carry over via localStorage", () => {
     const store = new Map<string, string>();
     const g = globalThis as Record<string, unknown>;
     const prevWindow = g.window;
@@ -1697,7 +1697,7 @@ describe("last-used lettering settings (keim 2026-12-29)", () => {
     try {
       const rect = { minX: 0, minY: 0, maxX: 236, maxY: 356 };
       const first = initialBalloonLettering(rect, "セリフ");
-      expect(first.params).toMatchObject({ fontSize: 32, offsetY: 36 });
+      expect(first.params).toMatchObject({ fontSize: 32, offsetY: 0 });
       expect(first.fill).toBe("#ffffff");
       recordLastBalloonSettings({
         fontFamily: "851マカポップ",
@@ -1711,7 +1711,7 @@ describe("last-used lettering settings (keim 2026-12-29)", () => {
         fontFamily: "851マカポップ",
         fontSize: 44,
         color: "#112233",
-        offsetY: 36,
+        offsetY: 0,
       });
       expect(next.fill).toBe("#ffeecc");
       expect(next.outline).toMatchObject({ width: 12, color: "#445566" });

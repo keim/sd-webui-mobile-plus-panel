@@ -58,7 +58,7 @@ describe("text offset (keim 2026-12-28)", () => {
     };
     const bb = textBitmapBBox(spec);
     expect(bb.maxX).toBeGreaterThan(700);
-    expect(bb.minY).toBeLessThan(100);
+    expect(bb.minY).toBeLessThanOrEqual(100);
   });
 });
 
@@ -68,8 +68,10 @@ describe("textBlockBBox (keim 2026-12-28)", () => {
     // 1 column x 3 chars at 32px, advance 44.8, centered x.
     expect(bb.minX).toBeCloseTo(477.6);
     expect(bb.maxX).toBeCloseTo(522.4);
-    expect(bb.minY).toBe(200);
-    expect(bb.maxY).toBe(296);
+    // Center difference 0,0 (keim 2026-12-30): text
+    // center = balloon center (500,350).
+    expect(bb.minY).toBe(302);
+    expect(bb.maxY).toBe(398);
     const shifted = textBlockBBox({
       ...base,
       params: { ...base.params, offsetX: 50, offsetY: -20 },
@@ -77,13 +79,13 @@ describe("textBlockBBox (keim 2026-12-28)", () => {
     expect(shifted.minX).toBeCloseTo(bb.minX + 50);
     expect(shifted.minY).toBe(bb.minY - 20);
   });
-  it("frames horizontal lines from the rect left edge", () => {
+  it("frames horizontal lines around the balloon center", () => {
     const bb = textBlockBBox({
       ...base,
       params: { ...DEFAULT_TEXT_PARAMS, text: "あい\nう" },
     });
-    expect(bb.minX).toBe(400);
-    expect(bb.maxX).toBe(520);
+    expect(bb.minX).toBe(440);
+    expect(bb.maxX).toBe(560);
     expect(bb.minY).toBeCloseTo(350 - 84);
     expect(bb.maxY).toBeCloseTo(350 + 84);
   });
@@ -269,17 +271,17 @@ describe("per-lobe lettering + add balloon (keim 2026-12-28)", () => {
     const bare: DrawTextSpec = { ...base, extraBalloons: [
       { tail: null, rect: { minX: 0, minY: 0, maxX: 100, maxY: 100 } },
     ] };
-    expect(lobeParams(bare, 0)).toMatchObject({ text: "", fontSize: 32, offsetY: 10 });
+    expect(lobeParams(bare, 0)).toMatchObject({ text: "", fontSize: 32, offsetY: 0 });
   });
   it("textBlockBBox follows the lobe rect + offset", () => {
     const tb = textBlockBBox(multi, 0);
-    expect(tb.minY).toBe(400);
+    expect(tb.minY).toBe(493);
     expect((tb.minX + tb.maxX) / 2).toBeCloseTo(660, 6);
   });
   it("drag defines rect, sides at least 40px (tap generation deleted)", () => {
     const drag = balloonItemFromPress(base, { x: 100, y: 100 }, { x: 400, y: 500 });
     expect(drag.rect).toEqual({ minX: 100, minY: 100, maxX: 400, maxY: 500 });
-    expect(drag).toMatchObject({ text: "", offsetX: 0, offsetY: 40 });
+    expect(drag).toMatchObject({ text: "", offsetX: 0, offsetY: 0 });
     // A short side expands to 40px in the drag direction.
     const small = balloonItemFromPress(base, { x: 100, y: 100 }, { x: 130, y: 300 });
     expect(small.rect).toEqual({ minX: 100, minY: 100, maxX: 140, maxY: 300 });

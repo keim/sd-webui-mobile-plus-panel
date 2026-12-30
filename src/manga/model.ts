@@ -34,7 +34,6 @@
 // future version 1 is decided then. No code here converts
 // or repairs documents written by older specs.
 import {
-  balloonInitialOffsetY,
   DRAW_LAYER_MAX,
   textAnchorFromRect,
   textLayerBBox,
@@ -1088,10 +1087,10 @@ export function recordLastTextSettings(settings: LastTextSettings): void {
   saveLastTextSettings(store);
 }
 // Initial lettering for a newly created balloon: last-used
-// settings, with the text lowered 10% of the balloon
-// height (keim 2026-12-29).
+// settings, lettering at the default center difference
+// 0,0 (keim 2026-12-30; the former 10% lowering is gone).
 export function initialBalloonLettering(
-  rect: DrawBBox,
+  _rect: DrawBBox,
   text: string,
 ): { params: TextLayerParams; fill: string; outline: LayerOutlineEffect } {
   const last = lastBalloonSettings();
@@ -1103,7 +1102,7 @@ export function initialBalloonLettering(
       fontSize: last.fontSize,
       color: last.color,
       offsetX: 0,
-      offsetY: balloonInitialOffsetY(rect),
+      offsetY: 0,
     },
     fill: last.fill,
     outline: { ...last.outline },
@@ -1332,8 +1331,7 @@ export function expandStoredDocument(doc: MangaDocument): MangaDocument {
               tail: b.tail ?? null,
               text: b.text ?? "",
               offsetX: b.offsetX ?? 0,
-              offsetY:
-                b.offsetY ?? balloonInitialOffsetY(b.rect),
+              offsetY: b.offsetY ?? 0,
             })),
       extraTexts:
         variant === "text"
@@ -1455,10 +1453,7 @@ export function stripDerivableDocument(doc: MangaDocument): MangaDocument {
           if (!b.text) delete (b as Record<string, unknown>).text;
           if (!b.offsetX)
             delete (b as Record<string, unknown>).offsetX;
-          if (
-            b.offsetY == null ||
-            b.offsetY === balloonInitialOffsetY(b.rect)
-          )
+          if (!b.offsetY)
             delete (b as Record<string, unknown>).offsetY;
         }
       if (!layer.extraTexts?.length) delete l.extraTexts;

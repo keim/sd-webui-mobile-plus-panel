@@ -38,6 +38,9 @@ import {
   VERTEX_INWARD_HIT_PX,
   VERTEX_OUTWARD_HIT_PX,
   outwardCornerHit,
+  BALLOON_MOVE_HIT_PX,
+  TEXT_DRAG_POINT_BELOW_PX,
+  balloonMoveHit,
   DRAG_ARM_PX,
   SNAP_PX,
   ROT_HANDLE_DIST_PX,
@@ -95,7 +98,7 @@ import {
   snapGradientPoint,
   type GradientPoints,
 } from "../gradient";
-import { balloonItemFromPress, balloonLobeMoved, balloonLobeRemoved, balloonLobeResized, balloonLobes, lobeIndexAt, lobeParams, renderTextBitmap, tailFromDrag, textAnchorOf, textBitmapBBox, textItemIndexAt, textItemRemoved, normalizeTextSpec, textScaleDrag } from "../manga/textRender";
+import { balloonItemFromPress, balloonLobeMoved, balloonLobeRemoved, balloonLobeResized, balloonLobes, lobeIndexAt, lobeParams, renderTextBitmap, tailFromDrag, textAnchorOf, textBitmapBBox, textBlockBBox, textItemIndexAt, textItemRemoved, normalizeTextSpec, textScaleDrag } from "../manga/textRender";
 import { paintEffectLines } from "../manga/effectRender";
 import { paintGradient } from "../manga/gradientRender";
 import {
@@ -502,22 +505,17 @@ function switchDrawTool(next: "pen" | "line" | "eraser") {
     setDrawTool(next);
   }
 
-// Balloon-layer draw tool toggle (keim 2026-12-28):
-// フキダシ = each balloon moves / resizes on its own
-// (bbox-vertex drag, no rotation) + tap text edit,
-// テキスト = drag moves the lettering inside the balloon
-// and the dashed frame surrounds the text block,
+// Balloon-layer draw tool toggle (keim 2026-12-28;
+// テキスト tool deleted 2026-12-30): フキダシ = green-zone
+// drag moves the balloon, inside drag moves the
+// lettering, bbox-vertex drag resizes, tap edits text;
 // しっぽ = drag from inside the balloon adds a tail.
 // The layer move / scale / rotate operation is gone from
 // balloon draw (keim 2026-12-28); the layer tool keeps it.
 function toggleDrawBalloonTool() {
     setDrawBalloonEraser(false);
     setDrawBalloonTool(
-      drawBalloonTool === "balloon"
-        ? "text"
-        : drawBalloonTool === "text"
-          ? "tail"
-          : "balloon",
+      drawBalloonTool === "balloon" ? "tail" : "balloon",
     );
     renderDrawBBoxOverlay();
   }
@@ -2494,22 +2492,13 @@ function cancelCropRectDrag() {
 // a plain text layer's screen drag is the layer tool's
 // move / scale / rotate operation (tool / mode read
 // 伸縮回転); a balloon layer instead runs the フキダシ /
-// テキスト / しっぽ tools per lobe. Either way the
+// しっぽ tools per lobe (テキスト tool deleted
+// 2026-12-30). Either way the
 // current layer stays FIXED — a press never picks
 // another layer.
 const drawTextTransformActive = () =>
   drawOpen &&
   !!drawLayerDataRef.current.get(drawActiveLayerRef.current)?.text;
-
-// Balloon テキスト tool (keim 2026-12-28): only the balloon
-// variant toggles; a plain text layer keeps 伸縮回転.
-const balloonTextToolActive = () => {
-  if (!drawOpen || drawBalloonTool !== "text") return false;
-  const spec = drawLayerDataRef.current.get(
-    drawActiveLayerRef.current,
-  )?.text;
-  return !!spec && spec.variant !== "text";
-};
 
 // Balloon しっぽ tool (keim 2026-12-28): drag from inside
 // a balloon lobe adds / replaces that lobe's tail; a
@@ -2553,8 +2542,8 @@ function textSpecToCanvas(point: { x: number; y: number }) {
 }
 
 // Balloon vertex resize grab (keim trial 2026-12-29,
-// inward reach 0 since 2026-12-30): shared by the
-// フキダシ and テキスト tools. The hit zone reaches
+// inward reach 0 since 2026-12-30): フキダシ tool. The
+// hit zone reaches
 // VERTEX_OUTWARD_HIT_PX display px outward of the lobe
 // bbox corner and VERTEX_INWARD_HIT_PX (0) inward, so a
 // press inside the bbox never resizes. Topmost lobe
@@ -2588,6 +2577,35 @@ function balloonVertexAt(
     }
   }
   return best;
+}
+
+// Balloon move grab (keim 2026-12-30): the green zone
+// below the bottom edge, between the bottom vertex
+// zones. Topmost lobe first.
+function balloonMoveAt(
+  spec: DrawTextSpec,
+  point: { x: number; y: number; scale: number },
+): number | null {
+  const lobes = balloonLobes(spec);
+  for (let i = lobes.length - 1; i >= 0; i--) {
+    const r = lobes[i]!.rect;
+    const corners = [
+      { x: r.minX, y: r.minY },
+      { x: r.maxX, y: r.minY },
+      { x: r.maxX, y: r.maxY },
+      { x: r.minX, y: r.maxY },
+    ].map((c) => textSpecToCanvas(c));
+    if (corners.some((c) => !c)) continue;
+    if (
+      balloonMoveHit(
+        corners as LayerQuad,
+        point,
+        BALLOON_MOVE_HIT_PX * (point.scale || 1),
+      )
+    )
+      return i - 1;
+  }
+  return null;
 }
 
 function applyBalloonSpec(spec: DrawTextSpec) {
@@ -2746,23 +2764,20 @@ function onCropPointerDown(e: ReactPointerEvent<HTMLElement>) {
       if (drawTextTransformActive()) {
         cropTapRef.current = { pointerId: e.pointerId, point };
       }
-      // Balloon tools (keim 2026-12-28): the lobe under
-      // the press decides, and the layer move / scale /
-      // rotate operation never runs here. フキダシ tool:
-      // a bbox-vertex grab resizes that balloon (opposite
-      // vertex fixed, no rotation), a drag inside moves
-      // that balloon alone, a tap inside opens its text
-      // edit, and a drag outside every balloon adds a new
-      // one (tap generation deleted, keim 2026-12-28).
-      // 消しゴム mode: a tap inside deletes that balloon.
-      // テキスト tool: a drag starting inside
-      // a balloon moves that balloon's lettering, a tap
-      // inside opens its text edit, outside nothing
-      // happens. しっぽ tool: a drag starting inside a
-      // lobe adds its tail. The current layer stays fixed
-      // throughout. A balloon-none layer has no lobes:
-      // only the tap text edit remains (フキダシ / テキス
-      // ト tool), no drag operation.
+      // Balloon tools (keim 2026-12-28; テキスト tool
+      // deleted 2026-12-30): the lobe under the press
+      // decides, and the layer move / scale / rotate
+      // operation never runs here. フキダシ tool: a
+      // bbox-vertex grab resizes that balloon, the green
+      // zone below the bottom edge moves that balloon, a
+      // drag inside moves its lettering, a tap inside
+      // opens its text edit, and a drag outside every
+      // balloon adds a new one. 消しゴム mode: a tap
+      // inside deletes that balloon. しっぽ tool: a drag
+      // starting inside a lobe adds its tail. The current
+      // layer stays fixed throughout. A balloon-none
+      // layer has no lobes: only the tap text edit
+      // remains, no drag operation.
       const balloonSpec = drawLayerDataRef.current.get(
         drawActiveLayerRef.current,
       )?.text;
@@ -2786,45 +2801,6 @@ function onCropPointerDown(e: ReactPointerEvent<HTMLElement>) {
               startCanvas: { x: point.x, y: point.y },
               lobeIndex,
             };
-          }
-          return;
-        }
-        if (balloonTextToolActive()) {
-          cropTapRef.current = null;
-          // Vertex resize grab (keim trial 2026-12-29): the
-          // テキスト tool resizes a lobe from its bbox
-          // vertices too (outward-extended zone); inside
-          // drags still move the lettering.
-          if (startSpec && !activeLayerLocked()) {
-            const vertex = balloonVertexAt(balloonSpec, point);
-            if (vertex) {
-              setDrawBalloonLobeIndex(vertex.lobeIndex);
-              balloonLobeDragRef.current = {
-                pointerId: e.pointerId,
-                startCanvas: { x: point.x, y: point.y },
-                startSpec,
-                lobeIndex: vertex.lobeIndex,
-                mode: "resize",
-                corner: vertex.corner,
-                spec0: JSON.parse(JSON.stringify(balloonSpec)) as DrawTextSpec,
-                active: false,
-              };
-              renderDrawBBoxOverlay();
-              return;
-            }
-          }
-          if (lobeIndex != null && !activeLayerLocked()) {
-            setDrawBalloonLobeIndex(lobeIndex);
-            const params = lobeParams(balloonSpec, lobeIndex);
-            balloonTextDragRef.current = {
-              pointerId: e.pointerId,
-              start: { x: point.x, y: point.y },
-              lobeIndex,
-              offsetX0: params.offsetX ?? 0,
-              offsetY0: params.offsetY ?? 0,
-              active: false,
-            };
-            renderDrawBBoxOverlay();
           }
           return;
         }
@@ -2914,16 +2890,50 @@ function onCropPointerDown(e: ReactPointerEvent<HTMLElement>) {
             renderDrawBBoxOverlay();
             return;
           }
-          if (lobeIndex != null) {
-            setDrawBalloonLobeIndex(lobeIndex);
+          // Green move zone (keim 2026-12-30): below the
+          // bottom edge between the bottom red zones.
+          const moveLobe = balloonMoveAt(balloonSpec, point);
+          if (moveLobe != null) {
+            setDrawBalloonLobeIndex(moveLobe);
             balloonLobeDragRef.current = {
               pointerId: e.pointerId,
               startCanvas: { x: point.x, y: point.y },
               startSpec,
-              lobeIndex,
+              lobeIndex: moveLobe,
               mode: "move",
               corner: 0,
               spec0: JSON.parse(JSON.stringify(balloonSpec)) as DrawTextSpec,
+              active: false,
+            };
+            renderDrawBBoxOverlay();
+            return;
+          }
+          // Inside drag moves the lettering (keim
+          // 2026-12-30, formerly the テキスト tool). The
+          // drag point shifts to 20 display px below the
+          // text bbox while moving (finger countermeasure):
+          // shiftY is the extra canvas-y delta that puts
+          // the pointer there, applied gradually in move.
+          if (lobeIndex != null) {
+            setDrawBalloonLobeIndex(lobeIndex);
+            const params = lobeParams(balloonSpec, lobeIndex);
+            const tbb = textBlockBBox(balloonSpec, lobeIndex);
+            const bottomCanvas = Math.max(
+              ...[
+                { x: tbb.minX, y: tbb.maxY },
+                { x: tbb.maxX, y: tbb.maxY },
+              ].map((c) => textSpecToCanvas(c)?.y ?? point.y),
+            );
+            balloonTextDragRef.current = {
+              pointerId: e.pointerId,
+              start: { x: point.x, y: point.y },
+              lobeIndex,
+              offsetX0: params.offsetX ?? 0,
+              offsetY0: params.offsetY ?? 0,
+              shiftY:
+                point.y -
+                (bottomCanvas +
+                  TEXT_DRAG_POINT_BELOW_PX * (point.scale || 1)),
               active: false,
             };
             renderDrawBBoxOverlay();
@@ -3474,7 +3484,8 @@ function onCropPointerMove(e: ReactPointerEvent<HTMLElement>) {
       renderDrawBBoxOverlay();
       return;
     }
-    // Balloon テキスト tool drag: canvas delta -> spec
+    // Balloon lettering drag (inside the frame): canvas
+    // delta -> spec
     // offset delta through the inverse cutout rotation, so
     // the lettering follows the finger even when rotated.
     const btd = balloonTextDragRef.current;
@@ -3494,7 +3505,14 @@ function onCropPointerMove(e: ReactPointerEvent<HTMLElement>) {
       if (!spec) return;
       const m = data?.cutout?.affine;
       const dx = point.x - btd.start.x;
-      const dy = point.y - btd.start.y;
+      // Drag point shifts to 20 display px below the text
+      // bbox (keim 2026-12-30), eased in over the first
+      // 60 display px of movement so the text does not
+      // jump at drag start.
+      const movedDisplay =
+        Math.hypot(dx, point.y - btd.start.y) / (point.scale || 1);
+      const dy =
+        point.y - btd.start.y + btd.shiftY * Math.min(1, movedDisplay / 60);
       let odx = dx;
       let ody = dy;
       if (m) {
@@ -3698,18 +3716,15 @@ function onCropPointerUp(e: ReactPointerEvent<HTMLElement>) {
       return;
     }
     // Balloon フキダシ tool lobe drag settle: the move /
-    // resize is already live in the spec; a tap inside
-    // (move drag never armed) opens that balloon's text
-    // edit, a vertex tap does nothing.
+    // resize is already live in the spec; a tap does
+    // nothing here (inside tap edit is the lettering
+    // drag settle below).
     const lobeUp = balloonLobeDragRef.current;
     if (lobeUp && lobeUp.pointerId === e.pointerId) {
       balloonLobeDragRef.current = null;
       cropTapRef.current = null;
       release();
-      if (!lobeUp.active && lobeUp.mode === "move" && !activeLayerLocked()) {
-        setDrawBalloonLobeIndex(lobeUp.lobeIndex);
-        setDrawTextEditOpen(true);
-      }
+      void lobeUp;
       return;
     }
     // Balloon フキダシ tool add settle (keim 2026-12-28):
@@ -3749,7 +3764,7 @@ function onCropPointerUp(e: ReactPointerEvent<HTMLElement>) {
       }
       return;
     }
-    // Balloon テキスト tool drag settle: a tap (never
+    // Balloon lettering drag settle: a tap (never
     // armed) opens the text input, as in フキダシ mode.
     const btd = balloonTextDragRef.current;
     if (btd && btd.pointerId === e.pointerId) {
@@ -3870,8 +3885,8 @@ function onCropPointerUp(e: ReactPointerEvent<HTMLElement>) {
       if (drawTextTransformActive()) {
         // Balloon layer (keim 2026-12-28): a tap outside
         // every balloon never reaches here as an edit
-        // (フキダシ tool adds a balloon, テキスト/しっぽ
-        // do nothing); only an inside tap edits.
+        // (フキダシ tool adds a balloon, しっぽ does
+        // nothing); only an inside tap edits.
         const spec = drawLayerDataRef.current.get(
           drawActiveLayerRef.current,
         )?.text;

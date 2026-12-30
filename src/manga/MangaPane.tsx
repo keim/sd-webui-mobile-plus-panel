@@ -16,6 +16,13 @@ import {
   DRAG_HIT_HALF_PX,
   ROT_HANDLE_DIST_PX,
   SNAP_PX,
+  BALLOON_MOVE_HIT_PX,
+  TEXT_DRAG_POINT_BELOW_PX,
+  VERTEX_OUTWARD_HIT_PX,
+  VERTEX_INWARD_HIT_PX,
+  balloonMoveHit,
+  balloonMoveHitZone,
+  outwardCornerHitZone,
   affineApply,
   affineInvert,
   BALLOON_FONT_SIZE_STOPS,
@@ -103,6 +110,7 @@ import {
   outlineBandBitmap,
   renderTextBitmap,
   tailFromDrag,
+  textBlockBBox,
 } from "./textRender";
 import { paintEffectLines } from "./effectRender";
 import { paintGradient } from "./gradientRender";
@@ -627,19 +635,21 @@ export function MangaPane(props: {
     "split" | "image" | "balloon" | "json" | "save" | null
   >("split");
   // Balloon function (keim 2026-12-30, replacing the
-  // object-insertion tap placement): the operation panel
-  // is フキダシ / テキスト / しっぽ / 種類 / サイズ /
-  // モード. The first three are toggle tools, exactly one
-  // always selected, default フキダシ, like the balloon
-  // layer's draw tools. New balloon creation is フキダシ
-  // tool only: a drag on a panel creates a new balloon
-  // layer in the panel the pointer went down on.
+  // object-insertion tap placement; テキスト tool deleted
+  // later the same day): the operation panel is フキダシ /
+  // しっぽ / 種類 / サイズ / モード. The first two are
+  // toggle tools, exactly one always selected, default
+  // フキダシ, like the balloon layer's draw tools. New
+  // balloon creation is フキダシ tool only: a drag on a
+  // panel creates a new balloon layer in the panel the
+  // pointer went down on; the green zone below a balloon
+  // moves it and an inside drag moves its lettering.
   // 種類 / サイズ are the creation shape / font size and
   // also apply to the balloon layer last touched in this
   // function (judgment); モード is the eraser toggle,
   // like the draw panel.
   const [balloonTool, setBalloonTool] = useState<
-    "balloon" | "text" | "tail"
+    "balloon" | "tail"
   >("balloon");
   const [balloonEraser, setBalloonEraser] = useState(false);
   const [balloonShape, setBalloonShape] = useState<
@@ -678,6 +688,9 @@ export function MangaPane(props: {
     startSpec: { x: number; y: number } | null;
     origLayer: TextLayer | null;
     origPage: MangaPage;
+    // Page-y delta shifting the lettering drag point to
+    // 20 display px below the text bbox (keim 2026-12-30).
+    shiftY: number;
     armed: boolean;
   } | null>(null);
   // Live drag rect of a balloon creation, page coordinates.
@@ -1518,6 +1531,56 @@ export function MangaPane(props: {
     }
     return null;
   };
+  // A lobe rect as a page-space quad (layer affine maps
+  // rect-local to page; spec coords are rect-local +
+  // rect.min).
+  const lobePageQuad = (
+    layer: TextLayer,
+    rect: DrawBBox,
+  ): LayerQuad =>
+    [
+      { x: rect.minX, y: rect.minY },
+      { x: rect.maxX, y: rect.minY },
+      { x: rect.maxX, y: rect.maxY },
+      { x: rect.minX, y: rect.maxY },
+    ].map((c) =>
+      affineApply(
+        layer.affine,
+        c.x - layer.rect.minX,
+        c.y - layer.rect.minY,
+      ),
+    ) as LayerQuad;
+  // Green move zone hit (keim 2026-12-30): below the
+  // bottom edge between the bottom red zones, 40 display
+  // px deep. Topmost lobe first.
+  const balloonMoveHitAt = (pt: { x: number; y: number }) => {
+    if (!page) return null;
+    const tol = BALLOON_MOVE_HIT_PX / Math.max(displayScale(), 0.01);
+    const ordered = paintOrderPanels(page);
+    for (let i = ordered.length - 1; i >= 0; i--) {
+      const panel = ordered[i] as PanelGroup;
+      if (panel.frame.style === "none") continue;
+      for (let j = panel.layers.length - 1; j >= 0; j--) {
+        const layer = panel.layers[j] as Layer;
+        if (
+          layer.kind !== "text" ||
+          (layer.variant ?? "balloon") !== "balloon" ||
+          !layer.balloon ||
+          !layer.visible ||
+          layer.locked
+        )
+          continue;
+        const lobes = balloonLobes(balloonSpecOf(layer));
+        for (let k = lobes.length - 1; k >= 0; k--) {
+          if (balloonMoveHit(lobePageQuad(layer, lobes[k]!.rect), pt, tol)) {
+            const specPt = specPointOf(layer, pt);
+            if (specPt) return { panel, layer, lobeIndex: k - 1, specPt };
+          }
+        }
+      }
+    }
+    return null;
+  };
   // Write a modified spec back into its layer / panel.
   const applyBalloonSpec = (
     panelId: string,
@@ -1679,6 +1742,7 @@ export function MangaPane(props: {
         startClientY: e.clientY,
         startPage: pt,
         origPage: page,
+        shiftY: 0,
         armed: false,
       };
       if (balloonEraser) {
@@ -1689,11 +1753,29 @@ export function MangaPane(props: {
           startSpec: hit.specPt, origLayer: hit.layer,
         };
       } else if (balloonTool === "balloon") {
-        if (hit) {
+        // Green zone moves the balloon; inside drag moves
+        // the lettering (keim 2026-12-30).
+        const moveHit = balloonMoveHitAt(pt);
+        if (moveHit) {
           balloonDragRef.current = {
-            ...base, kind: "move", panelId: hit.panel.id,
+            ...base, kind: "move", panelId: moveHit.panel.id,
+            layerId: moveHit.layer.id, lobeIndex: moveHit.lobeIndex,
+            startSpec: moveHit.specPt, origLayer: moveHit.layer,
+          };
+        } else if (hit) {
+          const tbb = textBlockBBox(
+            balloonSpecOf(hit.layer), hit.lobeIndex);
+          const bottom = Math.max(
+            ...lobePageQuad(hit.layer, tbb).map((c) => c.y));
+          balloonDragRef.current = {
+            ...base, kind: "text", panelId: hit.panel.id,
             layerId: hit.layer.id, lobeIndex: hit.lobeIndex,
             startSpec: hit.specPt, origLayer: hit.layer,
+            shiftY:
+              pt.y -
+              (bottom +
+                TEXT_DRAG_POINT_BELOW_PX /
+                  Math.max(displayScale(), 0.01)),
           };
         } else {
           const panel = panelAtPoint(page, pt.x, pt.y);
@@ -1707,13 +1789,6 @@ export function MangaPane(props: {
             startSpec: null, origLayer: null,
           };
         }
-      } else if (balloonTool === "text") {
-        if (!hit) return;
-        balloonDragRef.current = {
-          ...base, kind: "text", panelId: hit.panel.id,
-          layerId: hit.layer.id, lobeIndex: hit.lobeIndex,
-          startSpec: hit.specPt, origLayer: hit.layer,
-        };
       } else {
         const tip = balloonTipAt(pt);
         const target = tip ?? hit;
@@ -1934,8 +2009,27 @@ export function MangaPane(props: {
                 next = balloonLobeMoved(
                   spec, balloonDrag.lobeIndex, dx, dy);
               } else if (balloonDrag.kind === "text" && lobe) {
-                const offsetX = lobe.offsetX + dx;
-                const offsetY = lobe.offsetY + dy;
+                // Drag point shifts to 20 display px below
+                // the text bbox (keim 2026-12-30), eased in
+                // over the first 60 display px. shiftY is a
+                // page-y delta; convert through the inverse
+                // layer affine linear part into spec delta.
+                const movedDisplay = Math.hypot(
+                  e.clientX - balloonDrag.startClientX,
+                  e.clientY - balloonDrag.startClientY,
+                );
+                const shiftPageY =
+                  balloonDrag.shiftY *
+                  Math.min(1, movedDisplay / 60);
+                const inv = affineInvert(orig.affine);
+                const shiftSpec = inv
+                  ? {
+                      x: inv.c * shiftPageY,
+                      y: inv.d * shiftPageY,
+                    }
+                  : { x: 0, y: shiftPageY };
+                const offsetX = Math.round(lobe.offsetX + dx + shiftSpec.x);
+                const offsetY = Math.round(lobe.offsetY + dy + shiftSpec.y);
                 next =
                   balloonDrag.lobeIndex < 0
                     ? {
@@ -2185,8 +2279,8 @@ export function MangaPane(props: {
       if (e.type === "pointercancel") {
         if (balloonDrag.armed) updatePage(balloonDrag.origPage);
       } else if (!balloonDrag.armed) {
-        // Tap: eraser deletes the lobe; フキダシ / テキスト
-        // tool opens that balloon's text input. A create
+        // Tap: eraser deletes the lobe; フキダシ tool
+        // inside tap opens that balloon's text input. A create
         // tap adds nothing (drag-only generation).
         if (balloonDrag.layerId && balloonDrag.origLayer && page) {
           if (balloonEraser) {
@@ -2766,6 +2860,72 @@ export function MangaPane(props: {
                 pointerEvents="none"
               />
             )}
+            {/* Balloon hit zones (keim 2026-12-30): red
+                vertex zones + the green move zone below
+                the bottom edge, in the フキダシ tool. */}
+            {tool === "balloon" &&
+              balloonTool === "balloon" &&
+              !balloonEraser &&
+              paintOrderPanels(page).flatMap((panel) =>
+                panel.frame.style === "none"
+                  ? []
+                  : panel.layers.flatMap((layer) =>
+                      layer.kind === "text" &&
+                      (layer.variant ?? "balloon") === "balloon" &&
+                      layer.balloon &&
+                      layer.visible &&
+                      !layer.locked
+                        ? balloonLobes(balloonSpecOf(layer)).map(
+                            (lobe, li) => {
+                              const quad = lobePageQuad(layer, lobe.rect);
+                              const tol =
+                                VERTEX_OUTWARD_HIT_PX /
+                                Math.max(scale, 0.01);
+                              const ptsOf = (pts: { x: number; y: number }[]) =>
+                                pts.map((c) => `${c.x},${c.y}`).join(" ");
+                              return (
+                                <g
+                                  key={`${layer.id}-${li}`}
+                                  pointerEvents="none"
+                                >
+                                  {[0, 1, 2, 3].map((corner) => (
+                                    <polygon
+                                      key={corner}
+                                      data-manga-balloon-vertex-zone="true"
+                                      points={ptsOf(
+                                        outwardCornerHitZone(
+                                          quad,
+                                          corner,
+                                          tol,
+                                          VERTEX_INWARD_HIT_PX /
+                                            Math.max(scale, 0.01),
+                                        ),
+                                      )}
+                                      fill="rgba(220,38,38,0.18)"
+                                      stroke="rgba(220,38,38,0.9)"
+                                      strokeWidth={1 / Math.max(scale, 0.01)}
+                                    />
+                                  ))}
+                                  <polygon
+                                    data-manga-balloon-move-zone="true"
+                                    points={ptsOf(
+                                      balloonMoveHitZone(
+                                        quad,
+                                        BALLOON_MOVE_HIT_PX /
+                                          Math.max(scale, 0.01),
+                                      ),
+                                    )}
+                                    fill="rgba(22,163,74,0.18)"
+                                    stroke="rgba(22,163,74,0.9)"
+                                    strokeWidth={1 / Math.max(scale, 0.01)}
+                                  />
+                                </g>
+                              );
+                            },
+                          )
+                        : [],
+                    ),
+              )}
             {page.pageLayers.map((layer) =>
               layer.kind === "text" && layer.visible ? (
                 <text
@@ -3415,9 +3575,9 @@ export function MangaPane(props: {
             style={{ bottom: "4.25rem" }}
           >
             {/* Balloon function (keim 2026-12-30): operation
-                panel フキダシ / テキスト / しっぽ / 種類 /
-                サイズ / モード. The first three are toggle
-                tools (exactly one selected, default
+                panel フキダシ / しっぽ / 種類 / サイズ /
+                モード (テキスト deleted). The first two are
+                toggle tools (exactly one selected, default
                 フキダシ); new creation is フキダシ tool
                 only, by dragging on a panel. 種類 / サイズ
                 are the creation shape / font size (also
@@ -3527,12 +3687,11 @@ export function MangaPane(props: {
             )}
             <div
               className="grid"
-              style={{ gridTemplateColumns: "repeat(6, minmax(0, 1fr))" }}
+              style={{ gridTemplateColumns: "repeat(5, minmax(0, 1fr))" }}
             >
               {(
                 [
                   ["balloon", "フキダシ", "M4 4h16v12H9l-5 4z"],
-                  ["text", "テキスト", "M5 5h14M12 5v14"],
                   ["tail", "しっぽ", "M4 4h13v10H9l-5 5zM17 14l4 6"],
                 ] as const
               ).map(([key, label, d]) => (
@@ -3616,7 +3775,7 @@ export function MangaPane(props: {
                 <span className="text-xs">
                   {balloonEraser
                     ? "消しゴム"
-                    : { balloon: "フキダシ", text: "テキスト", tail: "しっぽ" }[
+                    : { balloon: "フキダシ", tail: "しっぽ" }[
                         balloonTool
                       ]}
                 </span>

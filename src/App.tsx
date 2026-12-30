@@ -46,6 +46,8 @@ import {
   VERTEX_OUTWARD_HIT_PX,
   VERTEX_INWARD_HIT_PX,
   outwardCornerHitZone,
+  BALLOON_MOVE_HIT_PX,
+  balloonMoveHitZone,
   affineCompose,
   affineInvert,
   affineApply,
@@ -6083,10 +6085,9 @@ export function App() {
       drawActiveLayerRef.current,
     );
     // Balloon draw (keim 2026-12-28): the dashed frame is
-    // never the whole layer. テキスト tool frames the
-    // lettering block; フキダシ / しっぽ tool frames each
-    // balloon's bbox (the overlay draws every lobe; this
-    // returns the last-touched one). A balloon-none layer
+    // never the whole layer. フキダシ / しっぽ tool frames
+    // each balloon's bbox (the overlay draws every lobe;
+    // this returns the last-touched one). A balloon-none layer
     // frames its lettering block, and nothing in the
     // しっぽ tool. Spec points reach canvas space through
     // the cutout affine over bitmap-local coordinates.
@@ -6105,7 +6106,7 @@ export function App() {
         toCanvas(r.maxX, r.maxY),
         toCanvas(r.minX, r.maxY),
       ];
-      if (data.text.variant === "text" || tool === "text" || !data.text.balloon) {
+      if (data.text.variant === "text" || !data.text.balloon) {
         return rectQuad(
           textBlockBBox(
             data.text,
@@ -6188,11 +6189,11 @@ export function App() {
     ctx.clearRect(0, 0, aw, ah);
     const quad = activeLayerFrameQuad();
     if (!quad || disp.width <= 0) return;
-    // Balloon フキダシ / テキスト / しっぽ tool: every
-    // lobe's bbox is dashed (keim 2026-12-28; テキスト
-    // tool joined 2026-12-29 when its vertex resize grab
-    // was added), not just the last-touched. The テキスト
-    // tool also keeps the lettering-block frame.
+    // Balloon フキダシ / しっぽ tool: every lobe's bbox
+    // is dashed (keim 2026-12-28), not just the
+    // last-touched. The フキダシ tool also frames the
+    // last-touched lobe's lettering block (inside drag
+    // moves it, keim 2026-12-30).
     const balloonData = drawLayerDataRef.current.get(
       drawActiveLayerRef.current,
     );
@@ -6229,8 +6230,29 @@ export function App() {
           })()
         : null;
     const quads = balloonDrawQuads
-      ? balloonData?.text?.variant !== "text" && balloonTool === "text"
-        ? [...balloonDrawQuads, quad]
+      ? balloonData?.text?.variant !== "text" &&
+        balloonData?.text?.balloon &&
+        balloonTool === "balloon"
+        ? [
+            ...balloonDrawQuads,
+            (() => {
+              const spec = balloonData.text!;
+              const bb = textBitmapBBox(spec);
+              const m = balloonData.cutout!.affine;
+              const tbb = textBlockBBox(
+                spec,
+                useProcessStore.getState().drawBalloonLobeIndex,
+              );
+              const toC = (x: number, y: number) =>
+                affineApply(m, x - bb.minX, y - bb.minY);
+              return [
+                toC(tbb.minX, tbb.minY),
+                toC(tbb.maxX, tbb.minY),
+                toC(tbb.maxX, tbb.maxY),
+                toC(tbb.minX, tbb.maxY),
+              ] as LayerQuad;
+            })(),
+          ]
         : balloonDrawQuads
       : [quad];
     const aRect = area.getBoundingClientRect();
@@ -6277,12 +6299,11 @@ export function App() {
     };
     // Corner squares: layer frame corners, plain-text
     // transform corners, lettering-block corners, and —
-    // in the balloon フキダシ / テキスト tools — every
-    // lobe's bbox vertices (the resize grabs). The しっぽ
-    // tool shows
+    // in the balloon フキダシ tool — every lobe's bbox
+    // vertices (the resize grabs). The しっぽ tool shows
     // no vertex squares, only a square at each tail tip.
     // Hit-zone rectangles (keim 2026-12-30): in the
-    // フキダシ / テキスト tools each lobe vertex's
+    // フキダシ tool each lobe vertex's
     // actual hit area (40 display px outward, 0 inward)
     // is drawn as the drag-point rectangle itself, so
     // the grabbable area is visible. Screen-space quad
@@ -6314,6 +6335,32 @@ export function App() {
           ctx.fill();
           ctx.stroke();
         }
+      }
+    }
+    // Green move zone (keim 2026-12-30): below each
+    // lobe's bottom edge, between the bottom red zones,
+    // the balloon-move grab area.
+    if (
+      balloonDrawQuads &&
+      balloonData?.text?.variant !== "text" &&
+      balloonData?.text?.balloon &&
+      balloonTool === "balloon" &&
+      !drawEraserMode
+    ) {
+      ctx.fillStyle = "rgba(22, 163, 74, 0.18)";
+      ctx.strokeStyle = "rgba(22, 163, 74, 0.9)";
+      ctx.lineWidth = 1;
+      for (const q of balloonDrawQuads) {
+        const pts = q.map(toScreen) as LayerQuad;
+        const zone = balloonMoveHitZone(pts, BALLOON_MOVE_HIT_PX);
+        ctx.beginPath();
+        zone.forEach((pt, j) => {
+          if (j === 0) ctx.moveTo(pt.x, pt.y);
+          else ctx.lineTo(pt.x, pt.y);
+        });
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
       }
     }
     const balloonTailTool = !!balloonDrawQuads && balloonTool === "tail";

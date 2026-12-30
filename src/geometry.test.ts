@@ -28,6 +28,9 @@ import {
   DEFAULT_IMAGE_SPEC,
   outwardCornerHit,
   outwardCornerHitZone,
+  balloonMoveHit,
+  balloonMoveHitZone,
+  BALLOON_MOVE_HIT_PX,
   VERTEX_OUTWARD_HIT_PX,
   VERTEX_INWARD_HIT_PX,
 } from "./geometry";
@@ -255,5 +258,26 @@ describe("outward vertex hit (keim trial 2026-12-29, inward 0 since 2026-12-30)"
     const c = rq[2] as { x: number; y: number };
     const out = { x: c.x + (c.x - 200) * 0.2, y: c.y + (c.y - 180) * 0.2 };
     expect(outwardCornerHit(rq, out, 40, 0)?.corner).toBe(2);
+  });
+});
+
+describe("balloon move green zone (keim 2026-12-30)", () => {
+  const q = quadFromBBox({ minX: 100, minY: 100, maxX: 300, maxY: 260 });
+  it("is the 40px strip below the bottom edge, between the red zones", () => {
+    expect(BALLOON_MOVE_HIT_PX).toBe(40);
+    expect(balloonMoveHit(q, { x: 200, y: 261 }, 40)).toBe(true);
+    expect(balloonMoveHit(q, { x: 200, y: 300 }, 40)).toBe(true);
+    expect(balloonMoveHit(q, { x: 100, y: 280 }, 40)).toBe(true);
+    expect(balloonMoveHit(q, { x: 300, y: 280 }, 40)).toBe(true);
+    // Inside, beyond 40, and in the red corner zones miss.
+    expect(balloonMoveHit(q, { x: 200, y: 259 }, 40)).toBe(false);
+    expect(balloonMoveHit(q, { x: 200, y: 301 }, 40)).toBe(false);
+    expect(balloonMoveHit(q, { x: 99, y: 280 }, 40)).toBe(false);
+    expect(balloonMoveHit(q, { x: 301, y: 280 }, 40)).toBe(false);
+    const zone = balloonMoveHitZone(q, 40);
+    expect(Math.min(...zone.map((p) => p.x))).toBe(100);
+    expect(Math.max(...zone.map((p) => p.x))).toBe(300);
+    expect(Math.min(...zone.map((p) => p.y))).toBe(260);
+    expect(Math.max(...zone.map((p) => p.y))).toBe(300);
   });
 });

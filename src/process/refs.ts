@@ -126,8 +126,9 @@ export const cropTapRef: { current: {
 export const cropDragRef: { current: CropDragState | null } = {
   current: null,
 };
-// Balloon draw テキスト tool drag (keim 2026-12-28): moves
-// the lettering offset inside the balloon.
+// Balloon lettering drag (keim 2026-12-28; inside-frame
+// drag since the テキスト tool deletion 2026-12-30):
+// moves the lettering center-difference offset.
 export const balloonTextDragRef: { current: {
     pointerId: number;
     start: { x: number; y: number };
@@ -137,6 +138,9 @@ export const balloonTextDragRef: { current: {
     lobeIndex: number;
     offsetX0: number;
     offsetY0: number;
+    // Extra canvas-y delta shifting the drag point to
+    // 20 display px below the text bbox (keim 2026-12-30).
+    shiftY: number;
     active: boolean;
   } | null } = {
   current: null,
@@ -186,10 +190,10 @@ export const balloonEraseTapRef: { current: {
   current: null,
 };
 // Balloon draw フキダシ tool lobe drag (keim 2026-12-28):
-// inside a lobe moves that lobe alone; a bbox-vertex grab
-// resizes it (opposite vertex fixed, no rotation). spec0
-// restores on cancel / pinch. A tap (never armed) on a
-// move drag opens that lobe's text edit.
+// the green zone below the bottom edge moves that lobe
+// alone (keim 2026-12-30); a bbox-vertex grab resizes it
+// (opposite vertex fixed, no rotation). spec0 restores
+// on cancel / pinch.
 export const balloonLobeDragRef: { current: {
     pointerId: number;
     startCanvas: { x: number; y: number };

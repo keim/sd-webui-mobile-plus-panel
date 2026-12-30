@@ -51,9 +51,10 @@ export type TextLayerParams = {
   // parameter; rendering is always left (vertical: top).
   color: string;
   fontFamily: string;
-  // 文字位置 (keim 2026-12-28): lettering offset in page px
-  // relative to its default position inside the balloon
-  // rect. Absent / 0 = default position (omitted stored).
+  // 文字位置 (keim 2026-12-30): lettering position as the
+  // difference between the text bbox center and the
+  // balloon bbox center, in page px. Default 0,0 (centers
+  // coincide; absent / 0 omitted stored).
   offsetX?: number;
   offsetY?: number;
   lineHeight: number;
@@ -65,12 +66,6 @@ export type TextLayerParams = {
 // base midpoint +/- perpendicular half the base length.
 // A preset / imported tail has no base: rendering derives
 // the base from the balloon center as before.
-// Balloon lettering initial position (keim 2026-12-29):
-// the text starts 10% of the balloon's vertical size
-// below its default position.
-export function balloonInitialOffsetY(rect: DrawBBox): number {
-  return Math.round((rect.maxY - rect.minY) * 0.1);
-}
 export type BalloonTail = {
   x: number;
   y: number;
@@ -679,7 +674,7 @@ export const DRAG_ARM_PX = 12;
 // Rotation handle distance: beyond the top midpoint
 // handle's hit zone plus its own, with margin.
 export const ROT_HANDLE_DIST_PX = DRAG_HIT_HALF_PX * 2 + 8;
-// Balloon フキダシ / テキスト tool vertex resize hit zone
+// Balloon フキダシ tool vertex resize hit zone
 // (keim trial 2026-12-29, inward reach removed
 // 2026-12-30): from the vertex the zone reaches 40
 // display px OUTWARD of the bbox and 0px inward — at
@@ -765,6 +760,54 @@ export function outwardCornerHitZone(
     at(tolIn, tolIn),
     at(-tolOut, tolIn),
   ];
+}
+
+// Balloon move drag zone (keim 2026-12-30): below the
+// bottom edge, in the 40 display px strip between the
+// two bottom vertex (red) hit zones, a green zone is
+// the balloon-move grab area — the finger stays below
+// the balloon instead of covering it. The zone spans
+// the bottom edge exactly (BL..BR) and reaches tolOut
+// outward of it.
+export const BALLOON_MOVE_HIT_PX = 40;
+// While lettering moves (keim 2026-12-30), the drag
+// point is shifted to 20 display px below the text
+// bbox, so the finger does not cover the text.
+export const TEXT_DRAG_POINT_BELOW_PX = 20;
+export function balloonMoveHitZone(
+  quad: LayerQuad,
+  tolOut: number,
+): QuadPoint[] {
+  const bl = quad[3] as QuadPoint;
+  const br = quad[2] as QuadPoint;
+  const ex = br.x - bl.x;
+  const ey = br.y - bl.y;
+  const len = Math.hypot(ex, ey) || 1;
+  // Outward of the bottom edge (away from the interior).
+  const ox = (-ey / len) * tolOut;
+  const oy = (ex / len) * tolOut;
+  return [
+    { x: bl.x, y: bl.y },
+    { x: br.x, y: br.y },
+    { x: br.x + ox, y: br.y + oy },
+    { x: bl.x + ox, y: bl.y + oy },
+  ];
+}
+export function balloonMoveHit(
+  quad: LayerQuad,
+  point: QuadPoint,
+  tolOut: number,
+): boolean {
+  const bl = quad[3] as QuadPoint;
+  const br = quad[2] as QuadPoint;
+  const ex = br.x - bl.x;
+  const ey = br.y - bl.y;
+  const len = Math.hypot(ex, ey);
+  if (len <= 0) return false;
+  const rel = { x: point.x - bl.x, y: point.y - bl.y };
+  const along = (rel.x * ex + rel.y * ey) / len;
+  const out = (rel.x * -ey + rel.y * ex) / len;
+  return along >= 0 && along <= len && out >= 0 && out <= tolOut;
 }
 
 export function affineIdentity(): AffineMatrix {

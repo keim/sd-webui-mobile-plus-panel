@@ -538,8 +538,8 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
         : activeGradient
           ? "fill"
           : "normal";
-  // Balloon draw tool toggle (keim 2026-12-28): フキダシ /
-  // テキスト / しっぽ. A plain text layer keeps 伸縮回転.
+  // Balloon draw tool toggle (keim 2026-12-28; テキスト
+  // deleted 2026-12-30): フキダシ / しっぽ.
   const isBalloonLayer = layerKind === "balloon";
   // Lobe lettering target (keim 2026-12-28): the text
   // edit popup and the draw 文字サイズ slider act on the
@@ -2198,11 +2198,9 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                     <span className="text-[0.625rem] font-semibold leading-none">ツール</span>
                     <span className="text-[0.6rem] font-semibold leading-tight">
                       {isBalloonLayer
-                        ? drawBalloonTool === "text"
-                          ? "テキスト"
-                          : drawBalloonTool === "tail"
-                            ? "しっぽ"
-                            : "フキダシ"
+                        ? drawBalloonTool === "tail"
+                          ? "しっぽ"
+                          : "フキダシ"
                         : activeText
                           ? "テキスト"
                           : activeStamp
@@ -2305,11 +2303,9 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                       {isBalloonLayer
                         ? drawBalloonEraser
                           ? "消しゴム"
-                          : drawBalloonTool === "text"
-                            ? "テキスト"
-                            : drawBalloonTool === "tail"
-                              ? "しっぽ"
-                              : "フキダシ"
+                          : drawBalloonTool === "tail"
+                            ? "しっぽ"
+                            : "フキダシ"
                         : activeText
                           ? drawBalloonEraser
                             ? "消しゴム"
