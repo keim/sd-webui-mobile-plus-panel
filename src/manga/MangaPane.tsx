@@ -18,6 +18,7 @@ import {
   SNAP_PX,
   BALLOON_MOVE_HIT_PX,
   TEXT_DRAG_POINT_BELOW_PX,
+  snapLetteringOffset,
   VERTEX_OUTWARD_HIT_PX,
   VERTEX_INWARD_HIT_PX,
   balloonMoveHit,
@@ -2009,18 +2010,14 @@ export function MangaPane(props: {
                 next = balloonLobeMoved(
                   spec, balloonDrag.lobeIndex, dx, dy);
               } else if (balloonDrag.kind === "text" && lobe) {
-                // Drag point shifts to 20 display px below
-                // the text bbox (keim 2026-12-30), eased in
-                // over the first 60 display px. shiftY is a
-                // page-y delta; convert through the inverse
-                // layer affine linear part into spec delta.
-                const movedDisplay = Math.hypot(
-                  e.clientX - balloonDrag.startClientX,
-                  e.clientY - balloonDrag.startClientY,
-                );
-                const shiftPageY =
-                  balloonDrag.shiftY *
-                  Math.min(1, movedDisplay / 60);
+                // Drag point is always 20 display px below
+                // the text bbox bottom edge, wherever the
+                // drag started (keim 2026-12-30): the full
+                // shift applies as soon as the drag arms.
+                // shiftY is a page-y delta; convert through
+                // the inverse layer affine linear part into
+                // spec delta.
+                const shiftPageY = balloonDrag.shiftY;
                 const inv = affineInvert(orig.affine);
                 const shiftSpec = inv
                   ? {
@@ -2028,8 +2025,14 @@ export function MangaPane(props: {
                       y: inv.d * shiftPageY,
                     }
                   : { x: 0, y: shiftPageY };
-                const offsetX = Math.round(lobe.offsetX + dx + shiftSpec.x);
-                const offsetY = Math.round(lobe.offsetY + dy + shiftSpec.y);
+                // Snap the relative position to 0,0 within
+                // the common SNAP_PX display range
+                // (keim 2026-12-30).
+                const { offsetX, offsetY } = snapLetteringOffset(
+                  Math.round(lobe.offsetX + dx + shiftSpec.x),
+                  Math.round(lobe.offsetY + dy + shiftSpec.y),
+                  SNAP_PX / Math.max(displayScale(), 0.01),
+                );
                 next =
                   balloonDrag.lobeIndex < 0
                     ? {

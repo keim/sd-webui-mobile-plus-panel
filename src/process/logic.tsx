@@ -40,6 +40,7 @@ import {
   outwardCornerHit,
   BALLOON_MOVE_HIT_PX,
   TEXT_DRAG_POINT_BELOW_PX,
+  snapLetteringOffset,
   balloonMoveHit,
   DRAG_ARM_PX,
   SNAP_PX,
@@ -2913,7 +2914,7 @@ function onCropPointerDown(e: ReactPointerEvent<HTMLElement>) {
           // drag point shifts to 20 display px below the
           // text bbox while moving (finger countermeasure):
           // shiftY is the extra canvas-y delta that puts
-          // the pointer there, applied gradually in move.
+          // the pointer there, applied in full in move.
           if (lobeIndex != null) {
             setDrawBalloonLobeIndex(lobeIndex);
             const params = lobeParams(balloonSpec, lobeIndex);
@@ -3505,14 +3506,11 @@ function onCropPointerMove(e: ReactPointerEvent<HTMLElement>) {
       if (!spec) return;
       const m = data?.cutout?.affine;
       const dx = point.x - btd.start.x;
-      // Drag point shifts to 20 display px below the text
-      // bbox (keim 2026-12-30), eased in over the first
-      // 60 display px of movement so the text does not
-      // jump at drag start.
-      const movedDisplay =
-        Math.hypot(dx, point.y - btd.start.y) / (point.scale || 1);
-      const dy =
-        point.y - btd.start.y + btd.shiftY * Math.min(1, movedDisplay / 60);
+      // Drag point is always 20 display px below the text
+      // bbox bottom edge, wherever the drag started
+      // (keim 2026-12-30): the full shift applies as soon
+      // as the drag arms, with no easing toward it.
+      const dy = point.y - btd.start.y + btd.shiftY;
       let odx = dx;
       let ody = dy;
       if (m) {
@@ -3520,10 +3518,16 @@ function onCropPointerMove(e: ReactPointerEvent<HTMLElement>) {
         odx = (m.d * dx - m.c * dy) / det;
         ody = (-m.b * dx + m.a * dy) / det;
       }
+      // Snap the relative position to 0,0 within the
+      // common SNAP_PX display range (keim 2026-12-30).
+      const snapped = snapLetteringOffset(
+        Math.round(btd.offsetX0 + odx),
+        Math.round(btd.offsetY0 + ody),
+        SNAP_PX * (point.scale || 1),
+      );
       updateLobeParams(btd.lobeIndex, {
         ...lobeParams(spec, btd.lobeIndex),
-        offsetX: Math.round(btd.offsetX0 + odx),
-        offsetY: Math.round(btd.offsetY0 + ody),
+        ...snapped,
       });
       renderDrawBBoxOverlay();
       return;

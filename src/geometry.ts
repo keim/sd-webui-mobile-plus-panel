@@ -774,6 +774,20 @@ export const BALLOON_MOVE_HIT_PX = 40;
 // point is shifted to 20 display px below the text
 // bbox, so the finger does not cover the text.
 export const TEXT_DRAG_POINT_BELOW_PX = 20;
+// Lettering offset snap (keim 2026-12-30): while dragging
+// balloon lettering, the relative position (center
+// difference) snaps to 0,0 within the common SNAP_PX
+// display range (converted to spec units by the caller).
+export function snapLetteringOffset(
+  offsetX: number,
+  offsetY: number,
+  snapSpec: number,
+): { offsetX: number; offsetY: number } {
+  return {
+    offsetX: Math.abs(offsetX) <= snapSpec ? 0 : offsetX,
+    offsetY: Math.abs(offsetY) <= snapSpec ? 0 : offsetY,
+  };
+}
 export function balloonMoveHitZone(
   quad: LayerQuad,
   tolOut: number,

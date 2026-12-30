@@ -28,6 +28,7 @@ import {
   DEFAULT_IMAGE_SPEC,
   outwardCornerHit,
   outwardCornerHitZone,
+  snapLetteringOffset,
   balloonMoveHit,
   balloonMoveHitZone,
   BALLOON_MOVE_HIT_PX,
@@ -279,5 +280,14 @@ describe("balloon move green zone (keim 2026-12-30)", () => {
     expect(Math.max(...zone.map((p) => p.x))).toBe(300);
     expect(Math.min(...zone.map((p) => p.y))).toBe(260);
     expect(Math.max(...zone.map((p) => p.y))).toBe(300);
+  });
+});
+
+describe("lettering offset snap to 0,0 (keim 2026-12-30)", () => {
+  it("snaps each axis within the range, keeps outside", () => {
+    expect(snapLetteringOffset(0, 0, 12)).toEqual({ offsetX: 0, offsetY: 0 });
+    expect(snapLetteringOffset(12, -12, 12)).toEqual({ offsetX: 0, offsetY: 0 });
+    expect(snapLetteringOffset(13, -5, 12)).toEqual({ offsetX: 13, offsetY: 0 });
+    expect(snapLetteringOffset(-40, 40, 12)).toEqual({ offsetX: -40, offsetY: 40 });
   });
 });
