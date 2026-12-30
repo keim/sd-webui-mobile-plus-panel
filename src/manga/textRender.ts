@@ -11,6 +11,7 @@
 // plain text layer it is the glyph border.
 import {
   affineApply,
+  newBalloonSeed,
   textAnchorFromRect,
   textBlockBBoxOf,
   textLayerBBox,
@@ -43,6 +44,7 @@ export function balloonLobes(spec: DrawTextSpec): BalloonLobe[] {
   return [
     {
       ...shared,
+      seed: spec.balloon.seed,
       tail: spec.balloon.tail,
       rect: spec.rect,
       text: spec.params.text,
@@ -51,6 +53,7 @@ export function balloonLobes(spec: DrawTextSpec): BalloonLobe[] {
     },
     ...(spec.extraBalloons ?? []).map((b) => ({
       ...shared,
+      seed: b.seed,
       tail: b.tail,
       rect: b.rect,
       text: b.text ?? "",
@@ -192,7 +195,7 @@ import {
 
 // Bitmap extent in page coordinates: the layer rect itself
 // (the balloon fills it; there is no padding), extended for
-// the cloud/jagged overshoot, the tail tip, and a text block
+// the spike/cloud/uneasy overshoot, the tail tip, and a
 // larger than the rect (font size is absolute, so shrinking
 // the balloon can make the text overflow it).
 export function textBitmapBBox(spec: DrawTextSpec): DrawBBox {
@@ -220,10 +223,7 @@ export function textBitmapBBox(spec: DrawTextSpec): DrawBBox {
   const r = spec.rect;
   const rx = (r.maxX - r.minX) / 2;
   const ry = (r.maxY - r.minY) / 2;
-  const over =
-    spec.balloon && (spec.balloon.shape === "cloud" || spec.balloon.shape === "jagged")
-      ? 0.14
-      : 0;
+  const over = spec.balloon ? balloonOvershoot(spec.balloon.shape) : 0;
   let minX = r.minX - rx * over - 2;
   let minY = r.minY - ry * over - 2;
   let maxX = r.maxX + rx * over + 2;
@@ -260,8 +260,7 @@ export function textBitmapBBox(spec: DrawTextSpec): DrawBBox {
   for (const lobe of balloonLobes(spec)) {
     const lrx = (lobe.rect.maxX - lobe.rect.minX) / 2;
     const lry = (lobe.rect.maxY - lobe.rect.minY) / 2;
-    const lover =
-      lobe.shape === "cloud" || lobe.shape === "jagged" ? 0.14 : 0;
+    const lover = balloonOvershoot(lobe.shape);
     minX = Math.min(minX, lobe.rect.minX - lrx * lover - 2 - outlinePad);
     minY = Math.min(minY, lobe.rect.minY - lry * lover - 2 - outlinePad);
     maxX = Math.max(maxX, lobe.rect.maxX + lrx * lover + 2 + outlinePad);
@@ -460,6 +459,153 @@ export function textScaleDrag(
   return { spec: specN, affine };
 }
 
+// Balloon outline (keim 2026-12-30 shape reorganization):
+// every shape except rect is generated as outline points
+// in spec coordinates, and the same points drive both the
+// fill path and the inside test, so hit-testing always
+// follows the drawn shape. Random shapes derive their
+// irregularity from the lobe's fixed seed (mulberry32):
+// spike = reverse-arc jagged (concave quadratic sides,
+// hand-scattered tip length / angle / valley depth),
+// uneasy = n3 superellipse with weak low-frequency radial
+// noise (Perlin-like sum of sines, ~3% amplitude),
+// cloud = hand-random scallops (bump angle / radius /
+// bulge scattered). Rect keeps roundRect; its inside test
+// is the rect itself (judgment, as before).
+export function balloonOvershoot(shape: BalloonSpec["shape"]): number {
+  // Outline extent past the rect, as a fraction of the
+  // half-size: spike tips reach 1.24, cloud bulges 1.20,
+  // uneasy noise ~1.04.
+  return shape === "spike"
+    ? 0.26
+    : shape === "cloud"
+      ? 0.22
+      : shape === "uneasy"
+        ? 0.06
+        : 0;
+}
+function balloonRng(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+export function balloonOutlinePoints(
+  rect: DrawBBox,
+  shape: BalloonSpec["shape"],
+  seed = 1,
+): { x: number; y: number }[] {
+  const cx = (rect.minX + rect.maxX) / 2;
+  const cy = (rect.minY + rect.maxY) / 2;
+  const rx = Math.max(1, (rect.maxX - rect.minX) / 2);
+  const ry = Math.max(1, (rect.maxY - rect.minY) / 2);
+  const pt = (angle: number, f: number) => ({
+    x: cx + Math.cos(angle) * rx * f,
+    y: cy + Math.sin(angle) * ry * f,
+  });
+  // Sampled quadratic segment from p0 (exclusive) to p1
+  // (inclusive) through control c.
+  const quad = (
+    out: { x: number; y: number }[],
+    p0: { x: number; y: number },
+    c: { x: number; y: number },
+    p1: { x: number; y: number },
+    steps = 8,
+  ) => {
+    for (let i = 1; i <= steps; i++) {
+      const t = i / steps;
+      const u = 1 - t;
+      out.push({
+        x: u * u * p0.x + 2 * u * t * c.x + t * t * p1.x,
+        y: u * u * p0.y + 2 * u * t * c.y + t * t * p1.y,
+      });
+    }
+  };
+  if (shape === "spike") {
+    const rng = balloonRng(seed);
+    const spikes = Math.max(12, Math.round((rx + ry) / 18));
+    const verts: { x: number; y: number }[] = [];
+    for (let i = 0; i < spikes; i++) {
+      const step = (Math.PI * 2) / spikes;
+      const tipAngle = i * step + (rng() - 0.5) * step * 0.4;
+      const valleyAngle =
+        (i + 0.5) * step + (rng() - 0.5) * step * 0.3;
+      verts.push(pt(tipAngle, 1.06 + rng() * 0.18));
+      verts.push(pt(valleyAngle, 0.82 + rng() * 0.08));
+    }
+    const out: { x: number; y: number }[] = [verts[0]!];
+    for (let i = 1; i <= verts.length; i++) {
+      const p0 = verts[i - 1]!;
+      const p1 = verts[i % verts.length]!;
+      // Reverse arc: the control point is pulled toward
+      // the center past the chord midpoint, so each side
+      // caves in and the tip reads as a needle.
+      const pull = 0.78 + rng() * 0.1;
+      const c = {
+        x: cx + ((p0.x + p1.x) / 2 - cx) * pull,
+        y: cy + ((p0.y + p1.y) / 2 - cy) * pull,
+      };
+      quad(out, p0, c, p1, 6);
+    }
+    return out;
+  }
+  if (shape === "cloud") {
+    const rng = balloonRng(seed);
+    const bumps = Math.max(9, Math.round((rx + ry) / 22));
+    const joints: { x: number; y: number }[] = [];
+    for (let i = 0; i < bumps; i++) {
+      const step = (Math.PI * 2) / bumps;
+      joints.push(
+        pt(i * step + (rng() - 0.5) * step * 0.5, 0.95 + rng() * 0.07),
+      );
+    }
+    const out: { x: number; y: number }[] = [joints[0]!];
+    for (let i = 1; i <= bumps; i++) {
+      const p0 = joints[i - 1]!;
+      const p1 = joints[i % bumps]!;
+      const midAngle = Math.atan2(
+        (p0.y + p1.y) / 2 - cy,
+        (p0.x + p1.x) / 2 - cx,
+      );
+      const c = pt(midAngle, 1.1 + rng() * 0.1);
+      quad(out, p0, c, p1, 8);
+    }
+    return out;
+  }
+  // Superellipse family: ellipse n=2, n3 n=3, uneasy
+  // n=3 with radial noise. Parametric form
+  // sign(cos)|cos|^(2/n) keeps the outline on the rect
+  // bbox at the four side midpoints.
+  const n = shape === "ellipse" ? 2 : 3;
+  const rng = balloonRng(seed);
+  const phases = [rng() * 6.28, rng() * 6.28, rng() * 6.28, rng() * 6.28];
+  const noise = (t: number) =>
+    shape === "uneasy"
+      ? 1 +
+        0.016 * Math.sin(3 * t + phases[0]!) +
+        0.012 * Math.sin(5 * t + phases[1]!) +
+        0.008 * Math.sin(8 * t + phases[2]!) +
+        0.005 * Math.sin(13 * t + phases[3]!)
+      : 1;
+  const out: { x: number; y: number }[] = [];
+  const steps = 96;
+  for (let i = 0; i < steps; i++) {
+    const t = (i / steps) * Math.PI * 2;
+    const c = Math.cos(t);
+    const sn = Math.sin(t);
+    const f = noise(t);
+    out.push({
+      x: cx + Math.sign(c) * Math.pow(Math.abs(c), 2 / n) * rx * f,
+      y: cy + Math.sign(sn) * Math.pow(Math.abs(sn), 2 / n) * ry * f,
+    });
+  }
+  return out;
+}
+
 // One lobe's body path (no tail). Filled separately from
 // the tail: body and tail subpaths in ONE path wind in
 // opposite directions, so the nonzero fill rule cancelled
@@ -470,55 +616,33 @@ function balloonBodyPath(
   rect: DrawBBox,
   balloon: BalloonSpec,
 ): void {
-  const x0 = rect.minX;
-  const y0 = rect.minY;
-  const x1 = rect.maxX;
-  const y1 = rect.maxY;
-  const cx = (x0 + x1) / 2;
-  const cy = (y0 + y1) / 2;
-  const rx = Math.max(1, (x1 - x0) / 2);
-  const ry = Math.max(1, (y1 - y0) / 2);
   ctx.beginPath();
   if (balloon.shape === "rect") {
+    const rx = Math.max(1, (rect.maxX - rect.minX) / 2);
+    const ry = Math.max(1, (rect.maxY - rect.minY) / 2);
     const rad = Math.min(18, rx, ry);
-    ctx.roundRect(x0, y0, x1 - x0, y1 - y0, rad);
-  } else if (balloon.shape === "cloud") {
-    // Scalloped edge: arcs around the ellipse perimeter.
-    const bumps = Math.max(10, Math.round((rx + ry) / 14));
-    for (let i = 0; i < bumps; i++) {
-      const a0 = (i / bumps) * Math.PI * 2;
-      const a1 = ((i + 1) / bumps) * Math.PI * 2;
-      const am = (a0 + a1) / 2;
-      const px = cx + Math.cos(a0) * rx;
-      const py = cy + Math.sin(a0) * ry;
-      const mx = cx + Math.cos(am) * rx * 1.1;
-      const my = cy + Math.sin(am) * ry * 1.1;
-      const qx = cx + Math.cos(a1) * rx;
-      const qy = cy + Math.sin(a1) * ry;
-      if (i === 0) ctx.moveTo(px, py);
-      ctx.quadraticCurveTo(mx, my, qx, qy);
-    }
-    ctx.closePath();
-  } else if (balloon.shape === "jagged") {
-    const spikes = Math.max(14, Math.round((rx + ry) / 10));
-    for (let i = 0; i < spikes * 2; i++) {
-      const a = (i / (spikes * 2)) * Math.PI * 2;
-      const f = i % 2 === 0 ? 1.12 : 0.94;
-      const px = cx + Math.cos(a) * rx * f;
-      const py = cy + Math.sin(a) * ry * f;
-      if (i === 0) ctx.moveTo(px, py);
-      else ctx.lineTo(px, py);
-    }
-    ctx.closePath();
-  } else {
-    ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
+    ctx.roundRect(
+      rect.minX,
+      rect.minY,
+      rect.maxX - rect.minX,
+      rect.maxY - rect.minY,
+      rad,
+    );
+    return;
   }
+  const pts = balloonOutlinePoints(rect, balloon.shape, balloon.seed ?? 1);
+  pts.forEach((p, i) => {
+    if (i === 0) ctx.moveTo(p.x, p.y);
+    else ctx.lineTo(p.x, p.y);
+  });
+  ctx.closePath();
 }
 
-// Point inside a balloon lobe (keim 2026-12-28): the
-// しっぽ draw tool only starts from inside the balloon.
-// Ellipse for the round shapes (cloud / jagged overshoot
-// ignored), rect for the rect shape.
+// Point inside a balloon lobe (keim 2026-12-28; shape
+// reorganization 2026-12-30): the しっぽ draw tool only
+// starts from inside the balloon, and a tail tip dropped
+// inside removes the tail. Rect tests the rect; every
+// other shape tests its drawn outline polygon.
 export function pointInBalloon(
   lobe: BalloonLobe,
   p: { x: number; y: number },
@@ -527,13 +651,18 @@ export function pointInBalloon(
   if (lobe.shape === "rect")
     return p.x >= rect.minX && p.x <= rect.maxX &&
       p.y >= rect.minY && p.y <= rect.maxY;
-  const cx = (rect.minX + rect.maxX) / 2;
-  const cy = (rect.minY + rect.maxY) / 2;
-  const rx = Math.max(1, (rect.maxX - rect.minX) / 2);
-  const ry = Math.max(1, (rect.maxY - rect.minY) / 2);
-  const nx = (p.x - cx) / rx;
-  const ny = (p.y - cy) / ry;
-  return nx * nx + ny * ny <= 1;
+  const pts = balloonOutlinePoints(rect, lobe.shape, lobe.seed ?? 1);
+  let inside = false;
+  for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+    const a = pts[i]!;
+    const b = pts[j]!;
+    if (
+      a.y > p.y !== b.y > p.y &&
+      p.x < ((b.x - a.x) * (p.y - a.y)) / (b.y - a.y) + a.x
+    )
+      inside = !inside;
+  }
+  return inside;
 }
 
 // Tail from a しっぽ-tool drag (keim 2026-12-28): the drag
@@ -625,6 +754,7 @@ export function balloonItemFromPress(
   return {
     tail: null,
     rect,
+    seed: newBalloonSeed(),
     text: "",
     offsetX: 0,
     offsetY: 0,
@@ -659,6 +789,7 @@ function withLobe(
       i === lobeIndex
         ? {
             rect: lobe.rect,
+            seed: lobe.seed,
             tail: lobe.tail,
             text: lobe.text,
             offsetX: lobe.offsetX,
@@ -760,7 +891,9 @@ export function balloonLobeRemoved(
   return {
     ...spec,
     rect: first.rect,
-    balloon: spec.balloon ? { ...spec.balloon, tail: first.tail } : null,
+    balloon: spec.balloon
+      ? { ...spec.balloon, seed: first.seed, tail: first.tail }
+      : null,
     params: {
       ...spec.params,
       text: first.text ?? "",

@@ -10,6 +10,9 @@ import { HexColorPicker } from "react-colorful";
 import { DEFAULT_BALLOON_OUTLINE_EFFECT, DEFAULT_OUTLINE_EFFECT, DEFAULT_TEXT_OUTLINE_EFFECT, type LayerOutlineEffect } from "../outline";
 import { temperatureGains } from "../constants";
 import {
+  BALLOON_SHAPE_OPTIONS,
+  balloonShapeLabel,
+  newBalloonSeed,
   DRAW_BLEND_MODES,
   DRAW_LAYER_MAX,
   fontSizeStopIndex,
@@ -684,7 +687,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
     } else if (layerKind === "balloon" && activeText?.balloon) {
       const b = activeText.balloon;
       updateActiveTextLayer({
-        balloon: { shape: b.shape, tail: b.tail, fill: color },
+        balloon: { ...b, fill: color },
       });
     } else if (layerKind === "fill") {
       updateActiveGradientLayer({ leftColor: color });
@@ -3478,7 +3481,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                               updateActiveTextLayer({ params: { ...activeText.params, color } });
                             } else if (textColorTarget === "balloon") {
                               const b = activeText.balloon;
-                              if (b) updateActiveTextLayer({ balloon: { shape: b.shape, tail: b.tail, fill: color } });
+                              if (b) updateActiveTextLayer({ balloon: { ...b, fill: color } });
                             } else {
                               updateActiveTextLayer({ outline: { ...(activeText.outline ?? DEFAULT_BALLOON_OUTLINE_EFFECT), color } });
                             }
@@ -3491,15 +3494,14 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                 )}
                 {layerCellPopup === "balloonKind" && activeText && (
                   <div className="absolute z-30 border border-[var(--border)] bg-[var(--surface)]" role="group" aria-label="種類の選択" style={{ bottom: "11.25rem", left: 0, width: "calc(100% * 5 / 6)" }}>
-                    <div className="grid grid-cols-5">
+                    <div className="grid grid-cols-4">
                       {(
                         [
-                          ["normal", "通常"],
-                          ["cloud", "雲"],
-                          ["jagged", "ギザ"],
-                          ["rect", "四角"],
-                          ["none", "なし"],
-                        ] as const
+                          ...BALLOON_SHAPE_OPTIONS.map(
+                            (o) => [o.value, o.label] as const,
+                          ),
+                          ["none", "なし"] as const,
+                        ]
                       ).map(([value, label]) => (
                         <button
                           key={value}
@@ -3513,6 +3515,9 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                                   ? null
                                   : {
                                       shape: value,
+                                      seed:
+                                        activeText.balloon?.seed ??
+                                        newBalloonSeed(),
                                       tail: activeText.balloon?.tail ?? null,
                                       fill: activeText.balloon?.fill ?? "#ffffff",
                                     },
@@ -3737,7 +3742,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                       {layerCell(
                         "種類",
                         activeText.balloon
-                          ? { normal: "通常", cloud: "雲", jagged: "ギザ", rect: "四角" }[activeText.balloon.shape]
+                          ? balloonShapeLabel(activeText.balloon.shape)
                           : "なし",
                         "吹き出しの種類",
                         () => toggleLayerCellPopup("balloonKind"),

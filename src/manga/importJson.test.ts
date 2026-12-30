@@ -46,7 +46,7 @@ describe("importGenerationJson", () => {
     expect(img.source).toMatchObject({ type: "server", ref: { kind: "job", id: 123 } });
     const balloon = c1.layers[1]!;
     if (balloon.kind !== "text") throw new Error("kind");
-    expect(balloon.balloon?.shape).toBe("normal");
+    expect(balloon.balloon?.shape).toBe("n3");
     expect(balloon.variant).toBe("balloon");
     expect(balloon.params).toMatchObject({ text: "セリフ", fontSize: 32, writingMode: "vertical-rl" });
     const sfx = c1.layers[2]!;

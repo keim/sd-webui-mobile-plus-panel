@@ -35,6 +35,7 @@
 // or repairs documents written by older specs.
 import {
   DRAW_LAYER_MAX,
+  newBalloonSeed,
   textAnchorFromRect,
   textLayerBBox,
   pointInQuad,
@@ -1184,7 +1185,7 @@ export function createBalloonLayerInPanel(
   panel: PanelGroup,
   start: { x: number; y: number },
   point: { x: number; y: number },
-  shape: BalloonSpec["shape"] | null = "normal",
+  shape: BalloonSpec["shape"] | null = "n3",
   fontSize?: number,
   idGen: IdGen = defaultIdGen,
 ): { panel: PanelGroup; layer: TextLayer } | null {
@@ -1210,7 +1211,9 @@ export function createBalloonLayerInPanel(
       ...(fontSize != null ? { fontSize } : {}),
     },
     rect,
-    shape ? { shape, tail: null, fill: initial.fill } : null,
+    shape
+      ? { shape, seed: newBalloonSeed(), tail: null, fill: initial.fill }
+      : null,
     idGen,
     "吹き出し",
     "balloon",
@@ -1328,6 +1331,7 @@ export function expandStoredDocument(doc: MangaDocument): MangaDocument {
           ? undefined
           : (filled.extraBalloons ?? []).map((b) => ({
               rect: b.rect,
+              seed: b.seed,
               tail: b.tail ?? null,
               text: b.text ?? "",
               offsetX: b.offsetX ?? 0,

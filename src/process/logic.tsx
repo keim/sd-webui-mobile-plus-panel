@@ -39,6 +39,7 @@ import {
   VERTEX_OUTWARD_HIT_PX,
   outwardCornerHit,
   BALLOON_MOVE_HIT_PX,
+  newBalloonSeed,
   TEXT_DRAG_POINT_BELOW_PX,
   detentLetteringOffset,
   LETTERING_DETENT_BAND_PX,
@@ -781,7 +782,12 @@ function addTextDrawLayer(variant: TextLayerVariant = "balloon") {
           // Balloon layer (keim 2026-12-25): vertical.
           params: initialBalloon.params,
           rect: balloonRect,
-          balloon: { shape: "normal", tail: null, fill: initialBalloon.fill },
+          balloon: {
+            shape: "n3",
+            seed: newBalloonSeed(),
+            tail: null,
+            fill: initialBalloon.fill,
+          },
           outline: initialBalloon.outline,
         };
   drawLayerDataRef.current.set(id, {

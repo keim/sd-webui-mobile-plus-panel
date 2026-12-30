@@ -72,8 +72,51 @@ export type BalloonTail = {
   base?: { x: number; y: number };
   baseWidth?: number;
 };
+// Balloon shapes (keim 2026-12-30 reorganization): the
+// default is the n=3 superellipse (between ellipse and
+// rounded rect, no straight sides, lettering fits better
+// than the ellipse), then ellipse / rect / reverse-arc
+// jagged (spike) / uneasy (n3 + weak low-frequency noise,
+// hand-drawn wobble) / cloud (hand-drawn random scallops).
+// The former normal (= ellipse) and jagged (straight
+// spikes) are replaced; stored documents are development
+// version 0, so old shape values are not converted.
+export type BalloonShape =
+  | "n3"
+  | "ellipse"
+  | "rect"
+  | "spike"
+  | "uneasy"
+  | "cloud";
+export const DEFAULT_BALLOON_SHAPE: BalloonShape = "n3";
+export const BALLOON_SHAPE_OPTIONS: readonly {
+  value: BalloonShape;
+  label: string;
+}[] = [
+  { value: "n3", label: "n3楕円" },
+  { value: "ellipse", label: "楕円" },
+  { value: "rect", label: "四角形" },
+  { value: "spike", label: "逆弧ギザ" },
+  { value: "uneasy", label: "不安" },
+  { value: "cloud", label: "雲形" },
+];
+export function balloonShapeLabel(shape: BalloonShape): string {
+  return (
+    BALLOON_SHAPE_OPTIONS.find((o) => o.value === shape)?.label ?? shape
+  );
+}
+// Per-lobe pattern seed (keim 2026-12-30): the random
+// shapes (spike / uneasy / cloud) derive their hand-drawn
+// irregularity from a fixed seed stored with the lobe, so
+// re-rendering, moving and saving never change the
+// pattern. Assigned when a lobe is created; kept across
+// shape switches.
+export function newBalloonSeed(): number {
+  return Math.floor(Math.random() * 0xffffffff) >>> 0;
+}
 export type BalloonSpec = {
-  shape: "normal" | "cloud" | "jagged" | "rect";
+  shape: BalloonShape;
+  seed?: number;
   tail: BalloonTail | null;
   // Balloon color (keim 2026-12-27); default white.
   fill: string;
@@ -264,12 +307,17 @@ export function stampPlacementsBBox(
 // property (shape, balloon color, font, size, colors,
 // outline, writing mode) is shared by all of them — the
 // primary one is DrawTextSpec.rect + balloon + params,
-// extras carry only their rect, tail, lettering text and
-// lettering offset. Overlapping lobes render as one union
+// extras carry only their rect, pattern seed, tail,
+// lettering text and lettering offset. Overlapping lobes
+// render as one union
 // shape, so the outline follows the merged outer contour
 // with no line on the internal boundary.
 export type BalloonItem = {
   rect: DrawBBox;
+  // Own pattern seed (keim 2026-12-30): shape is shared
+  // by the layer, but each lobe's hand-drawn irregularity
+  // is its own and survives promotion to primary.
+  seed?: number;
   tail: BalloonTail | null;
   text?: string;
   offsetX?: number;

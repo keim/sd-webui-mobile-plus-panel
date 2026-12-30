@@ -17,6 +17,9 @@ import {
   ROT_HANDLE_DIST_PX,
   SNAP_PX,
   BALLOON_MOVE_HIT_PX,
+  BALLOON_SHAPE_OPTIONS,
+  balloonShapeLabel,
+  newBalloonSeed,
   TEXT_DRAG_POINT_BELOW_PX,
   detentLetteringOffset,
   LETTERING_DETENT_BAND_PX,
@@ -658,7 +661,7 @@ export function MangaPane(props: {
   const [balloonEraser, setBalloonEraser] = useState(false);
   const [balloonShape, setBalloonShape] = useState<
     BalloonSpec["shape"] | null
-  >("normal");
+  >("n3");
   const [balloonFontSize, setBalloonFontSize] = useState(
     () => lastBalloonSettings().fontSize,
   );
@@ -1699,6 +1702,7 @@ export function MangaPane(props: {
       balloon: shape
         ? {
             shape,
+            seed: spec.balloon?.seed ?? newBalloonSeed(),
             tail: spec.balloon?.tail ?? null,
             fill: spec.balloon?.fill ?? lastBalloonSettings().fill,
           }
@@ -3678,16 +3682,18 @@ export function MangaPane(props: {
                 className="grid"
                 role="group"
                 aria-label="吹き出しの種類の選択"
-                style={{ gridTemplateColumns: "repeat(5, minmax(0, 1fr))" }}
+                style={{ gridTemplateColumns: "repeat(4, minmax(0, 1fr))" }}
               >
                 {(
                   [
-                    ["normal", "通常"],
-                    ["cloud", "雲"],
-                    ["jagged", "ギザ"],
-                    ["rect", "四角"],
-                    [null, "なし"],
-                  ] as [BalloonSpec["shape"] | null, string][]
+                    ...BALLOON_SHAPE_OPTIONS.map(
+                      (o) => [o.value, o.label] as [
+                        BalloonSpec["shape"] | null,
+                        string,
+                      ],
+                    ),
+                    [null, "なし"] as [BalloonSpec["shape"] | null, string],
+                  ]
                 ).map(([shape, label]) => (
                   <button
                     key={label}
@@ -3783,9 +3789,7 @@ export function MangaPane(props: {
               >
                 <span className="text-xs">
                   {balloonShape
-                    ? { normal: "通常", cloud: "雲", jagged: "ギザ", rect: "四角" }[
-                        balloonShape
-                      ]
+                    ? balloonShapeLabel(balloonShape)
                     : "なし"}
                 </span>
                 種類
