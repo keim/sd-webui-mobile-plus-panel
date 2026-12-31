@@ -1247,8 +1247,11 @@ export function withTextParams(layer: TextLayer, params: TextLayerParams): TextL
 // pointer went down on, with the drag rect as the balloon
 // rect (each side at least 40px, expanded in the drag
 // direction, like the process pane's balloon tool). The
-// shape / font size come from the operation panel; the
-// rest of the lettering follows the last-used settings.
+// shape / font / settings come from the operation
+// panel; the rest of the lettering follows the
+// last-used settings, except the colors, which are
+// always black text / white fill / black balloon line
+// for a new manga-pane balloon (keim 2026-12-31).
 // Null at the layer cap. This replaces the former object
 // insertion tap placement (keim 2026-12-27).
 export function createBalloonLayerInPanel(
@@ -1258,7 +1261,16 @@ export function createBalloonLayerInPanel(
   shape: BalloonSpec["shape"] = "ellipse",
   fontSize?: number,
   idGen: IdGen = defaultIdGen,
-  adjust?: { shapeValue: number; widthWobble: number; seed?: number },
+  adjust?: {
+    shapeValue: number;
+    widthWobble: number;
+    seed?: number;
+    fontFamily?: string;
+    writingMode?: TextLayerParams["writingMode"];
+    letterSpacing?: number;
+    lineHeight?: number;
+    outlineWidth?: number;
+  },
 ): { panel: PanelGroup; layer: TextLayer } | null {
   if (!canAddLayer(panel)) return null;
   const rect: DrawBBox = {
@@ -1280,6 +1292,19 @@ export function createBalloonLayerInPanel(
     {
       ...initial.params,
       ...(fontSize != null ? { fontSize } : {}),
+      ...(adjust?.fontFamily != null
+        ? { fontFamily: adjust.fontFamily }
+        : {}),
+      ...(adjust?.writingMode != null
+        ? { writingMode: adjust.writingMode }
+        : {}),
+      ...(adjust?.letterSpacing != null
+        ? { letterSpacing: adjust.letterSpacing }
+        : {}),
+      ...(adjust?.lineHeight != null
+        ? { lineHeight: adjust.lineHeight }
+        : {}),
+      color: "#000000",
     },
     rect,
     {
@@ -1289,12 +1314,21 @@ export function createBalloonLayerInPanel(
         adjust?.widthWobble ?? defaultBalloonWidthWobble(shape),
       seed: adjust?.seed ?? newBalloonSeed(),
       tail: null,
-      fill: initial.fill,
+      fill: "#ffffff",
     },
     idGen,
     "吹き出し",
     "balloon",
-    initial.outline,
+    {
+      ...initial.outline,
+      ...(adjust?.outlineWidth != null
+        ? {
+            enabled: adjust.outlineWidth > 0,
+            width: adjust.outlineWidth,
+          }
+        : {}),
+      color: "#000000",
+    },
   );
   return {
     panel: {

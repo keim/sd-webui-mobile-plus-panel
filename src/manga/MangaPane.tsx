@@ -142,6 +142,8 @@ import { ensureStampPatterns, paintStampLayer } from "./stampRender";
 import { importGenerationJson } from "./importJson";
 import { bytesToBase64 } from "../api";
 import { useImageZoom, type PageViewTransfer } from "../imageZoom";
+import { loadInstalledFonts } from "../fonts";
+import type { FontView } from "../types";
 import {
   ImageCandidateGrid,
   type ImageCandidate,
@@ -662,8 +664,9 @@ export function MangaPane(props: {
     "split" | "image" | "balloon" | "json" | "save" | null
   >("split");
   // Balloon function (keim 2026-12-30; reworked
-  // 2026-12-31): the operation panel is フキダシ⇔しっぽ
-  // (one toggle button) / 種類 / 調整値 / サイズ / 削除.
+  // 2026-12-31): the operation panel is ツール
+  // (フキダシ⇔しっぽ toggle) / 種類 / 調整値 /
+  // フォント / 設定 / 削除 (keim 2026-12-31).
   // The selection target is the balloon / text LAYER:
   // a multi-balloon layer moves and resizes as one
   // unit (inside / green-zone drag moves it, red
@@ -671,7 +674,7 @@ export function MangaPane(props: {
   // by drag. New balloon creation is フキダシ mode
   // only: a drag on a panel creates a new balloon
   // layer in the panel the pointer went down on.
-  // 種類 / サイズ are the creation shape / font size and
+  // 種類 / フォント / 設定 are the creation values and
   // also apply to the balloon layer last touched in this
   // function (judgment).
   const [balloonTool, setBalloonTool] = useState<
@@ -725,9 +728,29 @@ export function MangaPane(props: {
   const [balloonLineHeight, setBalloonLineHeight] = useState(
     () => lastBalloonSettings().lineHeight,
   );
+  // フォント / 設定 (keim 2026-12-31): same font list
+  // and settings popup as the process pane balloon
+  // layer (direction / 文字サイズ / 文字間 / 行間 /
+  // フキダシ太さ). Creation defaults; also applied to
+  // the last touched layer like the other cells.
+  const [balloonFontFamily, setBalloonFontFamily] = useState(
+    () => lastBalloonSettings().fontFamily,
+  );
+  const [balloonWritingMode, setBalloonWritingMode] = useState<
+    "vertical-rl" | "horizontal-tb"
+  >("vertical-rl");
+  const [balloonOutlineWidth, setBalloonOutlineWidth] = useState(
+    () => lastBalloonSettings().outline.width,
+  );
+  const [installedFonts, setInstalledFonts] = useState<FontView[]>([]);
   const [balloonPopup, setBalloonPopup] = useState<
-    "kind" | "size" | "adjust" | null
+    "kind" | "adjust" | "font" | "settings" | null
   >(null);
+  useEffect(() => {
+    if (balloonPopup === "font") {
+      void loadInstalledFonts(true).then(setInstalledFonts);
+    }
+  }, [balloonPopup]);
   const [balloonText, setBalloonText] = useState<{
     panelId: string;
     layerId: string;
@@ -2029,6 +2052,74 @@ export function MangaPane(props: {
     });
   };
 
+  const balloonTargetLayer = () => {
+    const target = balloonTargetRef.current;
+    if (!page || !target) return null;
+    const panel = page.panels.find((pn) => pn.id === target.panelId);
+    const layer = panel?.layers.find(
+      (l) => l.id === target.layerId && l.kind === "text",
+    ) as TextLayer | undefined;
+    return panel && layer ? { panel, layer } : null;
+  };
+  const applyBalloonFontFamily = (fontFamily: string) => {
+    setBalloonFontFamily(fontFamily);
+    setBalloonPopup(null);
+    const found = balloonTargetLayer();
+    if (found?.layer.variant === "text") {
+      recordLastTextSettings({ ...lastTextSettings(), fontFamily });
+    } else {
+      recordLastBalloonSettings({ ...lastBalloonSettings(), fontFamily });
+    }
+    if (!found) return;
+    const spec = balloonSpecOf(found.layer);
+    applyBalloonSpec(found.panel.id, found.layer.id, {
+      ...spec,
+      params: { ...spec.params, fontFamily },
+    });
+  };
+  const applyBalloonWritingMode = (
+    writingMode: "vertical-rl" | "horizontal-tb",
+  ) => {
+    setBalloonWritingMode(writingMode);
+    const found = balloonTargetLayer();
+    if (!found) return;
+    const spec = balloonSpecOf(found.layer);
+    applyBalloonSpec(found.panel.id, found.layer.id, {
+      ...spec,
+      params: { ...spec.params, writingMode },
+    });
+  };
+  const applyBalloonOutlineWidth = (width: number) => {
+    setBalloonOutlineWidth(width);
+    const found = balloonTargetLayer();
+    if (!found) {
+      const last = lastBalloonSettings();
+      recordLastBalloonSettings({
+        ...last,
+        outline: { ...last.outline, enabled: width > 0, width },
+      });
+      return;
+    }
+    const outline = {
+      ...(found.layer.outline ?? lastBalloonSettings().outline),
+      enabled: width > 0,
+      width,
+    };
+    if (found.layer.variant === "text") {
+      recordLastTextSettings({ ...lastTextSettings(), outline });
+    } else {
+      recordLastBalloonSettings({ ...lastBalloonSettings(), outline });
+    }
+    updatePage(replacePanel(page!, {
+      ...found.panel,
+      layers: found.panel.layers.map((l) =>
+        l.id === found.layer.id
+          ? { ...l, outline, contentVersion: l.contentVersion + 1 }
+          : l),
+      contentVersion: found.panel.contentVersion + 1,
+    }));
+  };
+
   const applyBalloonAdjust = (patch: Partial<typeof balloonAdjust>) => {
     const next = { ...balloonAdjust, ...patch };
     setBalloonAdjust(next);
@@ -2951,7 +3042,15 @@ export function MangaPane(props: {
           const placed = createBalloonLayerInPanel(
             panel, balloonDrag.startPage, pt,
             balloonShape, balloonFontSize, undefined,
-            { ...balloonAdjust, seed: balloonSeed });
+            {
+              ...balloonAdjust,
+              seed: balloonSeed,
+              fontFamily: balloonFontFamily,
+              writingMode: balloonWritingMode,
+              letterSpacing: balloonLetterSpacing,
+              lineHeight: balloonLineHeight,
+              outlineWidth: balloonOutlineWidth,
+            });
           if (!placed) {
             setBalloonMessage("レイヤー上限（10枚）に達しています。");
           } else {
@@ -3263,6 +3362,30 @@ export function MangaPane(props: {
           return { w: Math.floor(page.width * s), h: Math.floor(page.height * s) };
         })()
       : null;
+
+  // Balloon panel display values (keim 2026-12-31):
+  // the selected layer's own font / settings when one
+  // is selected, otherwise the creation defaults.
+  const selectedBalloonLayer =
+    page && balloonSelection
+      ? (page.panels
+          .find((pn) => pn.id === balloonSelection.panelId)
+          ?.layers.find(
+            (l) => l.id === balloonSelection.layerId && l.kind === "text",
+          ) as TextLayer | undefined)
+      : undefined;
+  const balloonDisplayFontFamily =
+    selectedBalloonLayer?.params.fontFamily ?? balloonFontFamily;
+  const balloonDisplayFontSize =
+    selectedBalloonLayer?.params.fontSize ?? balloonFontSize;
+  const balloonDisplayWritingMode =
+    selectedBalloonLayer?.params.writingMode ?? balloonWritingMode;
+  const balloonDisplayLetterSpacing =
+    selectedBalloonLayer?.params.letterSpacing ?? balloonLetterSpacing;
+  const balloonDisplayLineHeight =
+    selectedBalloonLayer?.params.lineHeight ?? balloonLineHeight;
+  const balloonDisplayOutlineWidth =
+    selectedBalloonLayer?.outline?.width ?? balloonOutlineWidth;
 
   return (
     <section
@@ -4305,15 +4428,12 @@ export function MangaPane(props: {
             aria-label="フキダシパネル"
             style={{ bottom: "4.25rem" }}
           >
-            {/* Balloon function (keim 2026-12-30): operation
-                panel フキダシ / しっぽ / 種類 / サイズ /
-                モード (テキスト deleted). The first two are
-                toggle tools (exactly one selected, default
-                フキダシ); new creation is フキダシ tool
-                only, by dragging on a panel. 種類 / サイズ
-                are the creation shape / font size (also
-                applied to the last touched balloon layer,
-                judgment); モード is the eraser toggle. */}
+            {/* Balloon function (keim 2026-12-30,
+                panel reworked 2026-12-31): operation
+                panel ツール / 種類 / 調整値 / フォント /
+                設定 / 削除. New creation is フキダシ tool
+                only, by dragging on a panel, always black
+                text / white fill / black line. */}
             {balloonText && (
               /* Text edit popup (keim 2026-12-31): the
                  same text input area as the process
@@ -4403,43 +4523,103 @@ export function MangaPane(props: {
                 </div>
               </div>
             )}
-            {balloonPopup === "size" && (
-              <label className="flex flex-col justify-center gap-1 px-2 py-1 text-[var(--text)]">
-                <span className="flex items-baseline justify-between text-[10px] leading-none">
-                  <span>文字サイズ</span>
-                  <span>{balloonFontSize}px</span>
-                </span>
-                <input
-                  type="range"
-                  aria-label="文字サイズ"
-                  min={0}
-                  max={BALLOON_FONT_SIZE_STOPS.length - 1}
-                  step={1}
-                  value={fontSizeStopIndex(
-                    BALLOON_FONT_SIZE_STOPS, balloonFontSize)}
-                  onChange={(e) =>
-                    applyBalloonFontSize(
-                      BALLOON_FONT_SIZE_STOPS[Number(e.target.value)] ??
-                        balloonFontSize)}
-                  className="w-full"
-                />
-              </label>
+            {balloonPopup === "font" && (
+              <div className="max-h-[50vh] overflow-y-auto" role="group" aria-label="フォントの選択">
+                {[
+                  { name: "sans-serif", label: "sans-serif（標準）" },
+                  ...installedFonts.map((f) => ({ name: f.name, label: f.name })),
+                  ...(balloonDisplayFontFamily !== "sans-serif" &&
+                  !installedFonts.some((f) => f.name === balloonDisplayFontFamily)
+                    ? [{ name: balloonDisplayFontFamily, label: balloonDisplayFontFamily }]
+                    : []),
+                ].map((f) => (
+                  <button
+                    key={f.name}
+                    type="button"
+                    aria-label={`フォント ${f.name}`}
+                    aria-pressed={balloonDisplayFontFamily === f.name}
+                    onClick={() => applyBalloonFontFamily(f.name)}
+                    className="flex w-full items-center px-2 py-0 text-left text-sm"
+                    style={{
+                      minHeight: "2.5rem",
+                      fontFamily: `"${f.name.replace(/["\\]/g, "\\$&")}"`,
+                      backgroundColor:
+                        balloonDisplayFontFamily === f.name
+                          ? "var(--surface-alt)"
+                          : undefined,
+                    }}
+                  >
+                    {f.label}
+                  </button>
+                ))}
+              </div>
             )}
-            {balloonPopup === "size" && (
-              <div className="grid gap-1 px-2 py-1">
-                <label className="grid items-center gap-1" style={{ gridTemplateColumns: "6.5rem 1fr" }}>
-                  <span className="text-xs font-semibold">文字間 {balloonLetterSpacing.toFixed(1)}em</span>
-                  <input type="range" min={0} max={SPACING_STEPS.length - 1} step={1} aria-label="文字間" value={letterSpacingStopIndex(balloonLetterSpacing)} onChange={(e) => applyBalloonSpacing({ letterSpacing: SPACING_STEPS[Number(e.target.value)] as number })} className="w-full" />
+            {balloonPopup === "settings" && (
+              <div className="grid gap-1 px-2 py-1" role="group" aria-label="設定の調整">
+                <button
+                  type="button"
+                  aria-label="縦書き横書き切替"
+                  aria-pressed={balloonDisplayWritingMode === "vertical-rl"}
+                  onClick={() => applyBalloonWritingMode(
+                    balloonDisplayWritingMode === "vertical-rl"
+                      ? "horizontal-tb"
+                      : "vertical-rl")}
+                  className="border border-[var(--border)] px-1 text-xs font-semibold"
+                  style={{ minHeight: "2.25rem" }}
+                >
+                  方向：{balloonDisplayWritingMode === "vertical-rl" ? "縦書き" : "横書き"}
+                </button>
+                <label className="grid items-center gap-1" style={{ gridTemplateColumns: "7rem 1fr" }}>
+                  <span className="text-xs font-semibold">文字サイズ {balloonDisplayFontSize}px</span>
+                  <input
+                    type="range"
+                    aria-label="テキストの文字サイズ"
+                    min={0}
+                    max={BALLOON_FONT_SIZE_STOPS.length - 1}
+                    step={1}
+                    value={fontSizeStopIndex(
+                      BALLOON_FONT_SIZE_STOPS, balloonDisplayFontSize)}
+                    onChange={(e) =>
+                      applyBalloonFontSize(
+                        BALLOON_FONT_SIZE_STOPS[Number(e.target.value)] ??
+                          balloonDisplayFontSize)}
+                    className="w-full"
+                  />
                 </label>
-                <label className="grid items-center gap-1" style={{ gridTemplateColumns: "6.5rem 1fr" }}>
-                  <span className="text-xs font-semibold">行間 {balloonLineHeight.toFixed(1)}</span>
-                  <input type="range" min={0} max={SPACING_STEPS.length - 1} step={1} aria-label="行間" value={lineHeightStopIndex(balloonLineHeight)} onChange={(e) => applyBalloonSpacing({ lineHeight: 1 + (SPACING_STEPS[Number(e.target.value)] as number) })} className="w-full" />
+                <label className="grid items-center gap-1" style={{ gridTemplateColumns: "7rem 1fr" }}>
+                  <span className="text-xs font-semibold">文字間 {balloonDisplayLetterSpacing.toFixed(1)}em</span>
+                  <input type="range" min={0} max={SPACING_STEPS.length - 1} step={1} aria-label="文字間" value={letterSpacingStopIndex(balloonDisplayLetterSpacing)} onChange={(e) => applyBalloonSpacing({ letterSpacing: SPACING_STEPS[Number(e.target.value)] as number })} className="w-full" />
+                </label>
+                <label className="grid items-center gap-1" style={{ gridTemplateColumns: "7rem 1fr" }}>
+                  <span className="text-xs font-semibold">行間 {balloonDisplayLineHeight.toFixed(1)}</span>
+                  <input type="range" min={0} max={SPACING_STEPS.length - 1} step={1} aria-label="行間" value={lineHeightStopIndex(balloonDisplayLineHeight)} onChange={(e) => applyBalloonSpacing({ lineHeight: 1 + (SPACING_STEPS[Number(e.target.value)] as number) })} className="w-full" />
+                </label>
+                <label className="grid items-center gap-1" style={{ gridTemplateColumns: "7rem 1fr" }}>
+                  <span className="text-xs font-semibold">
+                    {selectedBalloonLayer?.variant === "text" ? "輪郭線太さ" : "フキダシ太さ"} {balloonDisplayOutlineWidth}px
+                  </span>
+                  <input
+                    type="range"
+                    min={0}
+                    max={selectedBalloonLayer?.variant === "text" ? 24 : 20}
+                    step={1}
+                    aria-label={selectedBalloonLayer?.variant === "text" ? "輪郭線太さ" : "フキダシ太さ"}
+                    value={balloonDisplayOutlineWidth}
+                    onChange={(e) => applyBalloonOutlineWidth(Number(e.target.value))}
+                    className="w-full"
+                  />
                 </label>
               </div>
             )}
+            {/* Operation panel (keim 2026-12-31): six
+                cells ツール / 種類 / 調整値 / フォント /
+                設定 / 削除. 種類・調整値・設定 are top
+                label + bottom value, フォント is top
+                label + あA１ in the selected font, and
+                ツール・削除 are top icon + bottom label. */}
             <div
               className="grid"
-              style={{ gridTemplateColumns: "repeat(5, minmax(0, 1fr))" }}
+              style={{ gridTemplateColumns: "repeat(6, minmax(0, 1fr))" }}
             >
               <button
                 type="button"
@@ -4475,10 +4655,10 @@ export function MangaPane(props: {
                 className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 text-[10px] font-semibold whitespace-nowrap disabled:opacity-50"
                 style={{ minHeight: "3.25rem" }}
               >
+                種類
                 <span className="text-xs">
                   {balloonShapeLabel(balloonShape)}
                 </span>
-                種類
               </button>
               <button
                 type="button"
@@ -4490,23 +4670,44 @@ export function MangaPane(props: {
                 className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 text-[10px] font-semibold whitespace-nowrap disabled:opacity-50"
                 style={{ minHeight: "3.25rem" }}
               >
+                調整値
                 <span className="text-xs">
                   {balloonAdjust.shapeValue}/{balloonAdjust.widthWobble}
                 </span>
-                調整値
               </button>
               <button
                 type="button"
-                aria-label="サイズ"
-                aria-pressed={balloonPopup === "size"}
+                aria-label="テキストのフォント"
+                aria-pressed={balloonPopup === "font"}
                 disabled={!page}
                 onClick={() =>
-                  setBalloonPopup(balloonPopup === "size" ? null : "size")}
+                  setBalloonPopup(balloonPopup === "font" ? null : "font")}
                 className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 text-[10px] font-semibold whitespace-nowrap disabled:opacity-50"
                 style={{ minHeight: "3.25rem" }}
               >
-                <span className="text-xs">{balloonFontSize}px</span>
-                サイズ
+                フォント
+                <span
+                  className="text-base leading-tight"
+                  style={{
+                    fontFamily: `"${balloonDisplayFontFamily.replace(/["\\]/g, "\\$&")}"`,
+                  }}
+                >
+                  あA１
+                </span>
+              </button>
+              <button
+                type="button"
+                aria-label="テキストの設定"
+                aria-pressed={balloonPopup === "settings"}
+                disabled={!page}
+                onClick={() =>
+                  setBalloonPopup(
+                    balloonPopup === "settings" ? null : "settings")}
+                className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 text-[10px] font-semibold whitespace-nowrap disabled:opacity-50"
+                style={{ minHeight: "3.25rem" }}
+              >
+                設定
+                <span className="text-xs">{balloonDisplayFontSize}px</span>
               </button>
               <button
                 type="button"
@@ -4516,8 +4717,10 @@ export function MangaPane(props: {
                 className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 text-[10px] font-semibold whitespace-nowrap disabled:opacity-50"
                 style={{ minHeight: "3.25rem" }}
               >
-                <span className="text-xs">削除</span>
-                選択中
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6" />
+                </svg>
+                削除
               </button>
             </div>
           </div>

@@ -1689,6 +1689,10 @@ describe("manga-pane balloon drag creation (keim 2026-12-30)", () => {
     expect(placed.layer.rect).toEqual({ minX: 400, minY: 500, maxX: 600, maxY: 800 });
     expect(placed.layer.params).toMatchObject({ text: "", fontSize: 44, writingMode: "vertical-rl" });
     expect(placed.layer.balloon).toMatchObject({ shape: "cloud", tail: null, fill: "#ffffff" });
+    // New manga balloon colors are always black text /
+    // white fill / black line (keim 2026-12-31).
+    expect(placed.layer.params.color).toBe("#000000");
+    expect(placed.layer.outline?.color).toBe("#000000");
     expect(typeof placed.layer.balloon?.seed).toBe("number");
     // Default shape is ellipse 3/0 (keim 2026-12-30
     // defaults: 楕円30, 四角00, ギザ33, 不安32, 雲形32).

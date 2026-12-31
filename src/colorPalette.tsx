@@ -1,12 +1,14 @@
 // Registered color palette (keim 2026-12-31): one shared
-// set of 8 round slots shown above every color selector.
+// set of 8 round slots flanking every color selector,
+// four vertically on each side, width ratio
+// palette / selector / palette = 1 / 8 / 1.
 // Long-press a slot to register the currently selected
 // color into it; tap a filled slot to set the selector to
 // that color. The set is stored on the server
 // (getColorPalette / saveColorPalette) and cached at module
 // level so every popup shows the same palette without
 // refetching.
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { api } from "./api";
 
 export const COLOR_PALETTE_SLOTS = 8;
@@ -47,17 +49,21 @@ function loadPalette() {
     });
 }
 
-export function ColorPaletteRow({
+export function ColorPaletteSelector({
   current,
   onPick,
   disabled = false,
+  children,
 }: {
-  // The color currently selected in the selector below.
+  // The color currently selected in the selector.
   current: string;
   onPick: (color: string) => void;
   // Picking disabled (e.g. locked layer); registering the
   // current color stays available.
   disabled?: boolean;
+  // The color selector itself, centered between the
+  // two palette columns.
+  children: ReactNode;
 }) {
   const [colors, setColors] = useState<PaletteColor[]>(
     () => paletteCache ?? normalizePalette(null),
@@ -98,14 +104,7 @@ export function ColorPaletteRow({
     if (pressRef.current) clearTimeout(pressRef.current.timer);
   };
 
-  return (
-    <div
-      className="mb-1 grid grid-cols-8 gap-1"
-      role="group"
-      aria-label="登録色パレット"
-      data-color-palette="true"
-    >
-      {colors.map((color, index) => (
+  const slotButton = (color: PaletteColor, index: number) => (
         <button
           key={index}
           type="button"
@@ -113,7 +112,7 @@ export function ColorPaletteRow({
           data-palette-slot={index}
           data-palette-color={color ?? ""}
           className="flex items-center justify-center px-0 py-0"
-          style={{ minHeight: "2.25rem", touchAction: "none" }}
+          style={{ minHeight: 0, touchAction: "none" }}
           onPointerDown={(e) => {
             clearPress();
             const press = {
@@ -168,7 +167,30 @@ export function ColorPaletteRow({
             }}
           />
         </button>
-      ))}
+  );
+  return (
+    <div
+      className="grid items-stretch gap-1"
+      role="group"
+      aria-label="登録色パレット"
+      data-color-palette="true"
+      style={{ gridTemplateColumns: "1fr 8fr 1fr" }}
+    >
+      <div
+        className="grid gap-1"
+        data-palette-side="left"
+        style={{ gridTemplateRows: "repeat(4, minmax(0, 1fr))" }}
+      >
+        {colors.slice(0, 4).map((color, i) => slotButton(color, i))}
+      </div>
+      <div className="min-w-0" data-color-selector="true">{children}</div>
+      <div
+        className="grid gap-1"
+        data-palette-side="right"
+        style={{ gridTemplateRows: "repeat(4, minmax(0, 1fr))" }}
+      >
+        {colors.slice(4).map((color, i) => slotButton(color, i + 4))}
+      </div>
     </div>
   );
 }
