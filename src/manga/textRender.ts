@@ -908,6 +908,131 @@ export function balloonLobeResized(
   return withLobe(spec, lobeIndex, { ...lobe, rect, tail });
 }
 
+// Whole-layer geometry (keim 2026-12-31 manga-pane
+// balloon edit): the manga pane selects / moves /
+// resizes the balloon or text LAYER as one unit, so a
+// multi-balloon layer moves together. The layer bbox
+// is the union of every lobe rect and tail tip / base
+// (plain text / balloon-none: the lettering block).
+export function balloonLayerBBox(spec: DrawTextSpec): DrawBBox {
+  const lobes = balloonLobes(spec);
+  if (lobes.length === 0) return textBlockBBox(spec, -1);
+  let bb: DrawBBox | null = null;
+  const grow = (x: number, y: number) => {
+    bb = bb
+      ? {
+          minX: Math.min(bb.minX, x), minY: Math.min(bb.minY, y),
+          maxX: Math.max(bb.maxX, x), maxY: Math.max(bb.maxY, y),
+        }
+      : { minX: x, minY: y, maxX: x, maxY: y };
+  };
+  for (const lobe of lobes) {
+    grow(lobe.rect.minX, lobe.rect.minY);
+    grow(lobe.rect.maxX, lobe.rect.maxY);
+    if (lobe.tail) {
+      grow(lobe.tail.x, lobe.tail.y);
+      if (lobe.tail.base) grow(lobe.tail.base.x, lobe.tail.base.y);
+    }
+  }
+  return bb!;
+}
+
+export function balloonLayerMoved(
+  spec: DrawTextSpec,
+  dx: number,
+  dy: number,
+): DrawTextSpec {
+  const moveTail = (tail: BalloonSpec["tail"]) =>
+    tail
+      ? {
+          ...tail,
+          x: tail.x + dx,
+          y: tail.y + dy,
+          base: tail.base
+            ? { x: tail.base.x + dx, y: tail.base.y + dy }
+            : undefined,
+        }
+      : null;
+  const moveRect = (r: DrawBBox): DrawBBox => ({
+    minX: r.minX + dx, minY: r.minY + dy,
+    maxX: r.maxX + dx, maxY: r.maxY + dy,
+  });
+  return {
+    ...spec,
+    rect: moveRect(spec.rect),
+    ...(spec.x != null ? { x: spec.x + dx } : {}),
+    ...(spec.y != null ? { y: spec.y + dy } : {}),
+    balloon: spec.balloon
+      ? { ...spec.balloon, tail: moveTail(spec.balloon.tail) }
+      : spec.balloon,
+    extraBalloons: (spec.extraBalloons ?? []).map((b) => ({
+      ...b, rect: moveRect(b.rect), tail: moveTail(b.tail),
+    })),
+  };
+}
+
+// Vertex resize of the whole layer: every lobe rect /
+// tail / lettering offset maps proportionally through
+// the layer-bbox change, opposite vertex fixed, the
+// bbox never under 40px per side. Font size stays
+// absolute (balloon lettering never scales with the
+// balloon; plain text resizes by font size instead).
+export function balloonLayerResized(
+  spec: DrawTextSpec,
+  corner: number,
+  point: { x: number; y: number },
+): DrawTextSpec {
+  const bb = balloonLayerBBox(spec);
+  const next: DrawBBox = { ...bb };
+  if (corner === 0 || corner === 3)
+    next.minX = Math.min(point.x, bb.maxX - 40);
+  else next.maxX = Math.max(point.x, bb.minX + 40);
+  if (corner === 0 || corner === 1)
+    next.minY = Math.min(point.y, bb.maxY - 40);
+  else next.maxY = Math.max(point.y, bb.minY + 40);
+  const sx = (next.maxX - next.minX) / Math.max(1, bb.maxX - bb.minX);
+  const sy = (next.maxY - next.minY) / Math.max(1, bb.maxY - bb.minY);
+  const map = (p: { x: number; y: number }) => ({
+    x: next.minX + (p.x - bb.minX) * sx,
+    y: next.minY + (p.y - bb.minY) * sy,
+  });
+  const mapRect = (r: DrawBBox): DrawBBox => {
+    const a = map({ x: r.minX, y: r.minY });
+    const b = map({ x: r.maxX, y: r.maxY });
+    return { minX: a.x, minY: a.y, maxX: b.x, maxY: b.y };
+  };
+  const mapTail = (tail: BalloonSpec["tail"]) =>
+    tail
+      ? {
+          ...map(tail),
+          base: tail.base ? map(tail.base) : undefined,
+          baseWidth:
+            tail.baseWidth != null
+              ? tail.baseWidth * ((sx + sy) / 2)
+              : undefined,
+        }
+      : null;
+  return {
+    ...spec,
+    rect: mapRect(spec.rect),
+    params: {
+      ...spec.params,
+      offsetX: (spec.params.offsetX ?? 0) * sx,
+      offsetY: (spec.params.offsetY ?? 0) * sy,
+    },
+    balloon: spec.balloon
+      ? { ...spec.balloon, tail: mapTail(spec.balloon.tail) }
+      : spec.balloon,
+    extraBalloons: (spec.extraBalloons ?? []).map((b) => ({
+      ...b,
+      rect: mapRect(b.rect),
+      tail: mapTail(b.tail),
+      offsetX: (b.offsetX ?? 0) * sx,
+      offsetY: (b.offsetY ?? 0) * sy,
+    })),
+  };
+}
+
 // Eraser-mode lobe removal (keim 2026-12-28): tapping a
 // balloon in 消しゴム mode deletes that lobe. Deleting an
 // extra just drops it. Deleting the primary promotes the

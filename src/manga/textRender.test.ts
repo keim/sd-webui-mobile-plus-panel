@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { balloonItemFromPress, balloonOutlinePoints, balloonOutlineWidthScale, balloonOvershoot, pointInBalloon, balloonLobeMoved, balloonLobeRemoved, balloonLobeResized, balloonLobes, balloonTailDropSettled, balloonTailRemoved, lobeIndexAt, lobeParams, tailFromDrag, textBitmapBBox, textBlockBBox, textItemIndexAt, textItemRemoved, normalizeTextSpec, textScaleDrag } from "./textRender";
+import { balloonItemFromPress, balloonOutlinePoints, balloonOutlineWidthScale, balloonOvershoot, pointInBalloon, balloonLayerBBox, balloonLayerMoved, balloonLayerResized, balloonLobeMoved, balloonLobeRemoved, balloonLobeResized, balloonLobes, balloonTailDropSettled, balloonTailRemoved, lobeIndexAt, lobeParams, tailFromDrag, textBitmapBBox, textBlockBBox, textItemIndexAt, textItemRemoved, normalizeTextSpec, textScaleDrag } from "./textRender";
 import {
   BALLOON_ELLIPSE_N,
   BALLOON_HEIGHT_SCALE,
@@ -435,6 +435,45 @@ describe("independent lobe move / resize (keim 2026-12-28)", () => {
     const shrunk = balloonLobeResized(multi, 0, 0, { x: 900, y: 900 });
     expect(shrunk.extraBalloons![0]!.rect).toEqual(
       { minX: 710, minY: 610, maxX: 750, maxY: 650 });
+  });
+});
+
+describe("whole-layer move / resize (keim 2026-12-31)", () => {
+  const multi: DrawTextSpec = {
+    ...base,
+    balloon: { shape: "ellipse", fill: "#ffffff",
+      tail: { x: 700, y: 650, base: { x: 500, y: 350 }, baseWidth: 24 } },
+    extraBalloons: [
+      { tail: null,
+        rect: { minX: 550, minY: 400, maxX: 750, maxY: 650 },
+        text: "追加", offsetX: 10, offsetY: -5 },
+    ],
+  };
+  it("layer bbox unions lobes and tail", () => {
+    expect(balloonLayerBBox(multi)).toEqual(
+      { minX: 400, minY: 200, maxX: 750, maxY: 650 });
+  });
+  it("move translates every lobe and tail together", () => {
+    const moved = balloonLayerMoved(multi, 30, -20);
+    expect(moved.rect).toEqual(
+      { minX: 430, minY: 180, maxX: 630, maxY: 480 });
+    expect(moved.extraBalloons![0]!.rect).toEqual(
+      { minX: 580, minY: 380, maxX: 780, maxY: 630 });
+    expect(moved.balloon?.tail).toEqual(
+      { x: 730, y: 630, base: { x: 530, y: 330 }, baseWidth: 24 });
+  });
+  it("vertex resize maps every lobe through the bbox change", () => {
+    // Layer bbox 350x450, SE vertex -> (1100,1100):
+    // sx=2, sy=2, NW fixed.
+    const resized = balloonLayerResized(multi, 2, { x: 1100, y: 1100 });
+    expect(balloonLayerBBox(resized)).toEqual(
+      { minX: 400, minY: 200, maxX: 1100, maxY: 1100 });
+    expect(resized.rect).toEqual(
+      { minX: 400, minY: 200, maxX: 800, maxY: 800 });
+    expect(resized.extraBalloons![0]!.rect).toEqual(
+      { minX: 700, minY: 600, maxX: 1100, maxY: 1100 });
+    expect(resized.extraBalloons![0]!.offsetX).toBe(20);
+    expect(resized.balloon?.tail?.baseWidth).toBeCloseTo(48);
   });
 });
 

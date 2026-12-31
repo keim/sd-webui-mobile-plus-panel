@@ -2071,6 +2071,50 @@ export function replacePanel(page: MangaPage, panel: PanelGroup): MangaPage {
   };
 }
 
+// Move one layer to another panel (keim 2026-12-31
+// manga-pane balloon edit): balloon / text layers may
+// cross panels by drag. Page coordinates are shared,
+// so the layer keeps its page position as-is and lands
+// on top of the destination panel. The caller may pass
+// a modified copy of the layer (the live drag state).
+// Null when the destination is at the layer cap.
+export function moveLayerToPanel(
+  page: MangaPage,
+  fromPanelId: string,
+  layer: Layer,
+  toPanelId: string,
+): MangaPage | null {
+  if (fromPanelId === toPanelId) {
+    const panel = page.panels.find((p) => p.id === fromPanelId);
+    if (!panel) return null;
+    return replacePanel(page, {
+      ...panel,
+      layers: panel.layers.map((l) => (l.id === layer.id ? layer : l)),
+      contentVersion: panel.contentVersion + 1,
+    });
+  }
+  const dest = page.panels.find((p) => p.id === toPanelId);
+  if (!dest || !canAddLayer(dest)) return null;
+  return {
+    ...page,
+    panels: page.panels.map((p) => {
+      if (p.id === fromPanelId)
+        return {
+          ...p,
+          layers: p.layers.filter((l) => l.id !== layer.id),
+          contentVersion: p.contentVersion + 1,
+        };
+      if (p.id === toPanelId)
+        return {
+          ...p,
+          layers: [...p.layers, layer],
+          contentVersion: p.contentVersion + 1,
+        };
+      return p;
+    }),
+  };
+}
+
 export function replacePage(doc: MangaDocument, page: MangaPage, now: number = Date.now()): MangaDocument {
   return {
     ...doc,

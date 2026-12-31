@@ -35,6 +35,7 @@ import {
   isServerReferenceLayer,
   markLayerPixelEdited,
   panelAtPoint,
+  moveLayerToPanel,
   referencedAssetIds,
   splitPanel,
   splitPanelInPage,
@@ -513,6 +514,30 @@ describe("panel collection edits", () => {
     expect(panelAtPoint(page, 900, 900)).toBeNull();
     page = removePanel(page, b.id);
     expect(page.panels.map((p) => p.id)).toEqual([a.id]);
+  });
+
+  it("moveLayerToPanel crosses panels, cap rejects", () => {
+    const ids = seqIds();
+    const doc = createDocument("t", ids, 0);
+    let page = doc.pages[0]!;
+    const a = createPanel(rect, ids);
+    const b = createPanel({ minX: 200, minY: 200, maxX: 600, maxY: 500 }, ids);
+    const layer = createTextLayer(
+      DEFAULT_BALLOON_PARAMS,
+      { minX: 100, minY: 100, maxX: 300, maxY: 300 }, null, ids);
+    page = addPanel(addPanel(page,
+      { ...a, layers: [layer] }), b);
+    const moved = moveLayerToPanel(page, a.id, layer, b.id)!;
+    expect(moved.panels.find((p) => p.id === a.id)?.layers).toHaveLength(0);
+    expect(moved.panels.find((p) => p.id === b.id)?.layers[0]?.id)
+      .toBe(layer.id);
+    const full = {
+      ...b,
+      layers: Array.from({ length: 10 }, () => layer),
+    };
+    const capped = addPanel(addPanel(doc.pages[0]!,
+      { ...a, layers: [layer] }), full);
+    expect(moveLayerToPanel(capped, a.id, layer, b.id)).toBeNull();
   });
 
   it("duplicatePanel assigns fresh ids and offsets", () => {
