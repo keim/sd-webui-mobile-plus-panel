@@ -2504,6 +2504,33 @@ export function MangaPane(props: {
                 } else {
                   next = balloonLayerResized(
                     spec, balloonDrag.corner, cur);
+                  // The placement affine maps rect-local
+                  // to page, so a spec-space shift alone
+                  // leaves the layer where it was (keim
+                  // 2026-12-31 bug: top / left resize only
+                  // changed the size). Re-anchor the
+                  // affine so the opposite bbox corner
+                  // keeps its page position.
+                  const bb = balloonLayerBBox(spec);
+                  const opp = [
+                    { x: bb.maxX, y: bb.maxY },
+                    { x: bb.minX, y: bb.maxY },
+                    { x: bb.minX, y: bb.minY },
+                    { x: bb.maxX, y: bb.minY },
+                  ][balloonDrag.corner]!;
+                  const oppPage = affineApply(
+                    orig.affine,
+                    opp.x - orig.rect.minX,
+                    opp.y - orig.rect.minY);
+                  const lx = opp.x - next.rect.minX;
+                  const ly = opp.y - next.rect.minY;
+                  nextAffine = {
+                    ...orig.affine,
+                    e: oppPage.x -
+                      (orig.affine.a * lx + orig.affine.c * ly),
+                    f: oppPage.y -
+                      (orig.affine.b * lx + orig.affine.d * ly),
+                  };
                 }
               } else if (balloonDrag.kind === "rotate") {
                 const quad = lobePageQuad(
@@ -2585,6 +2612,18 @@ export function MangaPane(props: {
                       y: Math.round(caughtSpec.y) };
               } else if (balloonDrag.kind === "move") {
                 next = balloonLayerMoved(spec, dx, dy);
+                // Same rect-local affine anchoring as
+                // the vertex resize: shifting the spec
+                // rect alone does not move the layer on
+                // the page, so translate the affine by
+                // the drag delta in page space.
+                nextAffine = {
+                  ...orig.affine,
+                  e: orig.affine.e +
+                    orig.affine.a * dx + orig.affine.c * dy,
+                  f: orig.affine.f +
+                    orig.affine.b * dx + orig.affine.d * dy,
+                };
               } else if (balloonDrag.kind === "tail" && lobe) {
                 const tail = tailFromDrag(
                   lobe, balloonDrag.startSpec, cur);
