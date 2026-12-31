@@ -751,7 +751,6 @@ export function MangaPane(props: {
     // cross-panel drag (keim 2026-12-31); panelId
     // stays the drag-start panel.
     currentPanelId: string;
-    crossPanelArmed?: boolean;
     // See DragState.applyCount: live writes rebuild
     // from the drag-start page, so versions advance
     // by this count to keep the composite updating.
@@ -1801,11 +1800,9 @@ export function MangaPane(props: {
   // Live drag write (keim 2026-12-31): rebuild from
   // the drag-start page so a cross-panel transfer is
   // atomic with the move / resize. The destination is
-  // the topmost panel at the pointer (panel judgment
-  // is top priority); at drag start that is the panel
-  // over the press point, so dragging a balloon under
-  // a solo foreground panel moves the layer into that
-  // solo panel as soon as the drag starts. Outside
+  // judged by the layer midpoint, not the drag point
+  // (keim 2026-12-31): the topmost panel at the
+  // midpoint of the layer bbox in page space. Outside
   // every panel the layer stays in its current panel.
   // A destination at the layer cap keeps the layer in
   // its current panel (judgment).
@@ -1813,19 +1810,9 @@ export function MangaPane(props: {
     drag: NonNullable<typeof balloonDragRef.current>,
     spec: DrawTextSpec,
     affine: TextLayer["affine"] | undefined,
-    pt: { x: number; y: number },
     crossPanel: boolean,
   ) => {
     if (!drag.origLayer || !drag.layerId) return;
-    // First armed application judges by the press
-    // point (the solo panel over the balloon); after
-    // that the pointer position decides.
-    const judgePt = drag.crossPanelArmed ? pt : drag.startPage;
-    if (crossPanel) drag.crossPanelArmed = true;
-    const dest = crossPanel
-      ? panelAtPoint(drag.origPage, judgePt.x, judgePt.y)?.id ??
-        drag.currentPanelId
-      : drag.currentPanelId;
     // Every live write rebuilds from the drag-start
     // page, so a plain +1 version is identical on
     // every move and the composite scheduler stops
@@ -1845,6 +1832,19 @@ export function MangaPane(props: {
       ...(affine ? { affine } : {}),
       contentVersion: drag.origLayer.contentVersion + count,
     };
+    // Layer midpoint in page space: the center of the
+    // layer bbox quad (all lobes + tails; the text
+    // block for plain text), through the placement
+    // affine so rotation is followed.
+    const quad = lobePageQuad(layer, balloonLayerBBox(spec));
+    const midpoint = {
+      x: (quad[0]!.x + quad[2]!.x) / 2,
+      y: (quad[0]!.y + quad[2]!.y) / 2,
+    };
+    const dest = crossPanel
+      ? panelAtPoint(drag.origPage, midpoint.x, midpoint.y)?.id ??
+        drag.currentPanelId
+      : drag.currentPanelId;
     const movedPage =
       moveLayerToPanel(drag.origPage, drag.panelId, layer, dest) ??
       moveLayerToPanel(
@@ -2699,7 +2699,7 @@ export function MangaPane(props: {
               }
               if (next && balloonDrag.layerId) {
                 applyDragSpec(
-                  balloonDrag, next, nextAffine, pt,
+                  balloonDrag, next, nextAffine,
                   balloonDrag.kind === "move" ||
                     balloonDrag.kind === "textItem" ||
                     balloonDrag.kind === "vertex" ||
@@ -2958,7 +2958,19 @@ export function MangaPane(props: {
             updatePage(replacePanel(page, placed.panel));
             setBalloonSeed(newBalloonSeed());
             setSelectedPanelId(panel.id);
-            openBalloonText(panel.id, placed.layer, -1);
+            // A new balloon is blank and selected only;
+            // the text input does not open (keim
+            // 2026-12-31). Re-tapping the selected
+            // balloon opens it.
+            balloonTargetRef.current = {
+              panelId: panel.id, layerId: placed.layer.id,
+            };
+            setBalloonSelection({
+              panelId: panel.id, layerId: placed.layer.id,
+              index: -1,
+            });
+            setBalloonText(null);
+            setBalloonMessage(null);
           }
         }
       }
@@ -4303,36 +4315,37 @@ export function MangaPane(props: {
                 applied to the last touched balloon layer,
                 judgment); モード is the eraser toggle. */}
             {balloonText && (
+              /* Text edit popup (keim 2026-12-31): the
+                 same text input area as the process
+                 pane's balloon-layer draw, overlaid on
+                 the operation panel (and the capsule
+                 below it); round ✕ close at top-right,
+                 rows 5. Opened only by re-tapping the
+                 selected balloon / text, never by
+                 creating one. */
               <div
-                className="grid items-center gap-2 px-2 py-2"
-                style={{ gridTemplateColumns: "1fr auto" }}
+                className="absolute inset-x-2 z-40 border border-[var(--border)] bg-[var(--surface)] px-2 py-2"
+                role="group"
+                aria-label="テキスト編集"
+                style={{ bottom: "-4.25rem" }}
               >
-                <input
-                  type="text"
-                  aria-label="吹き出しテキスト"
-                  value={balloonText.text}
-                  autoFocus
-                  onChange={(e) => updateBalloonText(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter") setBalloonText(null);
-                  }}
-                  placeholder="セリフ"
-                  className="min-w-0 border border-[var(--border)] bg-[var(--surface)] px-2 text-base text-[var(--text)] rounded-[var(--radius)]"
-                  style={{ minHeight: "2.75rem" }}
-                />
                 <button
                   type="button"
-                  aria-label="吹き出しテキスト確定"
+                  aria-label="テキスト編集を閉じる"
                   onClick={() => setBalloonText(null)}
-                  className="rounded-full border border-[var(--border)] px-4 text-sm font-semibold"
-                  style={{
-                    minHeight: "2.75rem",
-                    backgroundColor: "var(--accent)",
-                    color: "var(--accent-text)",
-                  }}
+                  className="absolute right-1 top-1 z-10 flex items-center justify-center rounded-full border border-[var(--border)] bg-[var(--surface)] text-sm font-semibold"
+                  style={{ width: "2rem", height: "2rem", minHeight: "2rem" }}
                 >
-                  確定
+                  ✕
                 </button>
+                <textarea
+                  aria-label="テキストレイヤーの文字列"
+                  value={balloonText.text}
+                  rows={5}
+                  autoFocus
+                  onChange={(e) => updateBalloonText(e.target.value)}
+                  className="w-full border border-[var(--border)] bg-[var(--surface)] px-2 py-1 pr-10 text-sm text-[var(--text)]"
+                />
               </div>
             )}
             {balloonMessage && (
