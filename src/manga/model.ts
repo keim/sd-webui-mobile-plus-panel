@@ -2745,9 +2745,13 @@ export function syncSplitTree(page: MangaPage): MangaPage {
 // re-materialized from the tree at the new size/settings.
 // Independent (free) panels scale their frame coordinates
 // by the page width/height change rates. Layer placement
-// (every panel, and pageLayers) scales by the same rates
-// via the affine, so relative position/size survive; spec
-// coordinates (rect / center / placements) are untouched.
+// keeps its aspect ratio even when the panel frame's
+// aspect changes (keim 2027-01-01): each panel's layers
+// scale uniformly by the cover rate of the frame bbox
+// (short-side match, overflow cropped by the frame clip),
+// anchored center-to-center, via the affine; pageLayers
+// do the same against the page itself. Spec coordinates
+// (rect / center / placements) are untouched.
 export function applyPageSettings(
   page: MangaPage,
   width: number,
@@ -2757,45 +2761,76 @@ export function applyPageSettings(
   const sx = page.width > 0 ? width / page.width : 1;
   const sy = page.height > 0 ? height / page.height : 1;
   const scaled = sx !== 1 || sy !== 1;
-  const scaleAffine = (m: AffineMatrix): AffineMatrix => ({
-    a: m.a * sx, b: m.b * sy, c: m.c * sx, d: m.d * sy,
-    e: m.e * sx, f: m.f * sy,
-  });
-  const scaleLayer = (layer: Layer): Layer =>
-    scaled
-      ? { ...layer, affine: scaleAffine(layer.affine),
-          contentVersion: layer.contentVersion + 1 }
-      : layer;
   const leafIds = treePanelIds(page);
-  const panels = page.panels.map((panel) => {
-    const layers = panel.layers.map(scaleLayer);
-    if (leafIds.has(panel.id)) {
-      // Frame follows the tree via syncSplitTree below.
-      return scaled
-        ? { ...panel, layers, contentVersion: panel.contentVersion + 1 }
-        : panel;
-    }
-    if (!scaled) return panel;
-    return {
-      ...panel,
-      frame: {
-        ...panel.frame,
-        points: panel.frame.points.map((pt) => ({
-          x: pt.x * sx, y: pt.y * sy,
-        })) as LayerQuad,
-      },
-      layers,
-      contentVersion: panel.contentVersion + 1,
-    };
-  });
-  return syncSplitTree({
+  // Provisional page at the new size/settings so tree
+  // frames are known before layers are placed against
+  // them; free frames scale by the page rates.
+  const provisional = syncSplitTree({
     ...page,
     width,
     height,
     settings,
-    panels,
-    pageLayers: page.pageLayers.map(scaleLayer),
+    panels: page.panels.map((panel) =>
+      scaled && !leafIds.has(panel.id)
+        ? {
+            ...panel,
+            frame: {
+              ...panel.frame,
+              points: panel.frame.points.map((pt) => ({
+                x: pt.x * sx, y: pt.y * sy,
+              })) as LayerQuad,
+            },
+          }
+        : panel,
+    ),
   });
+  const coverLayer = (
+    layer: Layer,
+    oldBox: DrawBBox,
+    newBox: DrawBBox,
+  ): Layer => {
+    if (!scaled) return layer;
+    const oldW = Math.max(1, oldBox.maxX - oldBox.minX);
+    const oldH = Math.max(1, oldBox.maxY - oldBox.minY);
+    const s = Math.max(
+      (newBox.maxX - newBox.minX) / oldW,
+      (newBox.maxY - newBox.minY) / oldH,
+    );
+    const ocx = (oldBox.minX + oldBox.maxX) / 2;
+    const ocy = (oldBox.minY + oldBox.maxY) / 2;
+    const ncx = (newBox.minX + newBox.maxX) / 2;
+    const ncy = (newBox.minY + newBox.maxY) / 2;
+    const m = layer.affine;
+    return {
+      ...layer,
+      affine: {
+        a: m.a * s, b: m.b * s, c: m.c * s, d: m.d * s,
+        e: ncx + s * (m.e - ocx),
+        f: ncy + s * (m.f - ocy),
+      },
+      contentVersion: layer.contentVersion + 1,
+    };
+  };
+  const panels = provisional.panels.map((panel) => {
+    const old = page.panels.find((p) => p.id === panel.id);
+    if (!old || !scaled) return panel;
+    return {
+      ...panel,
+      layers: old.layers.map((layer) =>
+        coverLayer(layer, frameBBox(old.frame), frameBBox(panel.frame))),
+      contentVersion: panel.contentVersion + 1,
+    };
+  });
+  return {
+    ...provisional,
+    panels,
+    pageLayers: page.pageLayers.map((layer) =>
+      coverLayer(
+        layer,
+        { minX: 0, minY: 0, maxX: page.width, maxY: page.height },
+        { minX: 0, minY: 0, maxX: width, maxY: height },
+      )),
+  };
 }
 
 function mapTree(

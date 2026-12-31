@@ -929,6 +929,17 @@ export function MangaPane(props: {
   useEffect(() => {
     if (tool !== "split") setPanelSettingsOpen(false);
   }, [tool]);
+  // Keep the guideline point inside the page when the
+  // page size shrinks or another page opens (keim
+  // 2027-01-01).
+  useEffect(() => {
+    if (!page) return;
+    setGuidelinePoint((g) => {
+      const x = Math.min(page.width, Math.max(0, g.x));
+      const y = Math.min(page.height, Math.max(0, g.y));
+      return x === g.x && y === g.y ? g : { x, y };
+    });
+  }, [page?.width, page?.height]);
 
   useEffect(() => () => clearLongPress(), []);
 
@@ -2560,9 +2571,17 @@ export function MangaPane(props: {
         if (pt) {
           if (balloonDrag.kind === "guideline") {
             const g0 = balloonDrag.guidelineStart ?? pt;
+            // Drag range is inside the manga page
+            // (keim 2027-01-01).
             setGuidelinePoint({
-              x: g0.x + pt.x - balloonDrag.startPage.x,
-              y: g0.y + pt.y - balloonDrag.startPage.y,
+              x: Math.min(
+                balloonDrag.origPage.width,
+                Math.max(0, g0.x + pt.x - balloonDrag.startPage.x),
+              ),
+              y: Math.min(
+                balloonDrag.origPage.height,
+                Math.max(0, g0.y + pt.y - balloonDrag.startPage.y),
+              ),
             });
           } else if (balloonDrag.kind === "create") {
             setBalloonDragRect({

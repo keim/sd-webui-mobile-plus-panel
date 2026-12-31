@@ -1845,6 +1845,39 @@ describe("page settings edit / resize (keim 2026-12-28)", () => {
       .toEqual({ a: 0.5, b: 0, c: 0, d: 0.5, e: 50, f: 100 });
     expect(pageSettingsOf(next).marginPx).toBe(100);
   });
+  it("aspect change keeps layer aspect, short-side cover crop (keim 2027-01-01)", () => {
+    const doc = createDocument("t", seqIds(), 0, {
+      width: 1000, height: 2000, template: "none",
+      marginPercent: 0, gapVerticalPercent: 0, gapHorizontalPercent: 0,
+      frameWidthPx: 10,
+    });
+    const page0 = doc.pages[0]!;
+    const panel = page0.panels[0]!;
+    // Layer filling the old 1000x2000 frame.
+    const layer = createGradientLayer(
+      { minX: 0, minY: 0, maxX: 1000, maxY: 2000 },
+      "#000000", "#ffffff", seqIds());
+    const page = { ...page0, panels: [{ ...panel, layers: [layer] }] };
+    // Page becomes square: frame 1000x1000. Cover rate is
+    // max(1, 0.5) = 1, so the layer keeps its size/aspect
+    // and the frame clips the vertical overflow, centered.
+    const next = applyPageSettings(page, 1000, 1000,
+      defaultPageSettings(1000, 1000, 0, 0, 0, 10));
+    const affine = next.panels[0]!.layers[0]!.affine;
+    expect(affine.a).toBe(1);
+    expect(affine.d).toBe(1);
+    expect(affine.e).toBe(0);
+    expect(affine.f).toBe(-500);
+    // Widening instead: 2000x2000 frame, cover rate
+    // max(2, 1) = 2 uniformly (no horizontal stretch only).
+    const wide = applyPageSettings(page, 2000, 2000,
+      defaultPageSettings(2000, 2000, 0, 0, 0, 10));
+    const wa = wide.panels[0]!.layers[0]!.affine;
+    expect(wa.a).toBe(2);
+    expect(wa.d).toBe(2);
+    expect(wa.e).toBe(0);
+    expect(wa.f).toBe(-1000);
+  });
   it("settings-only change re-materializes tree frames, free panels untouched", () => {
     const doc = createDocument("t", seqIds(), 0, {
       width: 1000, height: 2000, template: "one",
