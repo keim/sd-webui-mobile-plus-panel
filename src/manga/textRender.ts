@@ -1078,10 +1078,12 @@ function drawTextAt(
         } else if (kind === "ellipsis") {
           ctx.fillText("︙", colX, y);
         } else if (kind === "punct") {
+          // 、。 shift upper right by 0.5em each
+          // (keim 2026-12-31, was 0.4em).
           ctx.fillText(
             cell,
-            colX + params.fontSize * 0.4,
-            y - params.fontSize * 0.4,
+            colX + params.fontSize * 0.5,
+            y - params.fontSize * 0.5,
           );
         } else if (kind === "smallKana") {
           // Small kana sit low in their em box; shift
