@@ -181,6 +181,12 @@ type DragState = {
   startClientY: number;
   origPanel: PanelGroup;
   armed: boolean;
+  // Live applications so far: each move rebuilds from
+  // the drag-start panel, so contentVersion must be
+  // orig + count or every move carries the same
+  // version and the composite scheduler sees no
+  // change after the first move (keim 2026-12-31).
+  applyCount?: number;
   // Split-line drags (keim 2026-12-22): node + geometry at
   // drag start; origPage restores on pinch cancel.
   splitNodeId?: string;
@@ -746,6 +752,10 @@ export function MangaPane(props: {
     // stays the drag-start panel.
     currentPanelId: string;
     crossPanelArmed?: boolean;
+    // See DragState.applyCount: live writes rebuild
+    // from the drag-start page, so versions advance
+    // by this count to keep the composite updating.
+    applyCount?: number;
     guidelineStart?: { x: number; y: number };
     layerId: string | null;
     lobeIndex: number;
@@ -1816,6 +1826,14 @@ export function MangaPane(props: {
       ? panelAtPoint(drag.origPage, judgePt.x, judgePt.y)?.id ??
         drag.currentPanelId
       : drag.currentPanelId;
+    // Every live write rebuilds from the drag-start
+    // page, so a plain +1 version is identical on
+    // every move and the composite scheduler stops
+    // after the first render (keim 2026-12-31:
+    // dragging barely updated). Advance versions by
+    // the application count instead.
+    drag.applyCount = (drag.applyCount ?? 0) + 1;
+    const count = drag.applyCount;
     const layer: TextLayer = {
       ...drag.origLayer,
       params: spec.params,
@@ -1825,13 +1843,22 @@ export function MangaPane(props: {
       balloon: spec.balloon,
       extraBalloons: spec.extraBalloons ?? [],
       ...(affine ? { affine } : {}),
-      contentVersion: drag.origLayer.contentVersion + 1,
+      contentVersion: drag.origLayer.contentVersion + count,
     };
-    const nextPage =
+    const movedPage =
       moveLayerToPanel(drag.origPage, drag.panelId, layer, dest) ??
       moveLayerToPanel(
         drag.origPage, drag.panelId, layer, drag.currentPanelId);
-    if (!nextPage) return;
+    if (!movedPage) return;
+    const nextPage: MangaPage = {
+      ...movedPage,
+      panels: movedPage.panels.map((pn) => {
+        const orig = drag.origPage.panels.find((o) => o.id === pn.id);
+        return orig && pn.contentVersion !== orig.contentVersion
+          ? { ...pn, contentVersion: orig.contentVersion + count }
+          : pn;
+      }),
+    };
     const landed = nextPage.panels.some(
       (pn) => pn.id === dest &&
         pn.layers.some((l) => l.id === layer.id))
@@ -2747,12 +2774,18 @@ export function MangaPane(props: {
       return;
     }
     const orig = drag.origPanel;
+    // Same constant-version trap as the balloon drag:
+    // rebuilding from the drag-start panel gives every
+    // move version orig+1, so the composite renders
+    // once and then sees no change. Advance by count.
+    drag.applyCount = (drag.applyCount ?? 0) + 1;
+    const dragVersion = orig.contentVersion + drag.applyCount;
     if (drag.kind === "move") {
       updatePage(
-        replacePanel(
-          currentPage,
-          translatePanel(orig, Math.round(dx), Math.round(dy)),
-        ),
+        replacePanel(currentPage, {
+          ...translatePanel(orig, Math.round(dx), Math.round(dy)),
+          contentVersion: dragVersion,
+        }),
       );
       return;
     }
@@ -2846,7 +2879,10 @@ export function MangaPane(props: {
           : pt,
       ) as LayerQuad;
     }
-    updatePage(replacePanel(currentPage, withFramePoints(orig, nextPoints)));
+    updatePage(replacePanel(currentPage, {
+      ...withFramePoints(orig, nextPoints),
+      contentVersion: dragVersion,
+    }));
   };
 
   const onPointerEnd = (e: React.PointerEvent<HTMLDivElement>) => {
