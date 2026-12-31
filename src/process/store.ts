@@ -109,6 +109,15 @@ export type ProcessState = {
   // the balloon adds a tail).
   drawBalloonTool: "balloon" | "tail";
   setDrawBalloonTool: Setter<"balloon" | "tail">;
+  // Plain-text guideline tool (keim 2026-12-31): one
+  // guideline point in the preview (canvas coords,
+  // initial top-left 0,0); its x / y lines are drawn
+  // and a text move's anchor catches on them. Session
+  // state only, never saved.
+  drawGuidelineTool: boolean;
+  setDrawGuidelineTool: Setter<boolean>;
+  drawGuidelinePoint: { x: number; y: number };
+  setDrawGuidelinePoint: Setter<{ x: number; y: number }>;
   // Selected balloon / text item (keim 2026-12-30):
   // exactly one across every balloon / text layer in
   // the panel; index -1 = primary. Its layer is the
@@ -305,6 +314,10 @@ export const useProcessStore = create<ProcessState>()((set, get) => ({
   setDrawTextEditOpen: makeSetter<boolean>(set, get, "drawTextEditOpen"),
   drawBalloonTool: "balloon",
   setDrawBalloonTool: makeSetter<"balloon" | "tail">(set, get, "drawBalloonTool"),
+  drawGuidelineTool: false,
+  setDrawGuidelineTool: makeSetter<boolean>(set, get, "drawGuidelineTool"),
+  drawGuidelinePoint: { x: 0, y: 0 },
+  setDrawGuidelinePoint: makeSetter<{ x: number; y: number }>(set, get, "drawGuidelinePoint"),
   drawTextSelection: null,
   setDrawTextSelection: makeSetter<{ layerId: number; index: number } | null>(set, get, "drawTextSelection"),
   drawBalloonLobeIndex: -1,

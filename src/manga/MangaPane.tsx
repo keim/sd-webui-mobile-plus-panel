@@ -32,7 +32,9 @@ import {
   balloonMoveHitZone,
   outwardCornerHit,
   outwardCornerHitZone,
-  snapRotationAngle,
+  detentRotationAngle,
+  detentGuidelinePoint,
+  steppedTextFontSize,
   affineApply,
   affineInvert,
   BALLOON_FONT_SIZE_STOPS,
@@ -670,8 +672,13 @@ export function MangaPane(props: {
   // function (judgment); モード is the eraser toggle,
   // like the draw panel.
   const [balloonTool, setBalloonTool] = useState<
-    "balloon" | "tail"
+    "balloon" | "tail" | "guideline"
   >("balloon");
+  // Guideline point (keim 2026-12-31): one point in
+  // the preview (page coords, initial top-left 0,0);
+  // its x / y lines are drawn and a text move's
+  // anchor catches on them. Session state only.
+  const [guidelinePoint, setGuidelinePoint] = useState({ x: 0, y: 0 });
   // Selected balloon / text (keim 2026-12-30): one
   // item across the page; tap selects, re-tap edits,
   // the former mode cell deletes it.
@@ -728,7 +735,7 @@ export function MangaPane(props: {
   } | null>(null);
   const balloonDragRef = useRef<{
     pointerId: number;
-    kind: "create" | "move" | "text" | "tail" | "tailTip" | "tap" | "textItem" | "vertex" | "rotate";
+    kind: "create" | "move" | "text" | "tail" | "tailTip" | "tap" | "textItem" | "vertex" | "rotate" | "guideline";
     corner?: number;
     wasSelected?: boolean;
     panelId: string;
@@ -1999,6 +2006,31 @@ export function MangaPane(props: {
       // only, and drag-only (a tap creates nothing).
       const pt = pagePointAt(e.clientX, e.clientY);
       if (!pt) return;
+      if (balloonTool === "guideline") {
+        setGuidelinePoint(pt);
+        balloonDragRef.current = {
+          wasSelected: false,
+          pointerId: e.pointerId,
+          startClientX: e.clientX,
+          startClientY: e.clientY,
+          startPage: pt,
+          origPage: page,
+          shiftY: 0,
+          armed: true,
+          kind: "guideline",
+          panelId: "",
+          layerId: null,
+          lobeIndex: -1,
+          startSpec: null,
+          origLayer: null,
+        };
+        try {
+          e.currentTarget.setPointerCapture?.(e.pointerId);
+        } catch {
+          // Synthetic / already-released pointer.
+        }
+        return;
+      }
       const hit = balloonHitAt(pt);
       const wasSelected = !!hit && !!balloonSelection &&
         balloonSelection.panelId === hit.panel.id &&
@@ -2309,7 +2341,9 @@ export function MangaPane(props: {
       if (balloonDrag.armed && activePointersRef.current.size <= 1) {
         const pt = pagePointAt(e.clientX, e.clientY);
         if (pt) {
-          if (balloonDrag.kind === "create") {
+          if (balloonDrag.kind === "guideline") {
+            setGuidelinePoint(pt);
+          } else if (balloonDrag.kind === "create") {
             setBalloonDragRect({
               minX: Math.min(balloonDrag.startPage.x, pt.x),
               minY: Math.min(balloonDrag.startPage.y, pt.y),
@@ -2340,8 +2374,11 @@ export function MangaPane(props: {
                     balloonDrag.startPage.x - opp.x,
                     balloonDrag.startPage.y - opp.y) || 1;
                   const d1 = Math.hypot(pt.x - opp.x, pt.y - opp.y);
-                  const fontSize = Math.round(Math.min(256,
-                    Math.max(12, spec.params.fontSize * d1 / d0)) * 10) / 10;
+                  // 2px steps; the panel value follows
+                  // the drag live (keim 2026-12-31).
+                  const fontSize = steppedTextFontSize(
+                    spec.params.fontSize * d1 / d0);
+                  setBalloonFontSize(fontSize);
                   next = {
                     ...spec,
                     params: { ...spec.params, fontSize },
@@ -2379,10 +2416,27 @@ export function MangaPane(props: {
                 const a1 = Math.atan2(pt.y - center.y, pt.x - center.x);
                 const base = Math.atan2(orig.affine.b, orig.affine.a);
                 const radius = Math.hypot(pt.x - center.x, pt.y - center.y);
-                const snapped = snapRotationAngle(
-                  base + (a1 - a0), radius,
-                  1 / Math.max(displayScale(), 0.01));
-                const delta = snapped - base;
+                // Detent, not snap (keim 2026-12-31):
+                // 45-degree steps plus the other text
+                // layers' angles in the same panel.
+                const panel0 = balloonDrag.origPage.panels.find(
+                  (pn) => pn.id === balloonDrag.panelId);
+                const otherAngles = (panel0?.layers ?? [])
+                  .filter((l) =>
+                    l.kind === "text" &&
+                    (l.variant ?? "balloon") === "text" &&
+                    l.id !== orig.id)
+                  .map((l) =>
+                    Math.atan2(
+                      (l as TextLayer).affine.b,
+                      (l as TextLayer).affine.a));
+                const deltaAngle = Math.atan2(
+                  Math.sin(a1 - a0), Math.cos(a1 - a0));
+                const caught = detentRotationAngle(
+                  base + deltaAngle, base, radius,
+                  1 / Math.max(displayScale(), 0.01),
+                  otherAngles);
+                const delta = caught - base;
                 const cos = Math.cos(delta);
                 const sin = Math.sin(delta);
                 const m = orig.affine;
@@ -2399,8 +2453,34 @@ export function MangaPane(props: {
                 };
               } else if (balloonDrag.kind === "textItem") {
                 const anchor = textAnchorOf(spec, balloonDrag.lobeIndex);
-                next = { ...spec, x: Math.round(anchor.x + dx),
-                      y: Math.round(anchor.y + dy) };
+                // Guideline detent (keim 2026-12-31):
+                // the anchor catches on the guideline
+                // point's x / y lines in page space.
+                const toPage = (a: { x: number; y: number }) =>
+                  affineApply(
+                    orig.affine,
+                    a.x - orig.rect.minX,
+                    a.y - orig.rect.minY);
+                const rawAnchor = {
+                  x: anchor.x + dx, y: anchor.y + dy,
+                };
+                const caughtPage = detentGuidelinePoint(
+                  toPage(rawAnchor),
+                  toPage(anchor),
+                  guidelinePoint,
+                  LETTERING_DETENT_BAND_PX /
+                    Math.max(displayScale(), 0.01));
+                const inv = affineInvert(orig.affine);
+                const caughtSpec = inv
+                  ? {
+                      x: orig.rect.minX +
+                        inv.a * caughtPage.x + inv.c * caughtPage.y + inv.e,
+                      y: orig.rect.minY +
+                        inv.b * caughtPage.x + inv.d * caughtPage.y + inv.f,
+                    }
+                  : rawAnchor;
+                next = { ...spec, x: Math.round(caughtSpec.x),
+                      y: Math.round(caughtSpec.y) };
               } else if (balloonDrag.kind === "move") {
                 next = balloonLobeMoved(
                   spec, balloonDrag.lobeIndex, dx, dy);
@@ -3282,6 +3362,31 @@ export function MangaPane(props: {
                 </g>
               );
             })}
+            {tool === "balloon" && (
+              <g pointerEvents="none" data-manga-guideline="true">
+                <line
+                  x1={guidelinePoint.x} y1={0}
+                  x2={guidelinePoint.x} y2={page.height}
+                  stroke="rgba(0,0,0,0.5)"
+                  strokeWidth={2 / Math.max(scale, 0.01)}
+                  strokeDasharray={`${6 / Math.max(scale, 0.01)} ${6 / Math.max(scale, 0.01)}`}
+                />
+                <line
+                  x1={0} y1={guidelinePoint.y}
+                  x2={page.width} y2={guidelinePoint.y}
+                  stroke="rgba(0,0,0,0.5)"
+                  strokeWidth={2 / Math.max(scale, 0.01)}
+                  strokeDasharray={`${6 / Math.max(scale, 0.01)} ${6 / Math.max(scale, 0.01)}`}
+                />
+                <rect
+                  x={guidelinePoint.x - 3 / Math.max(scale, 0.01)}
+                  y={guidelinePoint.y - 3 / Math.max(scale, 0.01)}
+                  width={6 / Math.max(scale, 0.01)}
+                  height={6 / Math.max(scale, 0.01)}
+                  fill="rgba(0,0,0,0.5)"
+                />
+              </g>
+            )}
             {balloonDragRect && (
               <rect
                 data-manga-balloon-drag-rect="true"
@@ -4204,12 +4309,13 @@ export function MangaPane(props: {
             )}
             <div
               className="grid"
-              style={{ gridTemplateColumns: "repeat(6, minmax(0, 1fr))" }}
+              style={{ gridTemplateColumns: "repeat(7, minmax(0, 1fr))" }}
             >
               {(
                 [
                   ["balloon", "フキダシ", "M4 4h16v12H9l-5 4z"],
                   ["tail", "しっぽ", "M4 4h13v10H9l-5 5zM17 14l4 6"],
+                  ["guideline", "ガイドライン", "M12 3v18M3 12h18M12 12h.01"],
                 ] as const
               ).map(([key, label, d]) => (
                 <button

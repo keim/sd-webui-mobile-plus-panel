@@ -24,6 +24,9 @@ import {
   fontSizeStopIndex,
   layerHandleDragQuad,
   snapRotationAngle,
+  detentRotationAngle,
+  detentGuidelinePoint,
+  steppedTextFontSize,
   imageSpecOf,
   DEFAULT_IMAGE_SPEC,
   outwardCornerHit,
@@ -320,5 +323,49 @@ describe("lettering offset detent at 0,0 (keim 2026-12-30)", () => {
       .toEqual({ offsetX: 0, offsetY: 0 });
     expect(detentLetteringOffset(50, -50, 0, 0, 20))
       .toEqual({ offsetX: 30, offsetY: -30 });
+  });
+});
+
+describe("text rotation detent (keim 2026-12-31)", () => {
+  const deg = Math.PI / 180;
+  // Radius 200 at scale 1: band = 20/200 = 0.1 rad.
+  it("no pull-in before 45, parks across it, then catches up", () => {
+    expect(detentRotationAngle(44 * deg, 10 * deg, 200)).toBeCloseTo(44 * deg);
+    expect(detentRotationAngle(45 * deg, 10 * deg, 200)).toBeCloseTo(45 * deg);
+    expect(detentRotationAngle(48 * deg, 10 * deg, 200)).toBeCloseTo(45 * deg);
+    const mid = detentRotationAngle(70 * deg, 10 * deg, 200);
+    expect(mid).toBeGreaterThan(45 * deg);
+    expect(mid).toBeLessThan(70 * deg);
+    // Meets the pointer at the next catch angle, parks again.
+    expect(detentRotationAngle(90 * deg, 10 * deg, 200)).toBeCloseTo(90 * deg);
+    expect(detentRotationAngle(93 * deg, 10 * deg, 200)).toBeCloseTo(90 * deg);
+  });
+  it("catches another text layer's angle", () => {
+    expect(detentRotationAngle(32 * deg, 10 * deg, 200, 1, [30 * deg]))
+      .toBeCloseTo(30 * deg);
+    expect(detentRotationAngle(28 * deg, 10 * deg, 200, 1, [30 * deg]))
+      .toBeCloseTo(28 * deg);
+  });
+  it("start beyond a catch angle is not pulled back; start on one parks", () => {
+    expect(detentRotationAngle(50 * deg, 48 * deg, 200)).toBeCloseTo(50 * deg);
+    expect(detentRotationAngle(3 * deg, 0, 200)).toBeCloseTo(0);
+    expect(detentRotationAngle(-3 * deg, 0, 200)).toBeCloseTo(0);
+  });
+});
+
+describe("guideline detent + font step (keim 2026-12-31)", () => {
+  it("anchor parks on the guideline lines for the band", () => {
+    expect(detentGuidelinePoint({ x: 95, y: 130 }, { x: 50, y: 50 }, { x: 100, y: 100 }, 20))
+      .toEqual({ x: 95, y: 110 });
+    expect(detentGuidelinePoint({ x: 110, y: 110 }, { x: 50, y: 50 }, { x: 100, y: 100 }, 20))
+      .toEqual({ x: 100, y: 100 });
+    expect(detentGuidelinePoint({ x: 130, y: 80 }, { x: 50, y: 50 }, { x: 100, y: 100 }, 20))
+      .toEqual({ x: 110, y: 80 });
+  });
+  it("font size steps by 2px within 12..256", () => {
+    expect(steppedTextFontSize(61)).toBe(62);
+    expect(steppedTextFontSize(60.9)).toBe(60);
+    expect(steppedTextFontSize(5)).toBe(12);
+    expect(steppedTextFontSize(300)).toBe(256);
   });
 });

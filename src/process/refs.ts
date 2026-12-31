@@ -428,3 +428,12 @@ export const stampPasteRef: {
     erase: boolean;
   } | null;
 } = { current: null };
+
+// Guideline point drag (keim 2026-12-31): dragging in
+// the preview with the guideline tool moves the one
+// guideline point.
+export const guidelineDragRef: { current: {
+    pointerId: number;
+  } | null } = {
+  current: null,
+};

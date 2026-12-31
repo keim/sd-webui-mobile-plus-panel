@@ -42,6 +42,7 @@ import {
   newBalloonSeed,
   TEXT_DRAG_POINT_BELOW_PX,
   detentLetteringOffset,
+  detentGuidelinePoint,
   LETTERING_DETENT_BAND_PX,
   balloonMoveHit,
   DRAG_ARM_PX,
@@ -138,6 +139,7 @@ import {
   balloonTailDragRef,
   balloonTextDragRef,
   textItemDragRef,
+  guidelineDragRef,
   dofDepthRef,
   dofDragRef,
   dofFocalRef,
@@ -325,6 +327,8 @@ export function useProcessLogic(deps: Record<string, any>) {
   const setDrawTextEditOpen = useProcessStore((s) => s.setDrawTextEditOpen);
   const drawBalloonTool = useProcessStore((s) => s.drawBalloonTool);
   const setDrawBalloonTool = useProcessStore((s) => s.setDrawBalloonTool);
+  const drawGuidelineTool = useProcessStore((s) => s.drawGuidelineTool);
+  const setDrawGuidelinePoint = useProcessStore((s) => s.setDrawGuidelinePoint);
   const setDrawTextSelection = useProcessStore((s) => s.setDrawTextSelection);
   const setDrawBalloonLobeIndex = useProcessStore((s) => s.setDrawBalloonLobeIndex);
   const setDrawPenTool = useProcessStore((s) => s.setDrawPenTool);
@@ -2514,6 +2518,17 @@ function cropDragQuad(
       !!drawLayerDataRef.current.get(drawActiveLayerRef.current)?.image ||
         drawLayerDataRef.current.get(drawActiveLayerRef.current)
           ?.text?.variant === "text",
+      // Plain-text rotation detent (keim 2026-12-31):
+      // 45-degree steps plus the other text layers'
+      // angles in this panel.
+      drawLayerDataRef.current.get(drawActiveLayerRef.current)
+        ?.text?.variant === "text"
+        ? drawLayerOrderRef.current
+            .filter((id) => id !== drawActiveLayerRef.current)
+            .map((id) => drawLayerDataRef.current.get(id))
+            .filter((d) => d?.text?.variant === "text" && d.cutout)
+            .map((d) => Math.atan2(d!.cutout!.affine.b, d!.cutout!.affine.a))
+        : undefined,
     );
   }
 
@@ -2586,7 +2601,12 @@ function applyCropDrag(
         );
         const { canvas: bmp } = renderTextBitmap(spec);
         drag.affine = affine;
+        const fontChanged =
+          data.text?.params.fontSize !== spec.params.fontSize;
         data.text = spec;
+        // Panel font-size value follows the drag live
+        // (keim 2026-12-31), not only at settle.
+        if (fontChanged) syncDrawLayerUI();
         data.cutout = { image: bmp, x: 0, y: 0, affine };
         data.bbox = quadBBox(quad);
         drawBitmapAffine(ctx, bmp, 0, 0, affine);
@@ -2971,6 +2991,20 @@ function onCropPointerDown(e: ReactPointerEvent<HTMLElement>) {
       // Synthetic or already-released pointer: taps still work.
     }
     if (layerOpen || drawTextTransformActive()) {
+      // Guideline tool (keim 2026-12-31): a press /
+      // drag in the preview moves the one guideline
+      // point; text operations never run here.
+      if (
+        drawGuidelineTool &&
+        drawLayerDataRef.current.get(drawActiveLayerRef.current)
+          ?.text?.variant === "text"
+      ) {
+        cropTapRef.current = null;
+        guidelineDragRef.current = { pointerId: e.pointerId };
+        setDrawGuidelinePoint({ x: point.x, y: point.y });
+        renderDrawBBoxOverlay();
+        return;
+      }
       // Layer-function handles (keim 2026-12-30): shared
       // by the layer tool and plain-text draw, where the
       // same corner / edge / rotation handles scale and
@@ -3582,6 +3616,12 @@ function onCropPointerDown(e: ReactPointerEvent<HTMLElement>) {
 function onCropPointerMove(e: ReactPointerEvent<HTMLElement>) {
     const point = drawPointFromEvent(e);
     if (!point) return;
+    const guideDrag = guidelineDragRef.current;
+    if (guideDrag && guideDrag.pointerId === e.pointerId) {
+      setDrawGuidelinePoint({ x: point.x, y: point.y });
+      renderDrawBBoxOverlay();
+      return;
+    }
     // Text eyedropper (keim 2026-12-31): while active
     // the drag re-samples the lettering under the
     // finger and the donut follows; before it fires,
@@ -3783,9 +3823,29 @@ function onCropPointerMove(e: ReactPointerEvent<HTMLElement>) {
         odx = (m.d * dx - m.c * dy) / det;
         ody = (-m.b * dx + m.a * dy) / det;
       }
+      // Guideline detent (keim 2026-12-31): the text
+      // anchor catches on the guideline point's x / y
+      // lines (canvas space, 20 display px band).
+      const rawAnchor = { x: tid.x0 + odx, y: tid.y0 + ody };
+      const startAnchorCanvas = textSpecToCanvas({
+        x: tid.x0, y: tid.y0,
+      });
+      const rawAnchorCanvas = textSpecToCanvas(rawAnchor);
+      let anchor = rawAnchor;
+      if (startAnchorCanvas && rawAnchorCanvas) {
+        const guide = useProcessStore.getState().drawGuidelinePoint;
+        const caught = detentGuidelinePoint(
+          rawAnchorCanvas,
+          startAnchorCanvas,
+          guide,
+          LETTERING_DETENT_BAND_PX * (point.scale || 1),
+        );
+        const back = canvasToTextSpec(caught);
+        if (back) anchor = back;
+      }
       updateActiveTextLayer({
-        x: Math.round(tid.x0 + odx),
-        y: Math.round(tid.y0 + ody),
+        x: Math.round(anchor.x),
+        y: Math.round(anchor.y),
       });
       renderDrawBBoxOverlay();
       return;
@@ -3996,6 +4056,14 @@ function onCropPointerMove(e: ReactPointerEvent<HTMLElement>) {
 
 function onCropPointerUp(e: ReactPointerEvent<HTMLElement>) {
     cropPointersRef.current.delete(e.pointerId);
+    if (guidelineDragRef.current?.pointerId === e.pointerId) {
+      guidelineDragRef.current = null;
+      cropTapRef.current = null;
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+      return;
+    }
     // Text eyedropper settle (keim 2026-12-31):
     // releasing ends it with the last sampled colors
     // already applied; no tap edit opens. An armed

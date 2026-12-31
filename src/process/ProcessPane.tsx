@@ -299,6 +299,8 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
   const drawTool = useProcessStore((s) => s.drawTool);
   const drawPenTool = useProcessStore((s) => s.drawPenTool);
   const drawBalloonTool = useProcessStore((s) => s.drawBalloonTool);
+  const drawGuidelineTool = useProcessStore((s) => s.drawGuidelineTool);
+  const setDrawGuidelineTool = useProcessStore((s) => s.setDrawGuidelineTool);
   const drawBalloonLobeIndex = useProcessStore((s) => s.drawBalloonLobeIndex);
   const drawTypeOpen = useProcessStore((s) => s.drawTypeOpen);
   const drawTextEditOpen = useProcessStore((s) => s.drawTextEditOpen);
@@ -2221,24 +2223,28 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                   <button
                     type="button"
                     aria-label="ツール"
-                    aria-pressed={isBalloonLayer ? drawBalloonTool !== "balloon" : activeStamp || activeText ? true : drawPenTool === "line"}
-                    disabled={!!activeStamp || (!!activeText && !isBalloonLayer)}
+                    aria-pressed={isBalloonLayer ? drawBalloonTool !== "balloon" : activeText && !isBalloonLayer ? drawGuidelineTool : activeStamp ? true : drawPenTool === "line"}
+                    disabled={!!activeStamp}
                     onClick={() =>
                       isBalloonLayer
                         ? toggleDrawBalloonTool()
-                        : switchDrawTool(drawPenTool === "pen" ? "line" : "pen")
+                        : activeText
+                          ? setDrawGuidelineTool(!drawGuidelineTool)
+                          : switchDrawTool(drawPenTool === "pen" ? "line" : "pen")
                     }
                     className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 disabled:opacity-50"
                     style={{ minHeight: "3.25rem" }}
                   >
                     <span className="text-[0.625rem] font-semibold leading-none">ツール</span>
-                    <span className="text-[0.6rem] font-semibold leading-tight">
+                    <span className="text-[0.55rem] font-semibold leading-tight whitespace-nowrap">
                       {isBalloonLayer
                         ? drawBalloonTool === "tail"
                           ? "しっぽ"
                           : "フキダシ"
                         : activeText
-                          ? "テキスト"
+                          ? drawGuidelineTool
+                            ? "ガイドライン"
+                            : "テキスト"
                           : activeStamp
                             ? "スタンプ"
                             : drawPenTool === "line"

@@ -1369,6 +1369,109 @@ export function snapRotationAngle(
   return Math.abs(snapped - angle) <= threshold ? snapped : angle;
 }
 
+// Text rotation detent (keim 2026-12-31, overall rule:
+// a catch — 引っかかり — is a detent, not a snap,
+// unless stated otherwise). The absolute angle follows
+// the pointer exactly until it crosses a catch angle
+// (every 45 degrees, plus the angles of the other text
+// layers in the same panel); across it, it parks ON
+// the catch angle while the pointer's overshoot (the
+// layer detent's 20 display px at the pointer radius)
+// is absorbed by the drag point sliding. Past the
+// band it follows again, catching up gradually so it
+// reaches the next catch angle exactly when the
+// pointer does — no pull-in, no jump. A catch angle
+// the drag starts beyond is not caught (start guard,
+// like the layer detent); starting ON a catch angle
+// parks in either direction. `angle` / `startAngle`
+// are unwrapped absolute angles, `extraTargets` the
+// other layers' angles (any winding), `radius` the
+// pointer radius and `scale` image px per display px.
+export function detentRotationAngle(
+  angle: number,
+  startAngle: number,
+  radius: number,
+  scale = 1,
+  extraTargets: readonly number[] = [],
+): number {
+  if (radius <= 0 || angle === startAngle) return angle;
+  const band =
+    (LETTERING_DETENT_BAND_PX * Math.max(scale, 0.01)) / radius;
+  const dir = angle > startAngle ? 1 : -1;
+  // Catch angles near the swept range: 45-degree
+  // multiples plus the extra targets at every winding.
+  const lo = Math.min(startAngle, angle) - Math.PI;
+  const hi = Math.max(startAngle, angle) + Math.PI;
+  const targets: number[] = [];
+  const step = Math.PI / 4;
+  for (let k = Math.ceil(lo / step); k * step <= hi; k++)
+    targets.push(k * step);
+  for (const t of extraTargets) {
+    const base = Math.atan2(Math.sin(t), Math.cos(t));
+    for (
+      let k = Math.ceil((lo - base) / (Math.PI * 2));
+      base + k * Math.PI * 2 <= hi;
+      k++
+    )
+      targets.push(base + k * Math.PI * 2);
+  }
+  targets.sort((a, b) => a - b);
+  // The last catch angle crossed from the start (the
+  // start itself counts when it sits on one).
+  const crossed = targets.filter((t) =>
+    dir > 0
+      ? t >= startAngle - 1e-9 && t <= angle
+      : t <= startAngle + 1e-9 && t >= angle,
+  );
+  if (crossed.length === 0) return angle;
+  const target =
+    dir > 0 ? crossed[crossed.length - 1]! : crossed[0]!;
+  const next =
+    dir > 0
+      ? targets.find((t) => t > target + 1e-9)
+      : [...targets].reverse().find((t) => t < target - 1e-9);
+  const segment =
+    next != null ? Math.abs(next - target) : step;
+  const plateau = Math.min(band, segment / 2);
+  const over = (angle - target) * dir;
+  if (over <= plateau) return target;
+  if (next == null || segment <= plateau)
+    return angle - dir * plateau;
+  // Catch up across the rest of the segment so the
+  // angle meets the pointer at the next catch angle.
+  const f = (over - plateau) / (segment - plateau);
+  return target + (next - target) * f;
+}
+
+// Guideline detent (keim 2026-12-31): while a text
+// moves, its anchor catches on the guideline point's
+// x / y lines with the same detent as the lettering
+// offset — follow exactly until crossing the line,
+// park on it for the 20-display-px band, then trail.
+// `raw` / `start` are the anchor positions (canvas or
+// page coordinates), `line` the guideline point, and
+// `band` the band in the same units.
+export function detentGuidelinePoint(
+  raw: { x: number; y: number },
+  start: { x: number; y: number },
+  line: { x: number; y: number },
+  band: number,
+): { x: number; y: number } {
+  const axis = (v: number, v0: number, t: number) =>
+    detentLetteringAxis(v - t, v0 - t, band) + t;
+  return {
+    x: axis(raw.x, start.x, line.x),
+    y: axis(raw.y, start.y, line.y),
+  };
+}
+
+// Text enlargement font size (keim 2026-12-31): the
+// scale drag steps the font size by 2px, clamped to
+// the text ladder range.
+export function steppedTextFontSize(size: number): number {
+  return Math.min(256, Math.max(12, Math.round(size / 2) * 2));
+}
+
 // The quad after a handle drag from `start` to `point`
 // (both natural coordinates). Move drags are handled by
 // the callers (translation + image-edge detent).
@@ -1382,6 +1485,11 @@ export function layerHandleDragQuad(
   // the aspect ratio, scaling uniformly around the opposite
   // edge's midpoint.
   keepAspect = false,
+  // Plain-text rotation (keim 2026-12-31): when given
+  // (possibly empty), the rotation catch is the detent
+  // on 45-degree steps plus these other text layers'
+  // angles, instead of the layer tool's snap.
+  rotationDetentTargets?: readonly number[],
 ): LayerQuad {
   const axes = quadAxes(quad0);
   if (!axes) return quad0;
@@ -1392,11 +1500,17 @@ export function layerHandleDragQuad(
     const a1 = Math.atan2(point.y - center.y, point.x - center.x);
     const baseAngle = Math.atan2(u.y, u.x);
     const radius = Math.hypot(point.x - center.x, point.y - center.y);
-    const angle = snapRotationAngle(
-      baseAngle + (a1 - a0),
-      radius,
-      scale,
-    );
+    const delta = Math.atan2(Math.sin(a1 - a0), Math.cos(a1 - a0));
+    const angle =
+      rotationDetentTargets != null
+        ? detentRotationAngle(
+            baseAngle + delta,
+            baseAngle,
+            radius,
+            scale,
+            rotationDetentTargets,
+          )
+        : snapRotationAngle(baseAngle + delta, radius, scale);
     return rotateQuad(quad0, center, angle - baseAngle);
   }
   // Pointer delta inverse-rotated into local axes.

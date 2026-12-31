@@ -6182,8 +6182,56 @@ export function App() {
     }
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, aw, ah);
+    if (disp.width <= 0) return;
+    // Guideline (keim 2026-12-31): from the one
+    // guideline point, x / y lines across the preview
+    // — 2px black dashed at 50% alpha. Shown while a
+    // plain text layer is being drawn, so a text move
+    // can catch on them.
+    {
+      const active = drawLayerDataRef.current.get(
+        drawActiveLayerRef.current,
+      );
+      if (drawOpen && active?.text?.variant === "text") {
+        const aRect0 = area.getBoundingClientRect();
+        const cRect0 = disp.getBoundingClientRect();
+        if (cRect0.width > 0) {
+          const guide = useProcessStore.getState().drawGuidelinePoint;
+          const gx =
+            cRect0.left - aRect0.left +
+            guide.x * (cRect0.width / disp.width);
+          const gy =
+            cRect0.top - aRect0.top +
+            guide.y * (cRect0.height / disp.height);
+          ctx.lineWidth = 2;
+          ctx.setLineDash([6, 6]);
+          ctx.strokeStyle = "rgba(0, 0, 0, 0.5)";
+          // Clip the lines to the panel-frame bbox
+          // (the preview proper), not the capacity
+          // canvas rect.
+          const bb0 = panelMaskBBox(
+            panelMask,
+            drawNatural ?? { w: disp.width, h: disp.height },
+            panelOriginRef.current,
+          );
+          const kx0 = cRect0.width / disp.width;
+          const ky0 = cRect0.height / disp.height;
+          const ox0 = cRect0.left - aRect0.left;
+          const oy0 = cRect0.top - aRect0.top;
+          ctx.beginPath();
+          ctx.moveTo(gx, oy0 + bb0.minY * ky0);
+          ctx.lineTo(gx, oy0 + bb0.maxY * ky0);
+          ctx.moveTo(ox0 + bb0.minX * kx0, gy);
+          ctx.lineTo(ox0 + bb0.maxX * kx0, gy);
+          ctx.stroke();
+          ctx.setLineDash([]);
+          ctx.fillStyle = "rgba(0, 0, 0, 0.5)";
+          ctx.fillRect(gx - 3, gy - 3, 6, 6);
+        }
+      }
+    }
     const quad = activeLayerFrameQuad();
-    if (!quad || disp.width <= 0) return;
+    if (!quad) return;
     // Balloon / text selection (keim 2026-12-30): only
     // the selected balloon / text is framed by the 1px
     // dashed line, with its drag-point judgment

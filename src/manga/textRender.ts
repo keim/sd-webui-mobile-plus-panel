@@ -25,6 +25,7 @@ import {
   textBlockBBoxOf,
   textBlockSizeOf,
   clampLetterSpacing,
+  steppedTextFontSize,
   textLayerBBox,
   verticalGlyphKind,
   verticalTextCells,
@@ -381,13 +382,10 @@ export function textScaleDrag(
       ? {
           params: {
             ...spec0.params,
-            fontSize:
-              Math.round(
-                Math.min(
-                  256,
-                  Math.max(12, spec0.params.fontSize * fontScale),
-                ) * 10,
-              ) / 10,
+            // 2px steps (keim 2026-12-31).
+            fontSize: steppedTextFontSize(
+              spec0.params.fontSize * fontScale,
+            ),
           },
         }
       : {}),
