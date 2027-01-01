@@ -121,9 +121,6 @@ export type MangaDocument = {
   id: string;
   title: string;
   pages: MangaPage[];
-  // Generation-JSON v1 correspondence (optional): characters /
-  // scenes / style stay owned by the generation side.
-  sourceJsonRef?: string;
   // Archive page (keim 2026-12-22): "page" means this single
   // page is bound to a standalone archive folder under
   // files/pages/<id>/ (page.json) and re-saving writes back
@@ -733,8 +730,7 @@ export function archivedStampPatternsOf(
 }
 
 // --- id generation -------------------------------------------------
-// Injectable so unit tests (and later the generation-JSON
-// import, which reuses panel ids) can supply deterministic ids.
+// Injectable so unit tests can supply deterministic ids.
 export type IdGen = (prefix: string) => string;
 
 let idSeq = 0;
@@ -1108,7 +1104,7 @@ export function recordLastTextSettings(settings: LastTextSettings): void {
 // moving a slider records them. A shape never adjusted
 // falls back to its standard values. Merely selecting
 // an existing layer never records (its values stay its
-// own), and generation-JSON import keeps the standards.
+// own).
 export type BalloonAdjustSettings = {
   shapeValue: number;
   widthWobble: number;

@@ -139,7 +139,6 @@ import { paintEffectLines } from "./effectRender";
 import { paintGradient } from "./gradientRender";
 import { effectSpecOf, gradientSpecOf, stampSpecOf } from "./model";
 import { ensureStampPatterns, paintStampLayer } from "./stampRender";
-import { importGenerationJson } from "./importJson";
 import { bytesToBase64 } from "../api";
 import { useImageZoom, type PageViewTransfer } from "../imageZoom";
 import { loadInstalledFonts } from "../fonts";
@@ -544,9 +543,9 @@ export function MangaPane(props: {
   // True while the page being edited was opened from the
   // archive list (keim 2026-12-28): the back button then
   // returns to the archive list instead of the Editor.
-  // Creating a new page / importing JSON replaces the
-  // document, so the pane reports that through
-  // onArchiveOriginReset and the back destination reverts.
+  // Creating a new page replaces the document, so the
+  // pane reports that through onArchiveOriginReset and
+  // the back destination reverts.
   backToArchive?: boolean;
   onArchiveOriginReset?: () => void;
   currentImage: MangaCurrentImage;
@@ -661,7 +660,7 @@ export function MangaPane(props: {
   // selected (keim 2026-12-26). The pane remounts on every
   // entry, so the initial state covers all entrances.
   const [tool, setTool] = useState<
-    "split" | "image" | "balloon" | "json" | "save" | null
+    "split" | "image" | "balloon" | "save" | null
   >("split");
   // Balloon function (keim 2026-12-30; reworked
   // 2026-12-31): the operation panel is ツール
@@ -811,8 +810,7 @@ export function MangaPane(props: {
   // 2026-12-27), e.g. a new archive renames the title to
   // the save index.
   const [downloadNameEdited, setDownloadNameEdited] = useState(false);
-  const [importText, setImportText] = useState("");
-  const [importMessage, setImportMessage] = useState<string | null>(null);
+  const [noticeMessage, setNoticeMessage] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
   // Page-wide undo (phase 5): document snapshots taken in
   // this pane, coalesced so a drag is one step. Process-pane
@@ -1002,8 +1000,8 @@ export function MangaPane(props: {
     pendingSaveRef.current = doc;
     // Edit flag (keim 2026-12-28): any document change —
     // a panel layer edit written back, a split operation /
-    // split-line move, image insertion, new page, JSON
-    // import — raises it immediately; the red dot on the
+    // split-line move, image insertion, new page —
+    // raises it immediately; the red dot on the
     // サーバ保存 button shows it, and a server save
     // clears it. Opening an archive page loads dirty=false.
     setDirty(true);
@@ -1448,7 +1446,7 @@ export function MangaPane(props: {
     if (selectedPanel) {
       const placed = placeMangaImageInPanel(selectedPanel, layer);
       if (!placed) {
-        setImportMessage("レイヤー上限（10枚）に達しています。");
+        setNoticeMessage("レイヤー上限（10枚）に達しています。");
         return;
       }
       updatePage(replacePanel(page, placed));
@@ -1529,7 +1527,7 @@ export function MangaPane(props: {
     if (selectedPanel) {
       const placed = placeEditLayersInPanel(selectedPanel, layers);
       if (!placed) {
-        setImportMessage(
+        setNoticeMessage(
           "レイヤー上限（10枚）を超えるため、編集中レイヤーを適用できません。",
         );
         return;
@@ -1538,7 +1536,7 @@ export function MangaPane(props: {
     } else {
       const placed = editLayersForNewPanel(layers);
       if (placed.length === 0) {
-        setImportMessage(
+        setNoticeMessage(
           "最背面の塗りレイヤーのみのため、新規コマに適用できません。",
         );
         return;
@@ -3188,14 +3186,14 @@ export function MangaPane(props: {
   // immediately, no confirmation (keim 2026-12-28), and
   // is enabled only for a page bound to an archive folder
   // (opened from the archive list, or the page a save-as
-  // just created) WITH unsaved edits; unedited, a new
-  // page, and a JSON import all disable it.
+  // just created) WITH unsaved edits; unedited and a new
+  // page both disable it.
   // 別名で保存 writes a new numbered archive page. Both
   // stay in the pane with a notice (judgment: the popup
   // also carries the download, so it is a checkpoint hub,
   // not a leave-the-pane action) and clear the edit flag.
-  // Multi-page documents (JSON import) archive the current
-  // page as a new page only and stay unbound.
+  // A multi-page document archives the current page as
+  // a new page only and stays unbound.
   // A new manga archive page (keim 2026-12-27) takes the
   // next save index: title = the index, folder id =
   // page-<index>-<random>, archive meta counter=index /
@@ -3308,25 +3306,6 @@ export function MangaPane(props: {
     setHistoryTick((t) => t + 1);
   };
 
-  const doImport = () => {
-    try {
-      const { doc: imported, warnings } = importGenerationJson(importText);
-      setDoc(imported);
-      setPageIndex(0);
-      clearSelection();
-      setTool(null);
-      setBalloonText(null);
-      props.onArchiveOriginReset?.();
-      setImportText("");
-      setImportMessage(
-        warnings.length > 0
-          ? `取り込みました。注意: ${warnings.join(" / ")}`
-          : "取り込みました。",
-      );
-    } catch (e) {
-      setImportMessage(e instanceof Error ? e.message : String(e));
-    }
-  };
 
   const exportPage = async (format: "png" | "jpg") => {
     if (!doc || !page || exporting) return;
@@ -4045,9 +4024,9 @@ export function MangaPane(props: {
           </button>
         </div>
       )}
-      {importMessage && (
-        <div role="status" data-manga-import-message="true" className="px-2 pb-2 text-sm text-[var(--text)]">
-          {importMessage}
+      {noticeMessage && (
+        <div role="status" data-manga-notice-message="true" className="px-2 pb-2 text-sm text-[var(--text)]">
+          {noticeMessage}
         </div>
       )}
 
@@ -4117,9 +4096,10 @@ export function MangaPane(props: {
       </div>
 
       {/* Bottom capsule (keim 2026-12-22, reordered
-          2026-12-27, save rework 2026-12-28): 1 row x 7
+          2026-12-27, save rework 2026-12-28, json読込
+          deleted 2027-01-02): 1 row x 6
           columns, no blanks — 分割 / 画像挿入 /
-          フキダシ / json読込 / ページ設定
+          フキダシ / ページ設定
           (page + gear; replaced the 保存 button) /
           コマ編集 / サーバ保存 (save icon; opens the
           two-row save popup; red dot = unsaved edits).
@@ -4744,48 +4724,6 @@ export function MangaPane(props: {
             </div>
           </div>
         )}
-        {tool === "json" && (
-          <div
-            className="absolute inset-x-0 z-20 grid gap-2 border-t bg-[var(--surface)] px-2 py-2"
-            role="group"
-            aria-label="json読込パネル"
-            style={{ bottom: "4.25rem" }}
-          >
-            <textarea
-              aria-label="生成JSON入力"
-              value={importText}
-              onChange={(e) => setImportText(e.target.value)}
-              rows={6}
-              placeholder="生成JSON v1を貼り付け"
-              className="w-full border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-xs text-[var(--text)]"
-            />
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                aria-label="生成JSONを取り込み実行"
-                disabled={!importText.trim()}
-                onClick={doImport}
-                className={toolbarButton}
-                style={{ height: "2.75rem", minHeight: "2.75rem" }}
-              >
-                取り込む
-              </button>
-              <label className={toolbarButton} style={{ height: "2.75rem", minHeight: "2.75rem" }}>
-                ファイル選択
-                <input
-                  type="file"
-                  accept="application/json,.json"
-                  aria-label="生成JSONファイル選択"
-                  className="hidden"
-                  onChange={(e) => {
-                    const f = e.target.files?.[0];
-                    if (f) void f.text().then(setImportText);
-                  }}
-                />
-              </label>
-            </div>
-          </div>
-        )}
         {tool === "save" && (
           <div
             className="absolute inset-x-0 z-20 grid border-t bg-[var(--surface)]"
@@ -4898,7 +4836,6 @@ export function MangaPane(props: {
               ["split", "分割", "M4 4h16v16H4zM12 4v16"],
               ["image", "画像挿入", "M4 5h16v14H4zM4 16l5-5 3 3 3-3 5 5M9 9h.01"],
               ["balloon", "フキダシ", "M4 4h16v12H9l-5 4z"],
-              ["json", "json読込", "M8 4c-2 0-3 1-3 3v3c0 1-1 2-2 2 1 0 2 1 2 2v3c0 2 1 3 3 3M16 4c2 0 3 1 3 3v3c0 1 1 2 2 2-1 0-2 1-2 2v3c0 2-1 3-3 3"],
             ] as const
           ).map(([key, label, d]) => (
             <button

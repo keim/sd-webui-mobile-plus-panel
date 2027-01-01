@@ -292,3 +292,27 @@ describe("effect spacing variance toggle + clustering (keim 2026-12-29)", () => 
     expect(effectLineSegments({ ...conc, cluster: 10 })).toHaveLength(30);
   });
 });
+
+describe("effectLineSegments", () => {
+  it("concentration lines radiate from the center outside the inner radius", () => {
+    const segs = effectLineSegments({ ...DEFAULT_EFFECT_SPEC, rect, center: { x: 500, y: 400 }, density: 40, innerRadius: 100 });
+    expect(segs).toHaveLength(40);
+    for (const s of segs) {
+      expect(Math.hypot(s.x1 - 500, s.y1 - 400)).toBeGreaterThanOrEqual(70);
+      expect(Math.hypot(s.x2 - 500, s.y2 - 400)).toBeGreaterThan(500);
+    }
+  });
+  it("speed lines are parallel streaks inside the rect", () => {
+    const segs = effectLineSegments({ ...DEFAULT_EFFECT_SPEC, effect: "speed", rect, density: 30 });
+    expect(segs).toHaveLength(30);
+    for (const s of segs) {
+      expect(s.y1).toBe(s.y2);
+      expect(s.x1).toBeGreaterThanOrEqual(0);
+      expect(s.x2).toBeLessThanOrEqual(1000);
+    }
+  });
+  it("is deterministic for the same spec", () => {
+    const spec = { ...DEFAULT_EFFECT_SPEC, rect };
+    expect(effectLineSegments(spec)).toEqual(effectLineSegments(spec));
+  });
+});

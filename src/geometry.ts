@@ -588,7 +588,7 @@ export function textLayerBBox(
   return textBlockBBoxOf(params, params.text, { x, y });
 }
 // Anchor a rect-placed primary text would have (creation
-// / generation-JSON import still speak in rects).
+// still speaks in rects).
 export function textAnchorFromRect(
   params: TextLayerParams,
   rect: DrawBBox,
