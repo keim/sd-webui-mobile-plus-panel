@@ -105,13 +105,14 @@ export type ProcessPaneCtx = {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   lamaInpaint: any;
   onProcessBackButton: () => void;
+  discardProcessAndExit: () => void;
   openMangaPane: () => void;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   processZoom: any;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   removeBg: any;
   saveEditedFromProcessPane: () => void;
-  archiveProcessPage: () => Promise<void>;
+  archiveProcessPage: (download?: "png" | "jpg") => Promise<void>;
   // Image-layer candidates (keim 2026-12-25): same list as
   // the manga pane image placement.
   imageCandidates: ImageCandidate[];
@@ -176,6 +177,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
     inpaintPrompt,
     lamaInpaint,
     onProcessBackButton,
+    discardProcessAndExit,
     openMangaPane,
     processZoom,
     removeBg,
@@ -213,7 +215,6 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
     doCropPaste,
     doMaskMerge,
     doMaskSeparate,
-    downloadProcessImage,
     drawEraserType,
     drawPenType,
     duplicateDrawLayer,
@@ -286,7 +287,6 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
   const dofPreviewDims = useProcessStore((s) => s.dofPreviewDims);
   const dofStrength = useProcessStore((s) => s.dofStrength);
   const dofVignette = useProcessStore((s) => s.dofVignette);
-  const downloadName = useProcessStore((s) => s.downloadName);
   const downloadOpen = useProcessStore((s) => s.downloadOpen);
   const drawBrush = useProcessStore((s) => s.drawBrush);
   const drawBrushChanging = useProcessStore((s) => s.drawBrushChanging);
@@ -341,7 +341,6 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
   const setDofBypass = useProcessStore((s) => s.setDofBypass);
   const setDofStrength = useProcessStore((s) => s.setDofStrength);
   const setDofVignette = useProcessStore((s) => s.setDofVignette);
-  const setDownloadName = useProcessStore((s) => s.setDownloadName);
   const setDrawBrush = useProcessStore((s) => s.setDrawBrush);
   const setDrawBrushChanging = useProcessStore((s) => s.setDrawBrushChanging);
   const setDrawColor = useProcessStore((s) => s.setDrawColor);
@@ -2040,7 +2039,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                           aria-label="保存しないで戻る"
                           onClick={() => {
                             setExitConfirmOpen(false);
-                            switchTab("editor");
+                            discardProcessAndExit();
                           }}
                           className="flex-1 border border-[var(--border)] bg-[var(--surface-alt)] px-4 py-2.5 text-sm font-medium rounded-[var(--radius)]"
                         >
@@ -2193,7 +2192,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
               )}
               {drawOpen && (
                 <div
-                  className="absolute inset-x-0 z-10 grid border-t border-[var(--border)] bg-[var(--surface)]"
+                  className="absolute inset-x-0 z-20 grid border-t border-[var(--border)] bg-[var(--surface)]"
                   role="group"
                   aria-label="描画パネル"
                   style={{
@@ -2844,7 +2843,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                     </div>
                   )}
                   <div
-                    className="absolute inset-x-0 z-10"
+                    className="absolute inset-x-0 z-20"
                     style={{ bottom: "4.25rem" }}
                   >
                     {renderInpaintToolPanel()}
@@ -2951,7 +2950,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
               )}
               {filterOpen && (
                 <div
-                  className="absolute inset-x-0 z-10 grid border-t border-[var(--border)] bg-[var(--surface)]"
+                  className="absolute inset-x-0 z-20 grid border-t border-[var(--border)] bg-[var(--surface)]"
                   role="group"
                   aria-label="フィルターパネル"
                   style={{ bottom: "4.25rem", gridTemplateColumns: "repeat(4, minmax(0, 1fr))" }}
@@ -3139,7 +3138,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
               )}
               {cropOpen && (
                 <div
-                  className="absolute inset-x-0 z-10 border-t border-[var(--border)] bg-[var(--surface)]"
+                  className="absolute inset-x-0 z-20 border-t border-[var(--border)] bg-[var(--surface)]"
                   role="group"
                   aria-label="切抜パネル"
                   style={{ bottom: "4.25rem" }}
@@ -4096,105 +4095,103 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                 </div>
                 </>
               )}
-              {downloadOpen && (
+              {downloadOpen && mangaEdit == null && (
                 <div
-                  className="absolute inset-x-0 z-10 grid border-t bg-[var(--surface)]"
+                  className="absolute inset-x-0 z-20 grid border-t bg-[var(--surface)]"
                   role="group"
                   aria-label="保存パネル"
-                  style={{ bottom: "4.25rem" }}
+                  style={{ bottom: "4.25rem", gridTemplateColumns: "repeat(4, minmax(0, 1fr))" }}
                 >
-                  {/* Save panel (keim 2026-12-27): two rows.
-                      Top: 統合登録 (flatten into the generated
-                      list) / サーバ保存 (archive the layer
-                      structure as a manga page, then go to
-                      the archive list). Bottom: name input /
-                      jpg / png downloads. The name input
-                      applies to jpg/png only. */}
-                  <div className="grid" style={{ gridTemplateColumns: "1fr 1fr" }}>
-                    <button
-                      type="button"
-                      aria-label="統合登録"
-                      disabled={createEditedJob.isPending || !editorCanSaveEdited}
-                      onClick={() => saveEditedFromProcessPane()}
-                      className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 text-[10px] font-semibold whitespace-nowrap disabled:opacity-50"
-                      style={{ minHeight: "3.25rem" }}
-                    >
-                      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                        <polygon points="12 2 2 7 12 12 22 7 12 2" />
-                        <polyline points="2 17 12 22 22 17" />
-                        <polyline points="2 12 12 17 22 12" />
-                      </svg>
-                      統合登録
-                    </button>
-                    <button
-                      type="button"
-                      aria-label="サーバ保存"
-                      disabled={mangaEdit != null || serverSaving}
-                      onClick={() => {
-                        setServerSaving(true);
-                        void archiveProcessPage().finally(() =>
-                          setServerSaving(false),
-                        );
-                      }}
-                      className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 text-[10px] font-semibold whitespace-nowrap disabled:opacity-50"
-                      style={{ minHeight: "3.25rem" }}
-                    >
-                      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                        <rect x="2" y="2" width="20" height="8" rx="2" />
-                        <rect x="2" y="14" width="20" height="8" rx="2" />
-                        <path d="M6 6h.01" />
-                        <path d="M6 18h.01" />
-                      </svg>
-                      サーバ保存
-                    </button>
-                  </div>
-                  <div
-                    className="grid"
-                    style={{ gridTemplateColumns: "3fr 1fr 1fr" }}
+                  {/* Save panel (keim 2027-01-01): one row
+                      of four — 統合登録 / サーバ保存 / png /
+                      jpg. png and jpg server-save first
+                      (new serial name), then download:
+                      png like the archive-list download
+                      (metadata attached), jpg as s-<name>.
+                      Main-pane entry only; manga panel
+                      edit shows the manga button instead. */}
+                  <button
+                    type="button"
+                    aria-label="統合登録"
+                    disabled={createEditedJob.isPending || !editorCanSaveEdited}
+                    onClick={() => saveEditedFromProcessPane()}
+                    className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 text-[10px] font-semibold whitespace-nowrap disabled:opacity-50"
+                    style={{ minHeight: "3.25rem" }}
                   >
-                    <input
-                      type="text"
-                      aria-label="ダウンロード名"
-                      value={downloadName}
-                      onChange={(e) => setDownloadName(e.target.value)}
-                      className="min-w-0 border border-[var(--border)] bg-[var(--surface)] px-2 text-sm rounded-[var(--radius)]"
-                      style={{ minHeight: "2.25rem", margin: "0.5rem 0.25rem 0.5rem 0.5rem" }}
-                    />
-                    <button
-                      type="button"
-                      aria-label="JPGでダウンロード"
-                      onClick={() => downloadProcessImage("jpg")}
-                      className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 text-[10px] font-semibold whitespace-nowrap"
-                      style={{ minHeight: "3.25rem" }}
-                    >
-                      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                        <path d="M12 4v11" />
-                        <path d="M7 11l5 5 5-5" />
-                        <path d="M4 20h16" />
-                      </svg>
-                      jpg
-                    </button>
-                    <button
-                      type="button"
-                      aria-label="PNGでダウンロード"
-                      onClick={() => downloadProcessImage("png")}
-                      className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 text-[10px] font-semibold whitespace-nowrap"
-                      style={{ minHeight: "3.25rem" }}
-                    >
-                      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                        <path d="M12 4v11" />
-                        <path d="M7 11l5 5 5-5" />
-                        <path d="M4 20h16" />
-                      </svg>
-                      png
-                    </button>
-                  </div>
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      <polygon points="12 2 2 7 12 12 22 7 12 2" />
+                      <polyline points="2 17 12 22 22 17" />
+                      <polyline points="2 12 12 17 22 12" />
+                    </svg>
+                    統合登録
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="サーバ保存"
+                    disabled={serverSaving}
+                    onClick={() => {
+                      setServerSaving(true);
+                      void archiveProcessPage().finally(() =>
+                        setServerSaving(false),
+                      );
+                    }}
+                    className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 text-[10px] font-semibold whitespace-nowrap disabled:opacity-50"
+                    style={{ minHeight: "3.25rem" }}
+                  >
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      <rect x="2" y="2" width="20" height="8" rx="2" />
+                      <rect x="2" y="14" width="20" height="8" rx="2" />
+                      <path d="M6 6h.01" />
+                      <path d="M6 18h.01" />
+                    </svg>
+                    サーバ保存
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="PNGでダウンロード"
+                    disabled={serverSaving}
+                    onClick={() => {
+                      setServerSaving(true);
+                      void archiveProcessPage("png").finally(() =>
+                        setServerSaving(false),
+                      );
+                    }}
+                    className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 text-[10px] font-semibold whitespace-nowrap disabled:opacity-50"
+                    style={{ minHeight: "3.25rem" }}
+                  >
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      <path d="M12 4v11" />
+                      <path d="M7 11l5 5 5-5" />
+                      <path d="M4 20h16" />
+                    </svg>
+                    png
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="JPGでダウンロード"
+                    disabled={serverSaving}
+                    onClick={() => {
+                      setServerSaving(true);
+                      void archiveProcessPage("jpg").finally(() =>
+                        setServerSaving(false),
+                      );
+                    }}
+                    className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 text-[10px] font-semibold whitespace-nowrap disabled:opacity-50"
+                    style={{ minHeight: "3.25rem" }}
+                  >
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      <path d="M12 4v11" />
+                      <path d="M7 11l5 5 5-5" />
+                      <path d="M4 20h16" />
+                    </svg>
+                    jpg
+                  </button>
                 </div>
               )}
               <div
                 role="group"
                 aria-label="加工メニュー"
-                className="absolute left-1/2 z-10 flex -translate-x-1/2 items-center gap-1 rounded-full border border-[var(--border)] bg-[var(--surface)] px-1 shadow-lg"
+                className="absolute left-1/2 z-20 flex -translate-x-1/2 items-center gap-1 rounded-full border border-[var(--border)] bg-[var(--surface)] px-1 shadow-lg"
                 style={{
                   bottom: "calc(0.5rem + env(safe-area-inset-bottom))",
                   height: "3.375rem",
@@ -4296,9 +4293,14 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                     <path d="M11 3H9" />
                   </svg>
                 </button>
+                {/* Bottom row is six cells (keim
+                    2027-01-01): main-pane entry shows
+                    保存, manga panel edit shows 漫画,
+                    never both. */}
+                {mangaEdit == null ? (
                 <button
                   type="button"
-                  aria-label="ダウンロード"
+                  aria-label="保存"
                   aria-pressed={downloadOpen}
                   onClick={() => selectProcessTool("download")}
                   className="flex items-center justify-center rounded-full"
@@ -4311,11 +4313,12 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                   }}
                 >
                   <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                    <path d="M12 4v11" />
-                    <path d="M7 11l5 5 5-5" />
-                    <path d="M4 20h16" />
+                    <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2Z" />
+                    <path d="M17 21v-8H7v8" />
+                    <path d="M7 3v5h8" />
                   </svg>
                 </button>
+                ) : (
                 <button
                   type="button"
                   aria-label="漫画"
@@ -4333,6 +4336,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                     <path d="M12 12v9" />
                   </svg>
                 </button>
+                )}
                 <button
                   type="button"
                   aria-label="レイヤー"

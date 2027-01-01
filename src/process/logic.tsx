@@ -9,10 +9,6 @@
 
 import { type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import {
-  api,
-  bytesToBase64,
-} from "../api";
-import {
   DEFAULT_BALLOON_OUTLINE_EFFECT,
   DEFAULT_OUTLINE_EFFECT,
   DEFAULT_TEXT_OUTLINE_EFFECT,
@@ -107,7 +103,6 @@ import { paintEffectLines } from "../manga/effectRender";
 import { paintGradient } from "../manga/gradientRender";
 import {
   ensureStampPatternImage,
-  listStampPatterns,
   paintStampLayer,
   stampLayerBBox,
 } from "../manga/stampRender";
@@ -216,11 +211,9 @@ export function useProcessLogic(deps: Record<string, any>) {
     discardDrawPreview,
     drawHasPaint,
     drawInactiveLayerData,
-    editorImageName,
     endEyedropper,
     ensurePanelCapacity,
     estimateDepth,
-    exportPanelComposite,
     extractCropStored,
     extractSelectionMaskStored,
     inpaintPrompt,
@@ -243,7 +236,6 @@ export function useProcessLogic(deps: Record<string, any>) {
     paintUpperDrawLayers,
     processZoom,
     prompt,
-    queryClient,
     rebuildDrawComposites,
     removeBg,
     renderCropOverlay,
@@ -274,7 +266,6 @@ export function useProcessLogic(deps: Record<string, any>) {
   const cropOpen = useProcessStore((s) => s.cropOpen);
   const cropUsable = useProcessStore((s) => s.cropUsable);
   const dofOpen = useProcessStore((s) => s.dofOpen);
-  const downloadName = useProcessStore((s) => s.downloadName);
   const downloadOpen = useProcessStore((s) => s.downloadOpen);
   const drawBrush = useProcessStore((s) => s.drawBrush);
   const drawColor = useProcessStore((s) => s.drawColor);
@@ -316,7 +307,6 @@ export function useProcessLogic(deps: Record<string, any>) {
   const setDofOpen = useProcessStore((s) => s.setDofOpen);
   const setDofPreviewDims = useProcessStore((s) => s.setDofPreviewDims);
   const setDofPreviewVersion = useProcessStore((s) => s.setDofPreviewVersion);
-  const setDownloadName = useProcessStore((s) => s.setDownloadName);
   const setDownloadOpen = useProcessStore((s) => s.setDownloadOpen);
   const setDrawBrush = useProcessStore((s) => s.setDrawBrush);
   const setDrawColor = useProcessStore((s) => s.setDrawColor);
@@ -406,16 +396,6 @@ function onEnterDrawTool() {
     switchDrawTool("pen");
   }
 
-function onEnterDownloadTool() {
-    // Default download name: "s-" + the source image's name
-    // (a job image's name is "{jobId}-{resultSeed}", a saved
-    // image's is its "{counter}-{seed}", an upload's is its
-    // file name — the extension is dropped here and re-added
-    // by the format buttons).
-    const base = editorImageName.replace(/\.[^.]+$/, "");
-    setDownloadName(base ? `s-${base}` : "s-image");
-  }
-
 function onExitProcessTool(tool: ProcessTool | null) {
     if (tool === "crop") onExitCropTool();
     if (tool === "layer") {
@@ -439,7 +419,6 @@ function onExitProcessTool(tool: ProcessTool | null) {
 
 function onEnterProcessTool(tool: ProcessTool | null) {
     if (tool === "draw") onEnterDrawTool();
-    else if (tool === "download") onEnterDownloadTool();
     else if (tool === "inpaint") startInpaint();
     else if (tool === "layer") ensurePanelCapacity(panelMask, true);
   }
@@ -1415,13 +1394,12 @@ function syncStampRect(id: number) {
   data.bbox = stampLayerBBox(spec, data.affine) ?? bb;
 }
 
+// New stamp layer (keim 2027-01-01): zero stamps are
+// selected at creation — the usable set starts empty and
+// the draw type is ランダム; the user checks stamps in
+// the pattern list before pasting.
 async function addStampDrawLayer() {
   const order = drawLayerOrderRef.current;
-  if (order.length >= DRAW_LAYER_MAX) return;
-  const patterns = await listStampPatterns();
-  const pattern = patterns[0];
-  if (!pattern) return;
-  await ensureStampPatternImage(pattern.id);
   if (order.length >= DRAW_LAYER_MAX) return;
   if (drawDrawingRef.current) cancelDrawStrokeForPinch();
   stashActiveDrawLayer();
@@ -1433,11 +1411,8 @@ async function addStampDrawLayer() {
     : null;
   const rect = bb ?? { minX: 0, minY: 0, maxX: 800, maxY: 800 };
   const spec: DrawStampSpec = {
-    patterns: [{
-      id: pattern.id, file: null, url: pattern.imageUrl,
-      width: pattern.width, height: pattern.height,
-    }],
-    activePatternId: pattern.id,
+    patterns: [],
+    activePatternId: STAMP_RANDOM,
     color: drawColor,
     outlineColor: "#ffffff",
     size: DEFAULT_STAMP_SIZE,
@@ -6629,54 +6604,6 @@ function onDrawPointerCancel(e: ReactPointerEvent<HTMLElement>) {
     }
   }
 
-function downloadProcessImage(format: "png" | "jpg") {
-    const flat = exportPanelComposite();
-    if (!flat) return;
-    const out = document.createElement("canvas");
-    out.width = flat.width;
-    out.height = flat.height;
-    const ctx = out.getContext("2d");
-    if (!ctx) return;
-    if (format === "jpg") {
-      ctx.fillStyle = "#ffffff";
-      ctx.fillRect(0, 0, out.width, out.height);
-    }
-    ctx.drawImage(flat, 0, 0);
-    const base =
-      downloadName
-        .trim()
-        .replace(/[/\\]/g, "_")
-        .replace(/\.(png|jpe?g)$/i, "") || "s-image";
-    out.toBlob(
-      (blob) => {
-        if (!blob) return;
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement("a");
-        a.href = url;
-        a.download = `${base}.${format}`;
-        a.rel = "noopener";
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-        window.setTimeout(() => URL.revokeObjectURL(url), 60000);
-        void blob
-          .arrayBuffer()
-          .then((buf) =>
-            api.recordDownload({
-              dataBase64: bytesToBase64(new Uint8Array(buf)),
-              fileName: `${base}.${format}`,
-            }),
-          )
-          .then(() =>
-            queryClient.invalidateQueries({ queryKey: ["downloaded"] }),
-          )
-          .catch(() => undefined);
-      },
-      format === "jpg" ? "image/jpeg" : "image/png",
-      format === "jpg" ? 0.95 : undefined,
-    );
-  }
-
 const cropRatioButton = (item: { key: string; sub?: string }) => {
     const selected = cropAspectKey === item.key;
     return (
@@ -7143,7 +7070,6 @@ const renderInpaintToolPanel = () => {
     doCropPaste,
     doMaskMerge,
     doMaskSeparate,
-    downloadProcessImage,
     drawEraserType,
     drawPenType,
     duplicateDrawLayer,
@@ -7246,7 +7172,6 @@ const renderInpaintToolPanel = () => {
     expandDrawBBox,
     expandWorkingSizeForOutpaint,
     onEnterDrawTool,
-    onEnterDownloadTool,
     startInpaint,
     drawPointFromEvent,
     updateCropUsable,

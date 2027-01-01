@@ -78,8 +78,6 @@ export type ProcessState = {
   setPanelOrigin: Setter<{ x: number; y: number }>;
   panelDisplayAnchor: { scale: number; ox: number; oy: number } | null;
   setPanelDisplayAnchor: Setter<{ scale: number; ox: number; oy: number } | null>;
-  downloadName: string;
-  setDownloadName: Setter<string>;
   cropClosed: boolean;
   setCropClosed: Setter<boolean>;
   cropUsable: boolean;
@@ -290,8 +288,6 @@ export const useProcessStore = create<ProcessState>()((set, get) => ({
   setPanelOrigin: makeSetter<{ x: number; y: number }>(set, get, "panelOrigin"),
   panelDisplayAnchor: null,
   setPanelDisplayAnchor: makeSetter<{ scale: number; ox: number; oy: number } | null>(set, get, "panelDisplayAnchor"),
-  downloadName: "",
-  setDownloadName: makeSetter<string>(set, get, "downloadName"),
   cropClosed: false,
   setCropClosed: makeSetter<boolean>(set, get, "cropClosed"),
   cropUsable: false,

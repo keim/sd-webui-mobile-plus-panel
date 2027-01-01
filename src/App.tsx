@@ -1655,6 +1655,13 @@ export function App() {
   // magnification kept). A generated-image edit returns
   // to the Editor (main pane), asking whether to save
   // first when a modifying operation is on record.
+  // Discard exit (保存しない): the visit is not parked.
+  const processDiscardRef = useRef(false);
+  function discardProcessAndExit() {
+    processDiscardRef.current = true;
+    switchTab("editor");
+  }
+
   function onProcessBackButton() {
     if (mangaEditRef.current) {
       openMangaPane();
@@ -1834,7 +1841,8 @@ export function App() {
         inpaintOpen: st.inpaintOpen,
         layerOpen: st.layerOpen,
         cropOpen: st.cropOpen,
-        downloadOpen: st.downloadOpen,
+        // Save panel never restores open (keim 2027-01-01).
+        downloadOpen: false,
         toneOpen: st.toneOpen,
       },
       modified: processModifiedRef.current,
@@ -1855,6 +1863,11 @@ export function App() {
     drawThumbsRef.current = parked.thumbs;
     drawOutlineCacheRef.current.clear();
     drawSourceInitPendingRef.current = false;
+    // The source-identity effect must not reset the
+    // restored stack when the entry source differs from
+    // the last process source (keim 2027-01-01 route:
+    // process -> Editor -> manga -> Editor -> process).
+    drawSourceRef.current = mangaParkSourceIdentity(parked.source);
     panelOriginRef.current = { ...parked.panelOrigin };
     panelCapacityRef.current = { ...parked.panelCapacity };
     const st = useProcessStore.getState();
@@ -8465,7 +8478,13 @@ export function App() {
   // Tone adjustments are NOT part of the layer model and are
   // not baked in (the structure is archived as-is).
   // display/thumb/composite come from the whole composite.
-  async function archiveProcessPage() {
+  // png/jpg (keim 2027-01-01): server-save first under a
+  // new serial name, then download — png exactly like the
+  // archive-list download (full-size, parameters metadata),
+  // jpg under the manga default name s-<name>. The pane
+  // stays open for downloads; plain server save lands on
+  // the archive list as before.
+  async function archiveProcessPage(download?: "png" | "jpg") {
     if (!drawNatural || mangaEditRef.current) return;
     setSaveNotice(null);
     setSaveError(null);
@@ -8517,6 +8536,31 @@ export function App() {
               : processSource?.kind === "upload"
                 ? (processSource.uploadId ?? undefined)
                 : undefined,
+          // Generation params snapshot (same shape as the
+          // image archive) so the archive PNG download can
+          // reproduce the WebUI infotext.
+          params: (() => {
+            const job =
+              processSource?.kind === "job"
+                ? jobs.find((j) => j.id === processSource.jobId)
+                : undefined;
+            if (job) {
+              return {
+                prompt: job.prompt, negativePrompt: job.negativePrompt,
+                generationPrompt: job.generationPrompt,
+                extraNegativePrompt: job.extraNegativePrompt,
+                model: job.model, steps: job.steps, cfg: job.cfg,
+                sampler: job.sampler, scheduler: job.scheduler,
+                mode: job.mode, denoisingStrength: job.denoisingStrength,
+                width: job.width, height: job.height,
+                loraHashes: job.loraHashes,
+                edited: job.edited, hasMask: job.hasMask,
+              };
+            }
+            return processSource?.prompt
+              ? { prompt: processSource.prompt }
+              : null;
+          })(),
           createdAt: new Date().toISOString(),
         },
         pages: [
@@ -8572,10 +8616,55 @@ export function App() {
       });
       setSaveNotice(`アーカイブしました：${name}`);
       void queryClient.invalidateQueries({ queryKey: ["archivePages"] });
-      // Server save from the process pane lands on the
-      // archive list (keim 2026-12-27). The structure is
-      // saved, so leaving needs no save confirmation.
+      // The structure is saved, so leaving needs no save
+      // confirmation.
       processModifiedRef.current = false;
+      if (download) {
+        const { doc: saved } = await loadArchivePageFromServer(docId);
+        const page = saved.pages[0];
+        if (!page) throw new Error("no page");
+        const canvas = await renderPageExport(saved, page);
+        const fileName =
+          download === "png" ? `${name}.png` : `s-${name}.jpg`;
+        const blob = await new Promise<Blob | null>((resolve) =>
+          canvas.toBlob(
+            resolve,
+            download === "png" ? "image/png" : "image/jpeg",
+            download === "jpg" ? 0.95 : undefined,
+          ),
+        );
+        if (!blob) throw new Error("encode failed");
+        let bytes = new Uint8Array(await blob.arrayBuffer());
+        if (download === "png") {
+          const infotext = buildArchiveInfotext(
+            saved.archive,
+            canvas.width,
+            canvas.height,
+          );
+          if (infotext) bytes = embedPngText(bytes, "parameters", infotext);
+        }
+        await api.recordDownload({
+          dataBase64: bytesToBase64(bytes),
+          fileName,
+        }).catch(() => undefined);
+        void queryClient.invalidateQueries({ queryKey: ["downloaded"] });
+        const objectUrl = URL.createObjectURL(
+          new Blob([bytes.buffer as ArrayBuffer], {
+            type: download === "png" ? "image/png" : "image/jpeg",
+          }),
+        );
+        const a = document.createElement("a");
+        a.href = objectUrl;
+        a.download = fileName;
+        a.rel = "noopener";
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        window.setTimeout(() => URL.revokeObjectURL(objectUrl), 60000);
+        return;
+      }
+      // Server save from the process pane lands on the
+      // archive list (keim 2026-12-27).
       setListGroup(null);
       setHistoryTab("archive");
       switchTab("history");
@@ -8585,16 +8674,6 @@ export function App() {
       );
     }
   }
-
-  // Download the flattened layer stack straight from the
-  // process pane (keim 2026-12-06): PNG keeps the alpha;
-  // JPG is encoded at quality 0.95 over a white background
-  // (JPEG has no alpha — the same convention as the app's
-  // other JPEG conversions). The file name comes from the
-  // download panel's name input; the format buttons append
-  // the extension. The temporary-anchor pattern mirrors
-  // fetchBlobDownload (the page itself never navigates).
-  
 
   // Pane switching with the prompt-flush rule: switching panes from
   // any pane saves any pending prompt change immediately (the
@@ -8711,6 +8790,15 @@ export function App() {
     // for the pane visit and its VRAM is freed here, before
     // any generation runs.
     void api.releaseAuxWorker({}).catch(() => {});
+    // Main-entry exit parks the visit (keim 2027-01-01):
+    // the process capsule no longer carries 漫画, so the
+    // EDIT candidate / verbatim restore route now runs
+    // process -> Editor -> manga capsule. A discard exit
+    // (保存しない) does not park.
+    if (!mangaEditRef.current && !processDiscardRef.current) {
+      parkProcessVisit();
+    }
+    processDiscardRef.current = false;
     setToneOpen(false);
     setDrawOpen(false);
     setFilterOpen(false);
@@ -13193,7 +13281,7 @@ export function App() {
     </section>
   );
 
-  const processLogic = useProcessLogic({ isMangaPanelEdit: () => !!mangaEditRef.current, openMangaPane, activeLayerFrameQuad, activeTemplate, anyDrawLayerPainted, applySelectionMask, buildDofResultCanvas, cancelCropDrag, cancelDrawStrokeForPinch, cfg, clearCropSelection, clearDrawLongPress, composedNegative, compositeDrawLayers, cropLayerImage, cropPolygonBBox, cutoutFrameQuad, detectFaces, detentTranslation, discardDrawPreview, drawHasPaint, drawInactiveLayerData, editorImageName, endEyedropper, ensurePanelCapacity, estimateDepth, exportPanelComposite, extractCropStored, extractSelectionMaskStored, inpaintPrompt, inpaintingFill, insertResultLayerAboveActive, insertStoredLayerAboveActive, invalidateOutline, lamaInpaint, loadDrawLayerToCanvas, makeDrawThumb, markProcessModified, markSettingsImmediate, maskBlur, maskMode, noteActiveDrawLayerPainted, onExitCropTool, outlineCanvasFromBand, paintActiveOutline, paintLayerWithOutline, paintUpperDrawLayers, processZoom, prompt, queryClient, rebuildDrawComposites, removeBg, renderCropOverlay, renderDofOverlay, renderDrawBBoxOverlay, sampleDofDepth, sampler, scheduler, sdInpaint, setDofFocalBoth, setMaskBlur, setMaskMode, showCropNotice, stashActiveDrawLayer, steps, storedFromAlphaCanvas, stylePromptTemplate, syncDrawLayerUI, templateValues, traceCropPath });
+  const processLogic = useProcessLogic({ isMangaPanelEdit: () => !!mangaEditRef.current, openMangaPane, activeLayerFrameQuad, activeTemplate, anyDrawLayerPainted, applySelectionMask, buildDofResultCanvas, cancelCropDrag, cancelDrawStrokeForPinch, cfg, clearCropSelection, clearDrawLongPress, composedNegative, compositeDrawLayers, cropLayerImage, cropPolygonBBox, cutoutFrameQuad, detectFaces, detentTranslation, discardDrawPreview, drawHasPaint, drawInactiveLayerData, endEyedropper, ensurePanelCapacity, estimateDepth, extractCropStored, extractSelectionMaskStored, inpaintPrompt, inpaintingFill, insertResultLayerAboveActive, insertStoredLayerAboveActive, invalidateOutline, lamaInpaint, loadDrawLayerToCanvas, makeDrawThumb, markProcessModified, markSettingsImmediate, maskBlur, maskMode, noteActiveDrawLayerPainted, onExitCropTool, outlineCanvasFromBand, paintActiveOutline, paintLayerWithOutline, paintUpperDrawLayers, processZoom, prompt, rebuildDrawComposites, removeBg, renderCropOverlay, renderDofOverlay, renderDrawBBoxOverlay, sampleDofDepth, sampler, scheduler, sdInpaint, setDofFocalBoth, setMaskBlur, setMaskMode, showCropNotice, stashActiveDrawLayer, steps, storedFromAlphaCanvas, stylePromptTemplate, syncDrawLayerUI, templateValues, traceCropPath });
   return (
     <div
       className="grid overflow-hidden bg-[var(--bg)] text-[var(--text)]"
@@ -13289,7 +13377,7 @@ export function App() {
                   setTextTarget("main");
                   switchTab("text");
                 }}
-                className="h-full w-full min-w-0 overflow-hidden whitespace-pre-wrap border border-[var(--border)] bg-[var(--surface)] py-1 pl-1.5 pr-14 text-left align-top text-xs leading-snug text-[var(--text)]"
+                className="h-full w-full min-w-0 overflow-hidden whitespace-pre-wrap border border-[var(--border)] bg-[var(--surface)] px-1.5 py-1 text-left align-top text-xs leading-snug text-[var(--text)]"
                 style={{ borderRadius: "var(--radius)" }}
               >
                 {prompt.trim() !== "" ? (
@@ -13299,34 +13387,6 @@ export function App() {
                     例: Mizuki Seira, adult woman, street dance, stage, smile
                   </span>
                 )}
-              </button>
-              {/* Manga pane entry (keim 2026-12-21): floating
-                  round button overlaid on the prompt area's
-                  top right, black with a white glyph, same
-                  size and position as the process pane's
-                  back button. The prompt button reserves
-                  right padding so its text never runs
-                  under it. */}
-              <button
-                type="button"
-                aria-label="漫画ペインを開く"
-                onClick={() => {
-                  setMangaFromArchive(false);
-                  setProcessSource(editorSource);
-                  switchTab("manga");
-                }}
-                className="absolute right-2 top-2 z-10 flex items-center justify-center rounded-full bg-black text-white shadow-lg"
-                style={{
-                  width: "3.375rem",
-                  height: "3.375rem",
-                  minHeight: "3.375rem",
-                }}
-              >
-                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <rect x="3" y="3" width="18" height="18" rx="1" />
-                  <path d="M3 12h18" />
-                  <path d="M12 12v9" />
-                </svg>
               </button>
             </div>
 
@@ -14116,7 +14176,7 @@ export function App() {
           </section>
         )}
 
-        {tab === "process" && <ProcessPane ctx={{ logic: processLogic, createEditedJob, editorCanSaveEdited: editorCanSaveEdited && !mangaEditActive, mangaEdit: mangaEditActive ? {} : null, archivedStampPatterns: archivedStampPatternsOf(mangaEditRef.current?.doc), editorSource, estimateDepth, imageNamePlate, inpaintPrompt, lamaInpaint, onProcessBackButton, openMangaPane, processZoom, removeBg, saveEditedFromProcessPane, archiveProcessPage, imageCandidates: mangaImageCandidates, sdInpaint, switchTab, prompt, setTextTarget }} />}
+        {tab === "process" && <ProcessPane ctx={{ logic: processLogic, createEditedJob, editorCanSaveEdited: editorCanSaveEdited && !mangaEditActive, mangaEdit: mangaEditActive ? {} : null, archivedStampPatterns: archivedStampPatternsOf(mangaEditRef.current?.doc), editorSource, estimateDepth, imageNamePlate, inpaintPrompt, lamaInpaint, onProcessBackButton, discardProcessAndExit, openMangaPane, processZoom, removeBg, saveEditedFromProcessPane, archiveProcessPage, imageCandidates: mangaImageCandidates, sdInpaint, switchTab, prompt, setTextTarget }} />}
         {tab === "manga" && (
           <MangaPane
             onBack={closeMangaPaneToEditor}
@@ -16686,53 +16746,6 @@ export function App() {
                 <span className="max-w-full truncate text-[10px] font-semibold leading-tight">{modeSideLabel}</span>
               </button>
               <button
-                type="button"
-                aria-label="テキストエディタのフォーカス切り替え"
-                aria-pressed={promptFocused}
-                onClick={() => {
-                  setTextTarget("main");
-                  switchTab("text");
-                }}
-                className="flex h-full flex-col items-center justify-start gap-1 rounded-full text-[var(--text)]" style={{ paddingTop: "0.6rem" }}
-              >
-                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <rect x="2" y="4" width="20" height="11" rx="2" />
-                  <path d="M6 8h.01M10 8h.01M14 8h.01M18 8h.01M7 11.5h10" />
-                  <path d="M8 18.5l4 3 4-3" />
-                </svg>
-                <span className="text-[10px] font-semibold leading-tight">プロンプト</span>
-              </button>
-              <div className="flex h-full items-end justify-center" style={{ paddingBottom: "0.2rem" }}>
-                <button
-                  type="button"
-                  aria-label="生成"
-                  onClick={submit}
-                  disabled={createJob.isPending || prompt.trim() === ""}
-                  className="flex flex-col items-center justify-center gap-0 shadow-md disabled:opacity-50"
-                  style={{
-                    backgroundColor: img2imgChecked ? "#2563eb" : "var(--accent2)",
-                    color: "var(--on-accent2)",
-                    width: "4rem",
-                    height: "4rem",
-                    minHeight: "4rem",
-                    borderRadius: img2imgChecked ? "1rem" : "50%",
-                    transform: "translateY(-0.25rem)",
-                  }}
-                >
-                  <svg className="shrink-0" width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                    <path d="M8 5.5v13l11-6.5z" />
-                  </svg>
-                  {statusMain && (
-                    <span className="flex max-w-full flex-col items-center px-1 text-[8px] leading-tight">
-                      <span className="max-w-full truncate">{statusMain}</span>
-                      {statusSub.trim() !== "" && (
-                        <span className="max-w-full truncate">{statusSub.trim()}</span>
-                      )}
-                    </span>
-                  )}
-                </button>
-              </div>
-              <button
                 ref={sizeToggleRef}
                 type="button"
                 aria-label="サイズ選択を開く"
@@ -16767,6 +16780,53 @@ export function App() {
                     style={{ backgroundColor: "var(--accent2)" }}
                   />
                 )}
+              </button>
+              <div className="flex h-full items-end justify-center" style={{ paddingBottom: "0.2rem" }}>
+                <button
+                  type="button"
+                  aria-label="生成"
+                  onClick={submit}
+                  disabled={createJob.isPending || prompt.trim() === ""}
+                  className="flex flex-col items-center justify-center gap-0 shadow-md disabled:opacity-50"
+                  style={{
+                    backgroundColor: img2imgChecked ? "#2563eb" : "var(--accent2)",
+                    color: "var(--on-accent2)",
+                    width: "4rem",
+                    height: "4rem",
+                    minHeight: "4rem",
+                    borderRadius: img2imgChecked ? "1rem" : "50%",
+                    transform: "translateY(-0.25rem)",
+                  }}
+                >
+                  <svg className="shrink-0" width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                    <path d="M8 5.5v13l11-6.5z" />
+                  </svg>
+                  {statusMain && (
+                    <span className="flex max-w-full flex-col items-center px-1 text-[8px] leading-tight">
+                      <span className="max-w-full truncate">{statusMain}</span>
+                      {statusSub.trim() !== "" && (
+                        <span className="max-w-full truncate">{statusSub.trim()}</span>
+                      )}
+                    </span>
+                  )}
+                </button>
+              </div>
+              <button
+                type="button"
+                aria-label="漫画ペインを開く"
+                onClick={() => {
+                  setMangaFromArchive(false);
+                  setProcessSource(editorSource);
+                  switchTab("manga");
+                }}
+                className="flex h-full flex-col items-center justify-start gap-1 rounded-full text-[var(--text)]" style={{ paddingTop: "0.6rem" }}
+              >
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <rect x="3" y="3" width="18" height="18" rx="1" />
+                  <path d="M3 12h18" />
+                  <path d="M12 12v9" />
+                </svg>
+                <span className="text-[10px] font-semibold leading-tight">漫画</span>
               </button>
               <button
                 type="button"
