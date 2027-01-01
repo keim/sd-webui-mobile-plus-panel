@@ -580,6 +580,10 @@ export function MangaPane(props: {
   // state; the park itself is kept — this is a copy).
   editThumbUrl?: string | null;
   onPickEditLayers?: (target: DrawBBox) => Promise<Layer[] | null>;
+  // 統合登録 (keim 2027-01-02): the flattened page was
+  // registered as a new job; App selects it in the Editor
+  // and lands there, like the process pane's 統合登録.
+  onRegisteredJob?: (jobId: number) => void;
 }) {
   const queryClient = useQueryClient();
   const [dirty, setDirty] = useState(true);
@@ -812,6 +816,7 @@ export function MangaPane(props: {
   const [downloadNameEdited, setDownloadNameEdited] = useState(false);
   const [noticeMessage, setNoticeMessage] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
+  const [registering, setRegistering] = useState(false);
   // Page-wide undo (phase 5): document snapshots taken in
   // this pane, coalesced so a drag is one step. Process-pane
   // (in-panel) edits write back as a fresh document load and
@@ -3289,6 +3294,45 @@ export function MangaPane(props: {
     }
   };
 
+  // 統合登録 (keim 2027-01-02), left of 上書き保存 in
+  // the save popup: flatten the current page and register
+  // it as a new completed job (same end state as the
+  // process pane's 統合登録 — App selects the job and
+  // lands on the main pane). The manga document itself
+  // is untouched (not archived, edit flag unchanged).
+  const registerPageJob = async () => {
+    if (!doc || !page || registering) return;
+    setRegistering(true);
+    setSaveError(null);
+    try {
+      flushPendingSave();
+      const flat = await renderPageExport(doc, page);
+      const blob = await new Promise<Blob | null>((resolve) =>
+        flat.toBlob(resolve, "image/png"),
+      );
+      if (!blob) throw new Error("encode failed");
+      const res = await api.createEditedJob({
+        sourceKind: "page",
+        brightness: 0,
+        saturation: 0,
+        contrast: 0,
+        temperature: 0,
+        drawing: bytesToBase64(new Uint8Array(await blob.arrayBuffer())),
+        drawingFull: true,
+      });
+      if (!res.ok || res.jobId == null) {
+        throw new Error(res.error ?? "統合登録に失敗しました。");
+      }
+      void queryClient.invalidateQueries({ queryKey: ["jobs"] });
+      props.onRegisteredJob?.(res.jobId);
+    } catch (e) {
+      setSaveState("error");
+      setSaveError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setRegistering(false);
+    }
+  };
+
   const undo = () => {
     const prev = undoStackRef.current.pop();
     if (!prev || !doc) return;
@@ -4733,7 +4777,8 @@ export function MangaPane(props: {
           >
             {/* Save popup (keim 2026-12-28), opened by the
                 capsule サーバ保存 button: two rows. Top:
-                上書き保存 (immediate, no confirmation;
+                統合登録 (keim 2027-01-02, left of
+                上書き保存) / 上書き保存 (immediate, no confirmation;
                 enabled only when bound to an archive page
                 with unsaved edits) / 別名で
                 保存 (new numbered archive page). Bottom:
@@ -4742,7 +4787,25 @@ export function MangaPane(props: {
                 The name input applies to jpg/png only.
                 Both saves stay in the pane with a notice
                 and clear the edit flag (judgment). */}
-            <div className="grid" style={{ gridTemplateColumns: "1fr 1fr" }}>
+            <div
+              className="grid"
+              style={{ gridTemplateColumns: "1fr 1fr 1fr" }}
+            >
+              <button
+                type="button"
+                aria-label="統合登録"
+                disabled={!doc || registering || saveState === "saving"}
+                onClick={() => void registerPageJob()}
+                className="flex flex-col items-center justify-center gap-0.5 px-1 py-0 text-[10px] font-semibold whitespace-nowrap disabled:opacity-50"
+                style={{ minHeight: "3.25rem" }}
+              >
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <polygon points="12 2 2 7 12 12 22 7 12 2" />
+                  <polyline points="2 17 12 22 22 17" />
+                  <polyline points="2 12 12 17 22 12" />
+                </svg>
+                {registering ? "登録中…" : "統合登録"}
+              </button>
               <button
                 type="button"
                 aria-label="上書き保存"

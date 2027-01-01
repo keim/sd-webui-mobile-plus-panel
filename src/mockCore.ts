@@ -1079,7 +1079,11 @@ const ACTIONS: Record<string, (args: Rec) => Promise<unknown>> = {
       args.sourceKind === "job" ? state.jobs.get(args.jobId) : undefined;
     const srcUpload =
       args.sourceKind === "upload" ? state.uploads.get(args.uploadId) : undefined;
-    if (!srcJob && !srcUpload) {
+    // Manga 統合登録 (keim 2027-01-02): sourceKind "page"
+    // carries the flattened page as drawingFull with no
+    // source job/upload.
+    const isPage = args.sourceKind === "page";
+    if (!srcJob && !srcUpload && !(isPage && drawing && args.drawingFull)) {
       return { ok: false, jobId: null, error: "加工元の画像が見つかりません。" };
     }
     // drawingFull carries the current logical size (outpaint
@@ -1093,9 +1097,9 @@ const ACTIONS: Record<string, (args: Rec) => Promise<unknown>> = {
     const job: Rec = {
       id, kind: "generate", status: "completed", phase: null,
       phaseUpdatedAt: nowIso(),
-      model: srcJob?.model ?? srcUpload?.model,
-      prompt: srcJob?.prompt ?? srcUpload?.prompt,
-      negativePrompt: srcJob?.negativePrompt ?? srcUpload?.negativePrompt,
+      model: srcJob?.model ?? srcUpload?.model ?? (isPage ? "page" : undefined),
+      prompt: srcJob?.prompt ?? srcUpload?.prompt ?? (isPage ? "" : undefined),
+      negativePrompt: srcJob?.negativePrompt ?? srcUpload?.negativePrompt ?? (isPage ? "" : undefined),
       generationPrompt: srcJob?.generationPrompt,
       extraNegativePrompt: srcJob?.extraNegativePrompt,
       width: fullSize?.w ?? srcJob?.width ?? srcUpload?.width ?? 768, height: fullSize?.h ?? srcJob?.height ?? srcUpload?.height ?? 1024,
@@ -1107,7 +1111,9 @@ const ACTIONS: Record<string, (args: Rec) => Promise<unknown>> = {
       scheduler: srcJob?.scheduler ?? srcUpload?.scheduler,
       mode: srcJob?.mode ?? srcUpload?.mode,
       sourceJobId: null, initSource: null,
-      ...lineageForEdited(srcJob, srcUpload),
+      ...(isPage
+        ? { parentRef: `job:${id}`, rootRef: `job:${id}` }
+        : lineageForEdited(srcJob, srcUpload)),
       denoisingStrength: srcJob?.denoisingStrength ?? srcUpload?.denoisingStrength,
       resizeMode: srcJob?.resizeMode ?? null,
       loraHashes: srcJob?.loraHashes ?? srcUpload?.loraHashes,

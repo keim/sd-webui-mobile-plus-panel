@@ -4103,7 +4103,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                   style={{ bottom: "4.25rem", gridTemplateColumns: "repeat(4, minmax(0, 1fr))" }}
                 >
                   {/* Save panel (keim 2027-01-01): one row
-                      of four — 統合登録 / サーバ保存 / png /
+                      of four — 統合登録 / アーカイブ / png /
                       jpg. png and jpg server-save first
                       (new serial name), then download:
                       png like the archive-list download
@@ -4127,7 +4127,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                   </button>
                   <button
                     type="button"
-                    aria-label="サーバ保存"
+                    aria-label="アーカイブ"
                     disabled={serverSaving}
                     onClick={() => {
                       setServerSaving(true);
@@ -4139,12 +4139,11 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                     style={{ minHeight: "3.25rem" }}
                   >
                     <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                      <rect x="2" y="2" width="20" height="8" rx="2" />
-                      <rect x="2" y="14" width="20" height="8" rx="2" />
-                      <path d="M6 6h.01" />
-                      <path d="M6 18h.01" />
+                      <rect x="2" y="3" width="20" height="5" rx="1" />
+                      <path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8" />
+                      <path d="M10 12h4" />
                     </svg>
-                    サーバ保存
+                    アーカイブ
                   </button>
                   <button
                     type="button"

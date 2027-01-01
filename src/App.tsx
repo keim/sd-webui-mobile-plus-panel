@@ -11434,14 +11434,19 @@ export function App() {
   // Instances render at the disc size passed in: standard
   // 2.25rem (Parameter / History), 3.375rem (Inpaint),
   // 3.2rem (the list pane's bottom bar).
-  const renderBackToEditorButton = (sizeRem: number) => {
+  const renderBackToEditorButton = (
+    sizeRem: number,
+    forceEditor = false,
+  ) => {
     const size = `${sizeRem}rem`;
     const glyph = sizeRem * 8;
     return (
       <button
         type="button"
         aria-label="Editorに戻る"
-        onClick={() => window.history.back()}
+        onClick={() =>
+          forceEditor ? switchTab("editor") : window.history.back()
+        }
         className="flex shrink-0 items-center justify-center rounded-full border border-[var(--border)] bg-[var(--surface)] text-[var(--text)]"
         style={{ width: size, height: size, minHeight: size }}
       >
@@ -11608,6 +11613,12 @@ export function App() {
   // The list pane's back button matches the main pane's
   // size button disc (3.2rem).
   const listBackButton = renderBackToEditorButton(3.2);
+  // List-pane back always lands on the main pane (keim
+  // 2027-01-02), whatever entry history holds below it
+  // (archive-opened manga, process archive save, ...).
+  // The text pane keeps the history-walking button above
+  // (its detour return), so this is a separate instance.
+  const historyBackButton = renderBackToEditorButton(3.2, true);
 
   // --- Editor image display ---
   // The Editor pane's image area IS the control surface for the
@@ -14259,6 +14270,12 @@ export function App() {
             nextSaveIndex={nextSaveIndex}
             editThumbUrl={editThumbUrl}
             onPickEditLayers={buildEditLayers}
+            onRegisteredJob={(jobId) => {
+              void queryClient.invalidateQueries({ queryKey: ["jobs"] });
+              setEditorSel({ kind: "job", id: jobId });
+              setMangaFromArchive(false);
+              switchTab("editor");
+            }}
           />
         )}
         {tab === "inpaint" && (
@@ -16683,7 +16700,7 @@ export function App() {
                   <span>{`選択削除（${historyTab === "output" ? checkedIds.length : historyTab === "archive" ? checkedArchiveIds.length : historyTab === "uploads" ? checkedUploadIds.length : historyTab === "stamps" ? checkedStampIds.length : historyTab === "trash" ? checkedTrashIds.length : historyTab === "prompt" ? checkedPromptHistoryIds.length : checkedDownloadedIds.length}）`}</span>
                 </button>
                 </div>
-                {listBackButton}
+                {historyBackButton}
               </div>
             </div>
           </section>

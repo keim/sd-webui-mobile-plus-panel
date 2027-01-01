@@ -485,7 +485,7 @@ export interface Actions {
   // completed job (which becomes the Editor's image).
   createEditedJob: {
     request: {
-      sourceKind: "job" | "upload";
+      sourceKind: "job" | "upload" | "page";
       jobId?: number | null;
       uploadId?: number | null;
       brightness: number;
