@@ -12050,7 +12050,9 @@ export function App() {
               strokeLinejoin="round"
               aria-hidden="true"
             >
-              <path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z" />
+              <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2Z" />
+              <path d="M17 21v-8H7v8" />
+              <path d="M7 3v5h8" />
             </svg>
           </button>
           <button
@@ -12610,7 +12612,9 @@ export function App() {
                       style={menuRowStyle}
                     >
                       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="shrink-0">
-                        <path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z" />
+                        <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2Z" />
+                        <path d="M17 21v-8H7v8" />
+                        <path d="M7 3v5h8" />
                       </svg>
                       <span>アーカイブ</span>
                     </button>
@@ -12733,7 +12737,9 @@ export function App() {
                         style={floatBtnStyle}
                       >
                         <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                          <path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z" />
+                          <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2Z" />
+                          <path d="M17 21v-8H7v8" />
+                          <path d="M7 3v5h8" />
                         </svg>
                       </button>
                       <button
@@ -16914,7 +16920,7 @@ export function App() {
               </button>
               <button
                 type="button"
-                aria-label="保存リスト表示"
+                aria-label="保存一覧表示"
                 onClick={() => {
                   setListGroup(null);
                   setHistoryTab("archive");
@@ -16923,9 +16929,14 @@ export function App() {
                 className="flex h-full flex-col items-center justify-start gap-1 rounded-full text-[var(--text)]" style={{ paddingTop: "0.6rem" }}
               >
                 <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z" />
+                  <line x1="8" x2="21" y1="6" y2="6" />
+                  <line x1="8" x2="21" y1="12" y2="12" />
+                  <line x1="8" x2="21" y1="18" y2="18" />
+                  <line x1="3" x2="3.01" y1="6" y2="6" />
+                  <line x1="3" x2="3.01" y1="12" y2="12" />
+                  <line x1="3" x2="3.01" y1="18" y2="18" />
                 </svg>
-                <span className="text-[10px] font-semibold leading-tight">アーカイブ</span>
+                <span className="text-[10px] font-semibold leading-tight">保存一覧</span>
               </button>
             </div>
           </div>
