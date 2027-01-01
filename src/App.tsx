@@ -4729,8 +4729,11 @@ export function App() {
     const el = inpaintBoxRef.current;
     if (!el) return;
     const update = () => {
-      const r = el.getBoundingClientRect();
-      setInpaintBox({ w: r.width, h: r.height });
+      // Client size, not the border box: absolutely
+      // positioned children resolve against the padding
+      // box, so a border would shift the mask by the
+      // frame width (keim 2027-01-02).
+      setInpaintBox({ w: el.clientWidth, h: el.clientHeight });
     };
     update();
     const observer = new ResizeObserver(update);
@@ -4761,8 +4764,12 @@ export function App() {
     const el = editorBoxRef.current;
     if (!el) return;
     const update = () => {
-      const r = el.getBoundingClientRect();
-      setEditorBox({ w: r.width, h: r.height });
+      // Client size, not the border box: the image area
+      // carries a 4px frame and absolutely positioned
+      // children resolve against the padding box, so
+      // measuring the border box shifted the mask mirror
+      // by the frame width (keim 2027-01-02).
+      setEditorBox({ w: el.clientWidth, h: el.clientHeight });
     };
     update();
     const observer = new ResizeObserver(update);
@@ -12148,11 +12155,13 @@ export function App() {
   // The round × at the top-right detaches the source image and
   // returns the mode to txt2img (switchToTxt2imgSide), so this
   // area closes with the detach.
-  // Resize-mode preview (keim 2026-12-16): when the source and
-  // generation aspects differ, Cover/Latent show the source
-  // distorted to the generation aspect, Crop dashes the region
-  // that survives the crop, Contain dashes the letterbox frame
-  // that will contain the source.
+  // Resize-mode preview (keim 2026-12-16; contain unified
+  // 2027-01-02): the source always shows at its own aspect,
+  // contain-fitted — never distorted. When the generation
+  // aspect differs, Cover/Latent dash the generation-aspect
+  // frame over it, Crop dashes the region that survives the
+  // crop, Contain dashes the letterbox frame that will
+  // contain the source (and the source sits inside it).
   const sourcePreview = (() => {
     if (!sourceAreaSize || !maskNatural || sourceImage.kind === "none") return null;
     const gw = Number(width);
@@ -12169,7 +12178,7 @@ export function App() {
     };
     const frame = fit(ga, cw, ch);
     if (resizeMode === 0 || resizeMode === 3) {
-      return { img: frame, dash: null, fill: true };
+      return { img: fit(sa, cw, ch), dash: frame };
     }
     if (resizeMode === 1) {
       const img = fit(sa, cw, ch);
@@ -12177,13 +12186,12 @@ export function App() {
         ga > sa
           ? { x: img.x, y: img.y + (img.h - img.w / ga) / 2, w: img.w, h: img.w / ga }
           : { x: img.x + (img.w - img.h * ga) / 2, y: img.y, w: img.h * ga, h: img.h };
-      return { img, dash, fill: false };
+      return { img, dash };
     }
     const inner = fit(sa, frame.w, frame.h);
     return {
       img: { x: frame.x + inner.x, y: frame.y + inner.y, w: inner.w, h: inner.h },
       dash: frame,
-      fill: false,
     };
   })();
   const sourceImageArea = (
@@ -12228,7 +12236,7 @@ export function App() {
                     top: sourcePreview.img.y,
                     width: sourcePreview.img.w,
                     height: sourcePreview.img.h,
-                    objectFit: "fill",
+                    objectFit: "contain",
                   }
                 : { inset: 0, width: "100%", height: "100%", objectFit: "contain" }
             }
@@ -12247,7 +12255,7 @@ export function App() {
                       top: sourcePreview.img.y,
                       width: sourcePreview.img.w,
                       height: sourcePreview.img.h,
-                      objectFit: "fill",
+                      objectFit: "contain",
                       opacity: 0.5,
                     }
                   : { inset: 0, width: "100%", height: "100%", objectFit: "contain", opacity: 0.5 }
@@ -14276,6 +14284,11 @@ export function App() {
             nextSaveIndex={nextSaveIndex}
             editThumbUrl={editThumbUrl}
             onPickEditLayers={buildEditLayers}
+            onSaveAsDone={() => {
+              setMangaFromArchive(false);
+              setHistoryTab("archive");
+              switchTab("history");
+            }}
             onRegisteredJob={(jobId) => {
               void queryClient.invalidateQueries({ queryKey: ["jobs"] });
               setEditorSel({ kind: "job", id: jobId });

@@ -584,6 +584,10 @@ export function MangaPane(props: {
   // registered as a new job; App selects it in the Editor
   // and lands there, like the process pane's 統合登録.
   onRegisteredJob?: (jobId: number) => void;
+  // 別名で保存 (keim 2027-01-02): after a successful
+  // save-as the pane lands on the archive list (App owns
+  // the tab switch). Overwrite stays in the pane.
+  onSaveAsDone?: () => void;
 }) {
   const queryClient = useQueryClient();
   const [dirty, setDirty] = useState(true);
@@ -3193,10 +3197,10 @@ export function MangaPane(props: {
   // (opened from the archive list, or the page a save-as
   // just created) WITH unsaved edits; unedited and a new
   // page both disable it.
-  // 別名で保存 writes a new numbered archive page. Both
-  // stay in the pane with a notice (judgment: the popup
-  // also carries the download, so it is a checkpoint hub,
-  // not a leave-the-pane action) and clear the edit flag.
+  // 別名で保存 writes a new numbered archive page and
+  // then lands on the archive list (keim 2027-01-02);
+  // 上書き保存 stays in the pane with a notice. Both
+  // clear the edit flag.
   // A multi-page document archives the current page as
   // a new page only and stays unbound.
   // A new manga archive page (keim 2026-12-27) takes the
@@ -3288,6 +3292,7 @@ export function MangaPane(props: {
       // manga pane did not, so a manga archive only appeared
       // after some other archive invalidated the query.
       void queryClient.invalidateQueries({ queryKey: ["archivePages"] });
+      if (mode === "new") props.onSaveAsDone?.();
     } catch (e) {
       setSaveState("error");
       setSaveError(e instanceof Error ? e.message : String(e));
@@ -4785,8 +4790,8 @@ export function MangaPane(props: {
                 download name / jpg / png (the download
                 moved here from the deleted 保存 button).
                 The name input applies to jpg/png only.
-                Both saves stay in the pane with a notice
-                and clear the edit flag (judgment). */}
+                Save-as lands on the archive list (keim
+                2027-01-02); overwrite stays with a notice. */}
             <div
               className="grid"
               style={{ gridTemplateColumns: "1fr 1fr 1fr" }}
