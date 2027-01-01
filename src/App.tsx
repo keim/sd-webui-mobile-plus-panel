@@ -4282,15 +4282,41 @@ export function App() {
     });
   }
 
-  // 「はい」 on the initialization popup: the initial settings
-  // are written to the server now, and normal saving begins.
-  function confirmInitialize() {
-    setInitConfirmOpen(false);
-    initPendingRef.current = false;
-    restoredRef.current = true;
-    lastSavedPromptRef.current = promptJsonRef.current;
-    lastSavedSettingsRef.current = null;
-    doSaveSettings(settingsJsonRef.current);
+  // 「はい」 on the initialization popup: re-fetch first and
+  // abort if the server actually holds settings (2027-01-02
+  // template-reset incident: an empty startup response was
+  // treated as a fresh install and the initial bundle
+  // overwrote the real templates). Only a confirmed-empty,
+  // never-initialized server gets the initial settings.
+  const initConfirmingRef = useRef(false);
+  async function confirmInitialize() {
+    if (initConfirmingRef.current) return;
+    initConfirmingRef.current = true;
+    try {
+      const fresh = await api.getWorkspaceState({});
+      const stillFresh =
+        typeof fresh.settings === "string" &&
+        fresh.settings.trim() === "" &&
+        fresh.settingsInitialized === false;
+      setInitConfirmOpen(false);
+      initPendingRef.current = false;
+      if (!stillFresh) {
+        // Settings exist (or the response is malformed): keep
+        // the save gate shut and offer the reload banner.
+        setWorkspaceLoadFailed(true);
+        return;
+      }
+      restoredRef.current = true;
+      lastSavedPromptRef.current = promptJsonRef.current;
+      lastSavedSettingsRef.current = null;
+      doSaveSettings(settingsJsonRef.current);
+    } catch {
+      setInitConfirmOpen(false);
+      initPendingRef.current = false;
+      setWorkspaceLoadFailed(true);
+    } finally {
+      initConfirmingRef.current = false;
+    }
   }
 
   // 「いいえ」: the popup closes, but the save gate stays shut
@@ -4347,11 +4373,22 @@ export function App() {
         });
       }
     }
-    const earlyParsed = parseTemplatesBundle(parseJsonRecord(data.settings));
+    const earlyParsed =
+      typeof data.settings === "string"
+        ? parseTemplatesBundle(parseJsonRecord(data.settings))
+        : null;
     if (!earlyParsed) {
-      const rawSettings =
-        typeof data.settings === "string" ? data.settings.trim() : "";
-      if (rawSettings !== "") {
+      // Fresh install is ONLY the backend's explicit
+      // never-initialized flag with empty settings
+      // (2027-01-02). A missing / non-string settings
+      // field, a missing flag, is a
+      // load failure: saving stays disabled so the defaults
+      // can never overwrite real templates.
+      const isFreshInstall =
+        typeof data.settings === "string" &&
+        data.settings.trim() === "" &&
+        data.settingsInitialized === false;
+      if (!isFreshInstall) {
         setWorkspaceLoadFailed(true);
         return;
       }

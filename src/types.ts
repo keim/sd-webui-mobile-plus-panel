@@ -311,6 +311,13 @@ export interface Actions {
     request: Record<string, never>;
     response: {
       settings: string;
+      // Explicit fresh-install flag from the backend
+      // (2027-01-02): false only when settings have never
+      // been saved. A missing flag is NOT a fresh install —
+      // the client treats it as a load failure so an empty /
+      // malformed response can never trigger initialization
+      // over existing templates.
+      settingsInitialized?: boolean;
       prompt: string;
       // The server's latest save index — the client's initial
       // value at startup (the counter itself is client-managed).

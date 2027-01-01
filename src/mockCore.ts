@@ -243,6 +243,8 @@ const state: Rec = {
   dictionary: structuredClone(seedDictionaryJson) as Rec,
   snippets: JSON.stringify(["masterpiece, best quality", "1girl, solo"]),
   settings: "",
+  settingsInitialized: false,
+  settingsBackup: "",
   prompt: "",
   saveIndex: 12719,
   stampSeeded: false,
@@ -797,6 +799,7 @@ const ACTIONS: Record<string, (args: Rec) => Promise<unknown>> = {
   },
   getWorkspaceState: async () => ({
     settings: state.settings,
+    settingsInitialized: state.settingsInitialized ?? false,
     prompt: state.prompt,
     saveIndex: storedSaveIndex(),
     downloadedRetentionDays: state.downloadedRetentionDays ?? 30,
@@ -890,7 +893,29 @@ const ACTIONS: Record<string, (args: Rec) => Promise<unknown>> = {
     return { ok: true, error: null };
   },
   saveSettings: async (args) => {
-    state.settings = String(args.settings ?? "");
+    const raw = args.settings;
+    let count = 0;
+    try {
+      const d = JSON.parse(raw);
+      if (d && d.version === 2 && Array.isArray(d.templates)) {
+        count = d.templates.filter(
+          (t: Rec) => t && typeof t.title === "string" && t.title !== "",
+        ).length;
+      }
+    } catch {}
+    if (typeof raw !== "string" || raw.trim() === "" || count === 0) {
+      return { ok: false, error: "設定が不正なため保存しませんでした。" };
+    }
+    if (state.settings && state.settings !== raw) {
+      const len = (s: string) => {
+        try { return JSON.parse(s).templates?.length ?? 0; } catch { return 0; }
+      };
+      if (len(state.settings) >= len(state.settingsBackup ?? "")) {
+        state.settingsBackup = state.settings;
+      }
+    }
+    state.settings = raw;
+    state.settingsInitialized = true;
     return { ok: true };
   },
   savePrompt: async (args) => {

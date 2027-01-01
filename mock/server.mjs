@@ -180,6 +180,8 @@ const state = {
   dictionary: structuredClone(seedDictionary),
   snippets: JSON.stringify(["masterpiece, best quality", "1girl, solo"]),
   settings: "",
+  settingsInitialized: false,
+  settingsBackup: "",
   prompt: "",
   saveSettingsCalls: 0,
   savePromptCalls: 0,
@@ -817,6 +819,7 @@ const ACTIONS = {
     }
     return {
     settings: state.settings,
+    settingsInitialized: state.settingsInitialized ?? false,
     prompt: state.prompt,
     saveIndex: await storedSaveIndex(),
     downloadedRetentionDays: state.downloadedRetentionDays ?? 30,
@@ -912,7 +915,29 @@ const ACTIONS = {
   },
   saveSettings: async (args) => {
     state.saveSettingsCalls += 1;
-    state.settings = String(args.settings ?? "");
+    const raw = args.settings;
+    let count = 0;
+    try {
+      const d = JSON.parse(raw);
+      if (d && d.version === 2 && Array.isArray(d.templates)) {
+        count = d.templates.filter(
+          (t) => t && typeof t.title === "string" && t.title !== "",
+        ).length;
+      }
+    } catch {}
+    if (typeof raw !== "string" || raw.trim() === "" || count === 0) {
+      return { ok: false, error: "設定が不正なため保存しませんでした。" };
+    }
+    if (state.settings && state.settings !== raw) {
+      const len = (s) => {
+        try { return JSON.parse(s).templates?.length ?? 0; } catch { return 0; }
+      };
+      if (len(state.settings) >= len(state.settingsBackup ?? "")) {
+        state.settingsBackup = state.settings;
+      }
+    }
+    state.settings = raw;
+    state.settingsInitialized = true;
     return { ok: true };
   },
   savePrompt: async (args) => {
@@ -1868,6 +1893,8 @@ const server = Bun.serve({
         jobUsedParams: Object.fromEntries(
           [...state.jobs.entries()].map(([id, j]) => [id, j.usedParams ?? null])),
         settingsEmpty: state.settings === "",
+        settingsInitialized: state.settingsInitialized ?? false,
+        settingsBackupEmpty: !(state.settingsBackup ?? ""),
         colorPalette: state.colorPalette ?? null,
       });
     }
