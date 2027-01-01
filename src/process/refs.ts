@@ -6,10 +6,12 @@
 // are never subscribed or rendered from.
 import { PANEL_CAPACITY_UNIT } from "../geometry";
 import type {
+  AffineMatrix,
   CropDragState,
   DrawBBox,
   DrawLayerData,
   DrawStoredImage,
+  StampPlacement,
 } from "../geometry";
 import type { DrawPenType } from "../stamp";
 
@@ -426,6 +428,17 @@ export const stampPasteRef: {
     lastX: number;
     lastY: number;
     erase: boolean;
+    // Snapshot from before this drag's first paste / erase,
+    // so a pinch starting mid-drag rolls the whole drag
+    // back (keim 2027-01-02), like the eraser stroke
+    // snapshot.
+    layerId: number;
+    placements: StampPlacement[];
+    rect: DrawBBox;
+    affine: AffineMatrix | null;
+    bbox: DrawBBox | null;
+    painted: boolean;
+    selected: { layerId: number; index: number } | null;
   } | null;
 } = { current: null };
 

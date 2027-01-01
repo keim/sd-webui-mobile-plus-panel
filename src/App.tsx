@@ -132,6 +132,7 @@ import {
   drawThumbsRef,
   drawLayerSeqRef,
   stampSelectedPlacementRef,
+  stampPasteRef,
   drawPreviewRef,
   cropOverlayRef,
   drawBBoxOverlayRef,
@@ -8014,10 +8015,39 @@ export function App() {
 
   // A pinch starting mid-stroke cancels the stroke: a pen stroke
   // is simply discarded (the layer was never touched); an eraser
-  // stroke rolls back to the snapshot taken when it began.
+  // stroke rolls back to the snapshot taken when it began. A
+  // stamp paste / erase drag (keim 2027-01-02) likewise rolls
+  // back to its pre-drag snapshot, so the first finger of a
+  // pinch leaves no stamp behind and the pinch moves paste
+  // nothing more (the paste state is cleared).
   function cancelDrawStrokeForPinch() {
     clearDrawLongPress();
     if (eyedropperRef.current.active) endEyedropper();
+    const paste = stampPasteRef.current;
+    if (paste) {
+      stampPasteRef.current = null;
+      const data = drawLayerDataRef.current.get(paste.layerId);
+      if (data?.stamp) {
+        data.stamp.placements = paste.placements;
+        data.stamp.rect = paste.rect;
+        data.affine = paste.affine;
+        data.bbox = paste.bbox;
+        data.painted = paste.painted;
+        data.contentVersion++;
+        stampSelectedPlacementRef.current = paste.selected;
+        invalidateOutline(paste.layerId);
+        loadDrawLayerToCanvas(paste.layerId);
+        drawBBoxRef.current = data.bbox;
+        renderDrawBBoxOverlay();
+        drawThumbsRef.current.set(
+          paste.layerId,
+          data.painted ? makeDrawThumb() : null,
+        );
+        setDrawPainted(anyDrawLayerPainted());
+        syncDrawLayerUI();
+        rebuildDrawComposites();
+      }
+    }
     if (!drawDrawingRef.current) return;
     drawDrawingRef.current = false;
     drawLastPointRef.current = null;

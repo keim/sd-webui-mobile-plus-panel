@@ -6342,8 +6342,23 @@ function onDrawPointerDown(e: ReactPointerEvent<HTMLElement>) {
         // Synthetic pointer: pasting still works.
       }
       const erase = drawTool === "eraser";
+      // Snapshot before the first paste / erase so a pinch
+      // starting mid-drag rolls this drag back whole
+      // (keim 2027-01-02: a pinch must not leave the first
+      // finger's stamp behind).
       stampPasteRef.current = {
         pointerId: e.pointerId, lastX: point.x, lastY: point.y, erase,
+        layerId: drawActiveLayerRef.current,
+        placements: JSON.parse(
+          JSON.stringify(stampData.stamp.placements),
+        ) as typeof stampData.stamp.placements,
+        rect: { ...stampData.stamp.rect },
+        affine: stampData.affine ? { ...stampData.affine } : null,
+        bbox: stampData.bbox ? { ...stampData.bbox } : null,
+        painted: stampData.painted,
+        selected: stampSelectedPlacementRef.current
+          ? { ...stampSelectedPlacementRef.current }
+          : null,
       };
       if (erase) eraseStampsAt(point);
       else pasteStampAt(point);

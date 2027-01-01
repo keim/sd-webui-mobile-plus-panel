@@ -359,9 +359,12 @@ export function usableStampPatterns(
 ): StampPatternRef[] {
   return spec.patterns.filter((p) => p.enabled !== false);
 }
+// Stamp size slider stops (keim 2027-01-02): step size
+// x4 from the former 5px / 10px stops — a uniform 20px
+// step, keeping the 60px default and 160px maximum (the
+// minimum rises 10 -> 20).
 export const STAMP_SIZE_STOPS = [
-  10, 15, 20, 25, 30, 35, 40, 45, 50,
-  60, 70, 80, 90, 100, 110, 120, 130, 140, 150, 160,
+  20, 40, 60, 80, 100, 120, 140, 160,
 ];
 export const DEFAULT_STAMP_SIZE = 60;
 export const DEFAULT_STAMP_OUTLINE_WIDTH = 4;
