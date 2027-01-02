@@ -454,6 +454,8 @@ function uploadView(u: Rec) {
   return {
     id: u.id, fileName: u.fileName, storedName: u.storedName,
     mimeType: u.mimeType, byteSize: u.byteSize,
+    width: u.width ?? null, height: u.height ?? null,
+    thumbUrl: fileUrl(u.displayKey || u.imageKey),
     imageUrl: fileUrl(u.imageKey),
     displayUrl: fileUrl(u.displayKey || u.imageKey),
     prompt: u.prompt ?? null,
@@ -984,8 +986,9 @@ const ACTIONS: Record<string, (args: Rec) => Promise<unknown>> = {
       prompt: isPng ? await extractPngPrompt(bytes) : null,
       createdAt: nowIso(),
     });
-    state.source = { kind: "upload", uploadId: id };
-    return { ok: true, error: null, source: editorSourceView(state.source) };
+    // Like the real backend: registering only; adopting the
+    // upload as a selection is the client's own choice.
+    return { ok: true, error: null, upload: uploadView(state.uploads.get(id)) };
   },
   listUploadImages: async (args) => {
     const limit = args.limit ?? 100;

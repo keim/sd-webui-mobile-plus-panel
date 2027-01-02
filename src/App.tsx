@@ -6,6 +6,7 @@ import {
   fetchSdLoras,
   fetchSdModels,
   fileToBase64,
+  fileToDisplayJpegBase64,
   fetchSdSamplerLists,
   refreshSdLists,
   IS_MOCK_BUILD,
@@ -653,49 +654,6 @@ function drawAspectPreview(
 }
 
 
-
-// Display JPEG for an upload-library record (max 1280px on the
-// long edge, the same scale as a generation job's display JPEG),
-// generated client-side at upload time and stored beside the
-// original in blob storage so the upload lists and the Editor's
-// side preview column can thumbnail from a small file. Returns
-// the JPEG bytes as base64, or null when the image cannot be
-// decoded / encoded here — the upload then simply stores no
-// display version and thumbnails from the original.
-async function fileToDisplayJpegBase64(file: File): Promise<string | null> {
-  try {
-    const url = URL.createObjectURL(file);
-    try {
-      const img = await new Promise<HTMLImageElement>((resolveImg, rejectImg) => {
-        const el = new Image();
-        el.onload = () => resolveImg(el);
-        el.onerror = () => rejectImg(new Error("image decode failed"));
-        el.src = url;
-      });
-      const longEdge = Math.max(img.naturalWidth, img.naturalHeight);
-      if (longEdge === 0) return null;
-      const scale = Math.min(1, 1280 / longEdge);
-      const w = Math.max(1, Math.round(img.naturalWidth * scale));
-      const h = Math.max(1, Math.round(img.naturalHeight * scale));
-      const canvas = document.createElement("canvas");
-      canvas.width = w;
-      canvas.height = h;
-      const cx = canvas.getContext("2d");
-      if (!cx) return null;
-      cx.drawImage(img, 0, 0, w, h);
-      const blob = await new Promise<Blob | null>((resolveBlob) =>
-        canvas.toBlob(resolveBlob, "image/jpeg", 0.85),
-      );
-      if (!blob) return null;
-      const buf = await blob.arrayBuffer();
-      return bytesToBase64(new Uint8Array(buf));
-    } finally {
-      URL.revokeObjectURL(url);
-    }
-  } catch {
-    return null;
-  }
-}
 
 export function App() {
   const queryClient = useQueryClient();

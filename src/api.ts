@@ -8,7 +8,7 @@
 // as the old client behaved. Types come straight from
 // `./types` — no codegen, no runtime schema.)
 
-import type { Actions } from "./types";
+import type { Actions, UploadImageView } from "./types";
 import {
   callAction,
   callActionWithUploadProgress,
@@ -176,4 +176,102 @@ export async function fileToBase64(
     dataBase64: bytesToBase64(bytes),
     mimeType: file.type || "application/octet-stream",
   };
+}
+
+// Display JPEG for an upload-library record (max 1280px),
+// generated client-side; null when it cannot be made.
+export async function fileToDisplayJpegBase64(
+  file: File | Blob,
+): Promise<string | null> {
+  try {
+    const url = URL.createObjectURL(file);
+    try {
+      const img = await new Promise<HTMLImageElement>((resolveImg, rejectImg) => {
+        const el = new Image();
+        el.onload = () => resolveImg(el);
+        el.onerror = () => rejectImg(new Error("image decode failed"));
+        el.src = url;
+      });
+      const longEdge = Math.max(img.naturalWidth, img.naturalHeight);
+      if (longEdge === 0) return null;
+      const scale = Math.min(1, 1280 / longEdge);
+      const w = Math.max(1, Math.round(img.naturalWidth * scale));
+      const h = Math.max(1, Math.round(img.naturalHeight * scale));
+      const canvas = document.createElement("canvas");
+      canvas.width = w;
+      canvas.height = h;
+      const cx = canvas.getContext("2d");
+      if (!cx) return null;
+      cx.drawImage(img, 0, 0, w, h);
+      const blob = await new Promise<Blob | null>((resolveBlob) =>
+        canvas.toBlob(resolveBlob, "image/jpeg", 0.85),
+      );
+      if (!blob) return null;
+      return bytesToBase64(new Uint8Array(await blob.arrayBuffer()));
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  } catch {
+    return null;
+  }
+}
+
+// Upload-library registration for every file entry point
+// (keim 2027-01-02): manga-pane and image-layer uploads go
+// through the upload list first, exactly like the Editor /
+// list uploads, and the placed layer then references that
+// record. PNG / JPEG keep their original bytes (infotext
+// included); any other decodable image is re-encoded to PNG
+// so the library's PNG/JPEG rule does not narrow what the
+// accept-less file browser can place. Throws with a
+// user-facing message on failure; nothing is placed then.
+export async function uploadFileToLibrary(
+  file: File,
+): Promise<UploadImageView> {
+  let blob: Blob = file;
+  let fileName = file.name || "画像";
+  if (file.type !== "image/png" && file.type !== "image/jpeg") {
+    const url = URL.createObjectURL(file);
+    try {
+      const img = await new Promise<HTMLImageElement>((resolveImg, rejectImg) => {
+        const el = new Image();
+        el.onload = () => resolveImg(el);
+        el.onerror = () => rejectImg(new Error("decode"));
+        el.src = url;
+      });
+      const canvas = document.createElement("canvas");
+      canvas.width = img.naturalWidth;
+      canvas.height = img.naturalHeight;
+      const cx = canvas.getContext("2d");
+      if (!cx || canvas.width === 0 || canvas.height === 0) {
+        throw new Error("decode");
+      }
+      cx.drawImage(img, 0, 0);
+      const png = await new Promise<Blob | null>((resolveBlob) =>
+        canvas.toBlob(resolveBlob, "image/png"),
+      );
+      if (!png) throw new Error("decode");
+      blob = png;
+      fileName = fileName.replace(/\.[^.]*$/, "") + ".png";
+    } catch {
+      throw new Error("対応形式は PNG / JPEG のみです。");
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  }
+  if (blob.size > 25 * 1024 * 1024) {
+    throw new Error("画像サイズは 25MB 以下にしてください。");
+  }
+  const { dataBase64, mimeType } = await fileToBase64(blob);
+  const displayDataBase64 = await fileToDisplayJpegBase64(blob);
+  const res = await api.uploadEditorImage({
+    dataBase64,
+    mimeType: blob.type || mimeType,
+    fileName,
+    ...(displayDataBase64 != null ? { displayDataBase64 } : {}),
+  });
+  if (!res.ok || !res.upload) {
+    throw new Error(res.error ?? "アップロードできませんでした。");
+  }
+  return res.upload;
 }

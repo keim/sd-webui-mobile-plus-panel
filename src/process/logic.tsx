@@ -8,6 +8,8 @@
 // so closures always see current values.
 
 import { type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { uploadFileToLibrary } from "../api";
 import {
   DEFAULT_BALLOON_OUTLINE_EFFECT,
   DEFAULT_OUTLINE_EFFECT,
@@ -259,6 +261,7 @@ export function useProcessLogic(deps: Record<string, any>) {
     templateValues,
     traceCropPath,
   } = deps;
+  const queryClient = useQueryClient();
   const blurAngle = useProcessStore((s) => s.blurAngle);
   const blurHIdx = useProcessStore((s) => s.blurHIdx);
   const blurLinked = useProcessStore((s) => s.blurLinked);
@@ -1270,17 +1273,39 @@ async function addImageDrawLayer(
 ) {
   const order = drawLayerOrderRef.current;
   if (order.length >= DRAW_LAYER_MAX) return;
-  const candidate = "candidate" in source ? source.candidate : null;
-  const url = candidate
-    ? candidate.imageUrl
-    : URL.createObjectURL((source as { file: File }).file);
+  // File placement goes through the upload list first
+  // (keim 2027-01-02): register the file as an upload
+  // record, then place it as that candidate. A failed
+  // upload places nothing and reports why.
+  let candidate = "candidate" in source ? source.candidate : null;
+  if (!candidate) {
+    try {
+      const upload = await uploadFileToLibrary(
+        (source as { file: File }).file,
+      );
+      void queryClient.invalidateQueries({ queryKey: ["uploadImages"] });
+      candidate = {
+        ref: { kind: "upload", id: upload.id },
+        imageUrl: upload.imageUrl ?? upload.displayUrl,
+        thumbUrl: upload.thumbUrl ?? upload.displayUrl,
+        name: upload.fileName ?? "画像",
+        width: upload.width,
+        height: upload.height,
+      };
+    } catch (e) {
+      showCropNotice(
+        e instanceof Error ? e.message : "アップロードできませんでした。",
+      );
+      return;
+    }
+  }
+  const url = candidate.imageUrl;
   if (!url) return;
   const img = new Image();
   img.src = url;
   try {
     await img.decode();
   } catch {
-    if (!candidate) URL.revokeObjectURL(url);
     return;
   }
   if (order.length >= DRAW_LAYER_MAX) return;
@@ -1290,7 +1315,6 @@ async function addImageDrawLayer(
   canvas.width = w;
   canvas.height = h;
   canvas.getContext("2d")?.drawImage(img, 0, 0);
-  if (!candidate) URL.revokeObjectURL(url);
   if (drawDrawingRef.current) cancelDrawStrokeForPinch();
   stashActiveDrawLayer();
   const id = drawLayerSeqRef.current++;

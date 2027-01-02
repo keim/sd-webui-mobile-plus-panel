@@ -73,7 +73,6 @@ import {
   moveLayerToPanel,
   coverAffine,
   createDocument,
-  createLocalImageLayer,
   createPanel,
   createServerImageLayer,
   duplicateLayer,
@@ -118,7 +117,7 @@ import {
   requestPersistentStorage,
   saveDocumentLocal,
 } from "./localStore";
-import { api } from "../api";
+import { api, uploadFileToLibrary } from "../api";
 import { savePageToArchive } from "./serverSync";
 import {
   balloonLayerBBox,
@@ -1501,19 +1500,31 @@ export function MangaPane(props: {
     ));
   };
 
+  // File placement goes through the upload list first
+  // (keim 2027-01-02): the file is registered as an upload
+  // record and the layer references it, exactly like picking
+  // it from the candidate grid. A failed upload places
+  // nothing and reports why.
   const placeImageFile = async (file: File) => {
     if (!page) return;
-    const url = URL.createObjectURL(file);
-    const img = await loadImage(url);
-    const naturalWidth = img?.naturalWidth || 768;
-    const naturalHeight = img?.naturalHeight || 768;
-    const assetId = `asset-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
-    await putAssetLocal(assetId, file).catch(() => {});
-    placeImageLayer(createLocalImageLayer(
-      assetId, naturalWidth, naturalHeight,
-      coverAffine(naturalWidth, naturalHeight, targetRect()),
-      undefined, file.name || "画像",
-    ));
+    let upload;
+    try {
+      upload = await uploadFileToLibrary(file);
+    } catch (e) {
+      setNoticeMessage(
+        e instanceof Error ? e.message : "アップロードできませんでした。",
+      );
+      return;
+    }
+    void queryClient.invalidateQueries({ queryKey: ["uploadImages"] });
+    await placeCandidateImage({
+      ref: { kind: "upload", id: upload.id },
+      imageUrl: upload.imageUrl ?? upload.displayUrl,
+      thumbUrl: upload.thumbUrl ?? upload.displayUrl,
+      name: upload.fileName ?? file.name ?? "画像",
+      width: upload.width,
+      height: upload.height,
+    });
   };
 
   // EDIT placement (keim 2026-12-27; mangaPlaced
