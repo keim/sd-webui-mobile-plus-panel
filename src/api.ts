@@ -12,8 +12,6 @@ import type { Actions } from "./types";
 import {
   callAction,
   callActionWithUploadProgress,
-  fetchJson,
-  postJson,
 } from "./backend";
 
 export { IS_MOCK_BUILD, MOCK_BADGE_LABEL } from "./backend";
@@ -73,15 +71,13 @@ export const api: Api = new Proxy(
   },
 ) as Api;
 
-// --- Direct sdapi reads (2026-11-27) ------------------------------
-// The workbench page is served by the WebUI itself, so the
-// read-only sdapi lists are fetched directly from the same
-// origin instead of through the backend: the model list for
-// the template pane's dropdown, and the sampler / scheduler
-// name lists for the Parameter pane's selects. The mapping
-// mirrors what the removed backend actions returned: name is
-// the canonical model_name, stem the bare file stem that saved
-// templates may still carry.
+// --- sdapi list reads via the backend (2027-01-02) ---------------
+// These used to be direct same-origin fetches (../sdapi/v1/...),
+// which only work inside the Forge extension. The standalone
+// app has no ../sdapi and its SD API may be a remote illu, so
+// the lists go through the backend actions in both modes (one
+// code path). name is the canonical model_name, stem the bare
+// file stem that saved templates may still carry.
 
 export interface SdModelEntry {
   name: string;
@@ -89,7 +85,9 @@ export interface SdModelEntry {
 }
 
 export async function fetchSdModels(): Promise<SdModelEntry[]> {
-  const entries = (await fetchJson("../sdapi/v1/sd-models")) as {
+  const res = await api.getSdList({ kind: "models" });
+  if (!res.ok) throw new Error(res.error ?? "sdapi unreachable");
+  const entries = res.entries as {
     model_name?: string;
     filename?: string;
   }[];
@@ -110,27 +108,27 @@ export async function fetchSdModels(): Promise<SdModelEntry[]> {
   return models;
 }
 
-async function fetchSdNames(path: string): Promise<string[]> {
-  const entries = (await fetchJson(path)) as { name?: string }[];
+async function fetchSdNames(
+  kind: "loras" | "samplers" | "schedulers",
+): Promise<string[]> {
+  const res = await api.getSdList({ kind });
+  if (!res.ok) throw new Error(res.error ?? "sdapi unreachable");
+  const entries = res.entries as { name?: string }[];
   return entries
     .map((e) => e.name)
     .filter((n): n is string => !!n);
 }
 
 export async function fetchSdLoras(): Promise<string[]> {
-  return fetchSdNames("../sdapi/v1/loras");
+  return fetchSdNames("loras");
 }
 
-// Ask the WebUI to rescan checkpoint / LoRA folders after a
+// Ask the SD API to rescan checkpoint / LoRA folders after a
 // model-tab download or deletion (keim 2026-12-18), so the
 // template model select and the snippet LoRA tab see the
-// change without a WebUI restart. Relative paths, like the
-// other sdapi reads, for subdirectory deployments.
+// change without a restart.
 export async function refreshSdLists(): Promise<void> {
-  await Promise.allSettled([
-    postJson("../sdapi/v1/refresh-checkpoints"),
-    postJson("../sdapi/v1/refresh-loras"),
-  ]);
+  await api.refreshSdLists({}).catch(() => {});
 }
 
 export async function fetchSdSamplerLists(): Promise<{
@@ -138,8 +136,8 @@ export async function fetchSdSamplerLists(): Promise<{
   schedulers: string[];
 }> {
   const [samplers, schedulers] = await Promise.all([
-    fetchSdNames("../sdapi/v1/samplers"),
-    fetchSdNames("../sdapi/v1/schedulers"),
+    fetchSdNames("samplers"),
+    fetchSdNames("schedulers"),
   ]);
   return { samplers, schedulers };
 }

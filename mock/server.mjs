@@ -701,10 +701,10 @@ async function indexFromArgs(args) {
 }
 
 // --- sdapi fixtures ----------------------------------------------------------
-// The panel fetches the read-only lists directly from the
-// WebUI's own API (2026-11-27), so the mock serves them in
-// sdapi's native shapes: plain names, one subfolder-prefixed
-// pair (canonical name vs bare stem), and a name with spaces.
+// The panel reads the lists through the backend getSdList
+// action (2027-01-02); the mock serves them in sdapi's native
+// shapes: plain names, one subfolder-prefixed pair (canonical
+// name vs bare stem), and a name with spaces.
 const SD_MODELS = [
   { title: "anime-base-1.safetensors", model_name: "anime-base-1", filename: "anime-base-1.safetensors" },
   { title: "big-checkpoint-29b.safetensors", model_name: "big-checkpoint-29b", filename: "big-checkpoint-29b.safetensors" },
@@ -826,8 +826,24 @@ const ACTIONS = {
     trashRetentionDays: state.trashRetentionDays ?? 30,
     promptHistoryCap: state.promptHistoryCap ?? 200,
     autoDeleted: state.autoDeleted ?? { downloaded: 0, trash: 0 },
+    capabilities: process.env.MOCK_STANDALONE === "1"
+      ? { mode: "standalone", sdapiReachable: false, ai: false, modelManagement: false, civitai: false }
+      : { mode: "mock", sdapiReachable: true, ai: true, modelManagement: true, civitai: true },
     };
   },
+  getSdList: async (args) => {
+    if (process.env.MOCK_STANDALONE === "1")
+      return { ok: false, error: "sdapi unreachable: mock standalone", entries: [] };
+    if (args.kind === "models") return { ok: true, entries: SD_MODELS };
+    if (args.kind === "loras")
+      return { ok: true, entries: [{ name: "comiclo-xl-pony" }, { name: "detail-tweaker" }] };
+    if (args.kind === "samplers")
+      return { ok: true, entries: SD_SAMPLERS.map((name) => ({ name, aliases: [], options: {} })) };
+    if (args.kind === "schedulers")
+      return { ok: true, entries: SD_SCHEDULERS.map((name) => ({ name, label: name, aliases: [] })) };
+    return { ok: false, error: `unknown sd list: ${args.kind}`, entries: [] };
+  },
+  refreshSdLists: async () => ({ ok: true }),
   getColorPalette: async () => ({
     colors: state.colorPalette ?? Array(8).fill(null),
   }),
@@ -1800,28 +1816,6 @@ const server = Bun.serve({
 
     if (path === "/") {
       return Response.redirect("/mobileplus/", 302);
-    }
-    if (
-      path === "/sdapi/v1/refresh-checkpoints" ||
-      path === "/sdapi/v1/refresh-loras"
-    ) {
-      return Response.json(null);
-    }
-    if (path === "/sdapi/v1/sd-models") {
-      return Response.json(SD_MODELS);
-    }
-    if (path === "/sdapi/v1/loras") {
-      return sendJson(res, [{ name: "comiclo-xl-pony" }, { name: "detail-tweaker" }]);
-    }
-    if (path === "/sdapi/v1/samplers") {
-      return Response.json(
-        SD_SAMPLERS.map((name) => ({ name, aliases: [], options: {} })),
-      );
-    }
-    if (path === "/sdapi/v1/schedulers") {
-      return Response.json(
-        SD_SCHEDULERS.map((name) => ({ name, label: name, aliases: [] })),
-      );
     }
     if (path.startsWith("/mobileplus/api/") && req.method === "POST") {
       const action = decodeURIComponent(

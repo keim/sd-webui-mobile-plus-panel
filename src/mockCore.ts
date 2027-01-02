@@ -806,7 +806,25 @@ const ACTIONS: Record<string, (args: Rec) => Promise<unknown>> = {
     trashRetentionDays: state.trashRetentionDays ?? 30,
     promptHistoryCap: state.promptHistoryCap ?? 200,
     autoDeleted: state.autoDeleted ?? { downloaded: 0, trash: 0 },
+    capabilities: {
+      mode: "mock",
+      sdapiReachable: true,
+      ai: true,
+      modelManagement: true,
+      civitai: true,
+    },
   }),
+  getSdList: async (args) => {
+    if (args.kind === "models") return { ok: true, entries: SD_MODELS };
+    if (args.kind === "loras")
+      return { ok: true, entries: [{ name: "comiclo-xl-pony" }, { name: "detail-tweaker" }] };
+    if (args.kind === "samplers")
+      return { ok: true, entries: SD_SAMPLERS.map((name) => ({ name, aliases: [], options: {} })) };
+    if (args.kind === "schedulers")
+      return { ok: true, entries: SD_SCHEDULERS.map((name) => ({ name, label: name, aliases: [] })) };
+    return { ok: false, error: `unknown sd list: ${args.kind}`, entries: [] };
+  },
+  refreshSdLists: async () => ({ ok: true }),
   getColorPalette: async () => ({
     colors: state.colorPalette ?? Array(8).fill(null),
   }),

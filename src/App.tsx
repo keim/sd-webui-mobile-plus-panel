@@ -3961,6 +3961,14 @@ export function App() {
     queryKey: ["workspaceState"],
     queryFn: () => api.getWorkspaceState({}),
   });
+  // Deployment capabilities (keim 2027-01-02): standalone mode
+  // greys out what it cannot do — generation while the SD API
+  // is unreachable, model management / Civitai / AI when the
+  // feature group is disabled. Absent capabilities (old
+  // backend) mean everything is available.
+  const capabilities = workspaceQuery.data?.capabilities;
+  const sdapiDown = capabilities != null && !capabilities.sdapiReachable;
+  const modelMgmtOff = capabilities != null && !capabilities.modelManagement;
 
   // The template pane's model dropdown is built from the live
   // checkpoint list, fetched directly from /sdapi/v1/sd-models
@@ -14234,11 +14242,12 @@ export function App() {
                 <button
                   type="button"
                   aria-label="生成して戻る"
+                  title={sdapiDown ? "SD APIに接続できません" : undefined}
                   onClick={() => {
                     void submit();
                     switchTab("editor");
                   }}
-                  disabled={createJob.isPending || prompt.trim() === ""}
+                  disabled={createJob.isPending || prompt.trim() === "" || sdapiDown}
                   className="flex shrink-0 items-center justify-center shadow-md disabled:opacity-50"
                   style={{
                     // txt2img: red circle; img2img/inpaint:
@@ -14268,7 +14277,7 @@ export function App() {
           </section>
         )}
 
-        {tab === "process" && <ProcessPane ctx={{ logic: processLogic, createEditedJob, editorCanSaveEdited: editorCanSaveEdited && !mangaEditActive, mangaEdit: mangaEditActive ? {} : null, archivedStampPatterns: archivedStampPatternsOf(mangaEditRef.current?.doc), editorSource, estimateDepth, imageNamePlate, inpaintPrompt, lamaInpaint, onProcessBackButton, discardProcessAndExit, openMangaPane, processZoom, removeBg, saveEditedFromProcessPane, archiveProcessPage, imageCandidates: mangaImageCandidates, sdInpaint, switchTab, prompt, setTextTarget }} />}
+        {tab === "process" && <ProcessPane ctx={{ logic: processLogic, createEditedJob, editorCanSaveEdited: editorCanSaveEdited && !mangaEditActive, mangaEdit: mangaEditActive ? {} : null, archivedStampPatterns: archivedStampPatternsOf(mangaEditRef.current?.doc), editorSource, estimateDepth, imageNamePlate, inpaintPrompt, lamaInpaint, onProcessBackButton, discardProcessAndExit, openMangaPane, processZoom, removeBg, saveEditedFromProcessPane, archiveProcessPage, imageCandidates: mangaImageCandidates, sdInpaint, switchTab, prompt, setTextTarget, capabilities }} />}
         {tab === "manga" && (
           <MangaPane
             onBack={closeMangaPaneToEditor}
@@ -14658,7 +14667,15 @@ export function App() {
                 setting — the reset button below does not touch
                 it. */}
             {paramTab === "model" && (
-            <div className="mb-2">
+            <div
+              className={`mb-2${modelMgmtOff ? " pointer-events-none opacity-50" : ""}`}
+              aria-disabled={modelMgmtOff || undefined}
+            >
+              {modelMgmtOff && (
+                <p className="mt-1 text-xs text-[var(--dim)]">
+                  この環境ではモデル管理・Civitaiは無効です
+                </p>
+              )}
               {modelTabMsg && (
                 <p className="mt-1 text-xs" role="status">{modelTabMsg}</p>
               )}
@@ -16888,8 +16905,9 @@ export function App() {
                 <button
                   type="button"
                   aria-label="生成"
+                  title={sdapiDown ? "SD APIに接続できません" : undefined}
                   onClick={submit}
-                  disabled={createJob.isPending || prompt.trim() === ""}
+                  disabled={createJob.isPending || prompt.trim() === "" || sdapiDown}
                   className="flex flex-col items-center justify-center gap-0 shadow-md disabled:opacity-50"
                   style={{
                     backgroundColor: img2imgChecked ? "#2563eb" : "var(--accent2)",

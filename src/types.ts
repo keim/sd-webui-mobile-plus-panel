@@ -294,6 +294,14 @@ export type FontView = {
   fontUrl: string;
 };
 
+export interface Capabilities {
+  mode: string;
+  sdapiReachable: boolean;
+  ai: boolean;
+  modelManagement: boolean;
+  civitai: boolean;
+}
+
 export interface Actions {
   getWordDictionary: {
     request: Record<string, never>;
@@ -329,7 +337,22 @@ export interface Actions {
       // reported once, cleared via ackAutoDeleted after the
       // confirmation popup.
       autoDeleted?: { downloaded: number; trash: number };
+      // Deployment capabilities (keim 2027-01-02): the same
+      // code runs as the Forge extension and as a standalone
+      // app; what differs is configuration. The client greys
+      // out generation when the SD API is unreachable and the
+      // AI / model-management / Civitai groups when disabled.
+      // Absent (old backend) means everything available.
+      capabilities?: Capabilities;
     };
+  };
+  getSdList: {
+    request: { kind: "models" | "loras" | "samplers" | "schedulers" };
+    response: { ok: boolean; error?: string; entries: unknown[] };
+  };
+  refreshSdLists: {
+    request: Record<string, never>;
+    response: { ok: boolean };
   };
   ackAutoDeleted: {
     request: Record<string, never>;

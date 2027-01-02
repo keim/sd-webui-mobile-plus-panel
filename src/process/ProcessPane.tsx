@@ -122,6 +122,13 @@ export type ProcessPaneCtx = {
   switchTab: any;
   prompt: string;
   setTextTarget: (target: "main" | "inpaint") => void;
+  // Deployment capabilities (keim 2027-01-02): grey out the
+  // AI capsule when neither the aux AI nor the SD API is
+  // available, and inpaint generation when the SD API is down.
+  capabilities?: {
+    sdapiReachable: boolean;
+    ai: boolean;
+  } | null;
 };
 
 export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
@@ -188,6 +195,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
     switchTab,
     prompt,
     setTextTarget,
+    capabilities,
   } = ctx;
   const {
     AUTO_SELECT_MODELS,
@@ -2807,6 +2815,8 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                           type="button"
                           aria-label="インペイント生成"
                           disabled={
+                            (capabilities != null &&
+                              !capabilities.sdapiReachable) ||
                             sdInpaint.isPending ||
                             !activePainted ||
                             !activeVisible ||
@@ -4268,6 +4278,18 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                   type="button"
                   aria-label="AI"
                   aria-pressed={inpaintOpen}
+                  disabled={
+                    capabilities != null &&
+                    !capabilities.ai &&
+                    !capabilities.sdapiReachable
+                  }
+                  title={
+                    capabilities != null &&
+                    !capabilities.ai &&
+                    !capabilities.sdapiReachable
+                      ? "この環境ではAI機能は無効です"
+                      : undefined
+                  }
                   onClick={() => selectProcessTool("inpaint")}
                   className="flex items-center justify-center rounded-full disabled:opacity-50"
                   style={{

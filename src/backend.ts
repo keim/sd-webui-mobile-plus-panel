@@ -1,8 +1,8 @@
 // Transport seam between the workbench UI and its backend.
 //
 // The standard build talks to the Forge extension backend over
-// fetch: actions are POSTs to `./api/<action>` and the sdapi
-// lists are GETs on the same origin. The temporary Pages
+// fetch: actions are POSTs to `./api/<action>` (the sdapi
+// lists go through backend actions too, 2027-01-02). The temporary Pages
 // preview build (build.mjs with MOCK_PAGES=1) swaps THIS module
 // for backend.mock.ts at bundle time, so the whole UI runs
 // against an in-browser mock and needs no server at all. Only
@@ -101,14 +101,3 @@ export function callActionWithUploadProgress(
   });
 }
 
-export async function fetchJson(path: string): Promise<unknown> {
-  const res = await fetch(path);
-  if (!res.ok) throw new Error(`${path}: HTTP ${res.status}`);
-  return res.json();
-}
-
-export async function postJson(path: string): Promise<unknown> {
-  const res = await fetch(path, { method: "POST" });
-  if (!res.ok) throw new Error(`${path}: HTTP ${res.status}`);
-  return res.json().catch(() => null);
-}
