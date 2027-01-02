@@ -494,6 +494,37 @@ function SourceLockBadge() {
   );
 }
 
+
+// Upload thumbnail badge (keim 2027-01-02): upload images
+// in the main pane thumbnail column (and the preview strip)
+// carry only an upload icon at the bottom-left.
+function UploadIconBadge() {
+  return (
+    <span
+      data-upload-badge="true"
+      aria-hidden="true"
+      className="absolute bottom-1 left-1 flex items-center justify-center border border-[var(--border)] bg-[var(--surface)] px-1 text-[var(--text)]"
+      style={{ minHeight: "1.25rem", minWidth: "1.25rem" }}
+    >
+      <svg
+        width="14"
+        height="14"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="2"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        aria-hidden="true"
+      >
+        <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+        <polyline points="17 8 12 3 7 8" />
+        <line x1="12" x2="12" y1="3" y2="15" />
+      </svg>
+    </span>
+  );
+}
+
 // Fetch an image URL (the workbench's own /files/ route) and
 // return its raw base64 — the client now carries the img2img init
 // image inside the payload it composes.
@@ -13638,7 +13669,7 @@ export function App() {
                 thumbnails interleaved by time (archive pages are
                 not mixed in), each square with cover fit; only
                 that preview column scrolls. Upload thumbnails
-                carry a small 「↑ UP」 chip in their corner so
+                carry a small upload-icon chip in their corner so
                 they can be told apart from outputs. Tapping a
                 preview of either kind sets that image as the
                 Editor's current image (the same editor_source
@@ -13751,27 +13782,7 @@ export function App() {
                             alt=""
                             className="block h-full w-full object-cover"
                           />
-                          <span
-                            aria-hidden="true"
-                            className="absolute bottom-1 left-1 flex items-center justify-center border border-[var(--border)] bg-[var(--surface)] px-1 text-[10px] font-semibold leading-tight text-[var(--text)]"
-                            style={{ minHeight: "1rem" }}
-                          >
-                            <svg
-                              width="10"
-                              height="10"
-                              viewBox="0 0 24 24"
-                              fill="none"
-                              stroke="currentColor"
-                              strokeWidth="2.5"
-                              strokeLinecap="round"
-                              strokeLinejoin="round"
-                              aria-hidden="true"
-                            >
-                              <path d="M12 19V5" />
-                              <path d="M5 12l7-7 7 7" />
-                            </svg>
-                            UP
-                          </span>
+                          <UploadIconBadge />
                         </button>
                       );
                     }
@@ -14644,27 +14655,7 @@ export function App() {
                           alt=""
                           className="block h-full w-full object-cover"
                         />
-                        <span
-                          aria-hidden="true"
-                          className="absolute bottom-1 left-1 flex items-center justify-center border border-[var(--border)] bg-[var(--surface)] px-1 text-[10px] font-semibold leading-tight text-[var(--text)]"
-                          style={{ minHeight: "1rem" }}
-                        >
-                          <svg
-                            width="10"
-                            height="10"
-                            viewBox="0 0 24 24"
-                            fill="none"
-                            stroke="currentColor"
-                            strokeWidth="2.5"
-                            strokeLinecap="round"
-                            strokeLinejoin="round"
-                            aria-hidden="true"
-                          >
-                            <path d="M12 19V5" />
-                            <path d="M5 12l7-7 7 7" />
-                          </svg>
-                          UP
-                        </span>
+                        <UploadIconBadge />
                       </button>
                     );
                   }
