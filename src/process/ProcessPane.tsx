@@ -541,6 +541,11 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
   const activeGradient = activeLayerEntry?.gradient ?? null;
   const activeImage = activeLayerEntry?.image ?? null;
   const activeStamp = activeLayerEntry?.stamp ?? null;
+  // While one stamp paste is selected, the size cells show
+  // that stamp's size (keim 2027-01-02); otherwise the
+  // layer's next-paste size.
+  const activeStampSize =
+    activeLayerEntry?.stampSelectedSize ?? activeStamp?.size ?? 0;
   const activePainted = activeLayerEntry?.painted ?? false;
   const activeOutline: LayerOutlineEffect = activeLayerEntry?.outline ?? {
     ...DEFAULT_OUTLINE_EFFECT,
@@ -2296,7 +2301,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                     <span className="text-[0.625rem] font-semibold leading-none">
                       {activeText
                         ? `文字サイズ ${activeLobeParams?.fontSize ?? activeText.params.fontSize}`
-                        : `太さ ${activeStamp ? activeStamp.size : drawBrush}`}
+                        : `太さ ${activeStamp ? activeStampSize : drawBrush}`}
                     </span>
                     <input
                       type="range"
@@ -2309,7 +2314,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                         activeText
                           ? fontSizeStopIndex(fontSizeStopsOf(activeText.variant), activeLobeParams?.fontSize ?? activeText.params.fontSize)
                           : activeStamp
-                            ? stampSizeStopIndex(STAMP_SIZE_STOPS, activeStamp.size)
+                            ? stampSizeStopIndex(STAMP_SIZE_STOPS, activeStampSize)
                             : Math.max(0, DRAW_BRUSH_SIZES.indexOf(drawBrush))
                       }
                       onChange={(e) => {
@@ -3749,11 +3754,11 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                   <div className="absolute z-30 border border-[var(--border)] bg-[var(--surface)] px-2 py-1" role="group" aria-label="スタンプサイズの調整" style={{ bottom: "11.25rem", left: 0, width: "calc(100% * 5 / 6)" }}>
                     <div className="grid gap-1">
                       <div className="grid items-center gap-1" style={{ gridTemplateColumns: "5.5rem 1fr" }}>
-                        <span className="text-xs font-semibold">サイズ {activeStamp.size}px</span>
+                        <span className="text-xs font-semibold">サイズ {activeStampSize}px</span>
                         <input
                           type="range" min={0} max={STAMP_SIZE_STOPS.length - 1} step={1}
                           aria-label="スタンプサイズ"
-                          value={stampSizeStopIndex(STAMP_SIZE_STOPS, activeStamp.size)}
+                          value={stampSizeStopIndex(STAMP_SIZE_STOPS, activeStampSize)}
                           onChange={(e) => updateActiveStampLayer({ size: STAMP_SIZE_STOPS[Number(e.target.value)] as number })}
                           className="w-full"
                           style={{ height: "1.25rem", minHeight: "1.25rem", padding: 0, margin: 0 }}
@@ -3962,7 +3967,7 @@ export function ProcessPane({ ctx }: { ctx: ProcessPaneCtx }) {
                         pressed: layerCellPopup === "stampColor",
                         swatch: activeStamp.color,
                       })}
-                      {layerCell("サイズ", `${activeStamp.size}px`, "スタンプのサイズ", () => toggleLayerCellPopup("stampSize"), {
+                      {layerCell("サイズ", `${activeStampSize}px`, "スタンプのサイズ", () => toggleLayerCellPopup("stampSize"), {
                         pressed: layerCellPopup === "stampSize",
                       })}
                       {layerCell("パターン", `${usableStampPatterns(activeStamp).length}種`, "スタンプのパターン", () => toggleLayerCellPopup("stampPattern"), {

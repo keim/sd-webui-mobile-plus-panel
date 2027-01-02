@@ -61,6 +61,7 @@ import {
   panelBBoxRect,
   panelLogicalSize,
   panelCapacityNeeded,
+  stampPlacementCanvasWidth,
 } from "./geometry";
 import { useProcessStore, type ToneValues } from "./process/store";
 import { ProcessPane } from "./process/ProcessPane";
@@ -5489,6 +5490,13 @@ export function App() {
         effect: drawLayerDataRef.current.get(id)?.effect ?? null,
         gradient: drawLayerDataRef.current.get(id)?.gradient ?? null,
         stamp: drawLayerDataRef.current.get(id)?.stamp ?? null,
+        stampSelectedSize: (() => {
+          const d = drawLayerDataRef.current.get(id);
+          const sel = stampSelectedPlacementRef.current;
+          if (!d?.stamp || sel?.layerId !== id) return null;
+          const w = stampPlacementCanvasWidth(d.stamp, sel.index, d.affine ?? null);
+          return w == null ? null : Math.round(w);
+        })(),
         image: drawLayerDataRef.current.get(id)?.image ?? null,
         mangaPlaced: drawLayerDataRef.current.get(id)?.mangaPlaced ?? false,
         outlineGeom: (() => {

@@ -359,14 +359,44 @@ export function usableStampPatterns(
 ): StampPatternRef[] {
   return spec.patterns.filter((p) => p.enabled !== false);
 }
-// Stamp size slider stops (keim 2027-01-02): step size
-// x4 from the former 5px / 10px stops — a uniform 20px
-// step, keeping the 60px default and 160px maximum (the
-// minimum rises 10 -> 20).
+// Stamp size slider stops (keim 2027-01-02): 14 stops,
+// fine at small sizes and coarse at large ones. The
+// default stays 60px.
 export const STAMP_SIZE_STOPS = [
-  20, 40, 60, 80, 100, 120, 140, 160,
+  30, 40, 60, 80, 100, 120, 160, 200, 250, 300, 350, 400,
+  500, 600,
 ];
 export const DEFAULT_STAMP_SIZE = 60;
+// Individual stamp scale drags move the size in 5px steps
+// (keim 2027-01-02), finer than the slider stops.
+export function quantizeStampDragSize(size: number): number {
+  return Math.max(5, Math.round(size / 5) * 5);
+}
+// A placement's width in canvas px (the size the operation
+// panel shows for a selected stamp, keim 2027-01-02): the
+// pattern width through the placement matrix and the layer
+// placement affine. Null when the placement is gone.
+export function stampPlacementCanvasWidth(
+  spec: DrawStampSpec,
+  index: number,
+  layerAffine: AffineMatrix | null,
+): number | null {
+  const pl = spec.placements[index];
+  if (!pl) return null;
+  const pat = stampPatternOf(spec, pl.patternId) ?? spec.patterns[0];
+  const pw = pat?.width ?? 256;
+  const affine = layerAffine ?? {
+    a: 1, b: 0, c: 0, d: 1, e: spec.rect.minX, f: spec.rect.minY,
+  };
+  const canvasM = affineCompose(
+    affine,
+    affineCompose(
+      { a: 1, b: 0, c: 0, d: 1, e: -spec.rect.minX, f: -spec.rect.minY },
+      pl.matrix,
+    ),
+  );
+  return Math.hypot(canvasM.a, canvasM.b) * pw;
+}
 export const DEFAULT_STAMP_OUTLINE_WIDTH = 4;
 // Bounding box of every placement (its pattern rect corners
 // through its matrix), in spec coordinates. Null when
@@ -821,6 +851,10 @@ export type CropDragState = {
   // affine hold that placement's matrix (canvas space)
   // instead of the layer placement.
   stampPlacementIndex?: number;
+  // Last quantized size shown on the operation panel during
+  // an individual stamp scale drag, so the panel syncs only
+  // when the 5px step changes (keim 2027-01-02).
+  stampDragSize?: number;
 };
 
 // --- Layer quad transforms (move-mode internal math) ---------

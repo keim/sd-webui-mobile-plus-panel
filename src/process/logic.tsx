@@ -68,6 +68,8 @@ import {
   STAMP_RANDOM,
   DEFAULT_STAMP_SIZE,
   DEFAULT_STAMP_OUTLINE_WIDTH,
+  quantizeStampDragSize,
+  stampPlacementCanvasWidth,
   type DrawStampSpec,
 } from "../geometry";
 import {
@@ -1465,7 +1467,12 @@ function updateActiveStampLayer(patch: Partial<DrawStampSpec>) {
     const pw = pat?.width ?? 256;
     const ph = pat?.height ?? 256;
     const m = pl.matrix;
-    const curW = Math.hypot(m.a, m.b) * pw;
+    // Compare in canvas px: the panel size is the selected
+    // stamp's canvas width (keim 2027-01-02), which differs
+    // from the spec-space width on a scaled layer.
+    const curW =
+      stampPlacementCanvasWidth(spec, sel.index, data.affine ?? null) ??
+      Math.hypot(m.a, m.b) * pw;
     if (curW > 0) {
       const f = patch.size / curW;
       const center = affineApply(m, pw / 2, ph / 2);
@@ -1580,6 +1587,8 @@ function pasteStampAt(point: { x: number; y: number }) {
   loadDrawLayerToCanvas(id);
   drawBBoxRef.current = data.bbox;
   renderDrawBBoxOverlay();
+  // The pasted stamp is the selection: panel size follows.
+  syncDrawLayerUI();
 }
 
 // Eraser on a stamp layer deletes the pastes it touches
@@ -1619,6 +1628,7 @@ function eraseStampsAt(point: { x: number; y: number }) {
   loadDrawLayerToCanvas(id);
   drawBBoxRef.current = data.bbox;
   renderDrawBBoxOverlay();
+  syncDrawLayerUI();
 }
 
 // Topmost paste index at a canvas point, or -1.
@@ -2480,7 +2490,7 @@ function cropDragQuad(
         }
       }
     }
-    return layerHandleDragQuad(
+    const quad = layerHandleDragQuad(
       q0,
       drag.kind,
       drag.start,
@@ -2489,10 +2499,12 @@ function cropDragQuad(
       // Image layers keep aspect on edge drags too
       // (keim 2026-12-26); plain text layers too, since
       // enlargement scales the font size uniformly
-      // (keim 2026-12-30).
+      // (keim 2026-12-30); an individual stamp paste too,
+      // since its size is one width (keim 2027-01-02).
       !!drawLayerDataRef.current.get(drawActiveLayerRef.current)?.image ||
         drawLayerDataRef.current.get(drawActiveLayerRef.current)
-          ?.text?.variant === "text",
+          ?.text?.variant === "text" ||
+        drag.stampPlacementIndex !== undefined,
       // Plain-text rotation detent (keim 2026-12-31):
       // 45-degree steps plus the other text layers'
       // angles in this panel.
@@ -2505,6 +2517,36 @@ function cropDragQuad(
             .map((d) => Math.atan2(d!.cutout!.affine.b, d!.cutout!.affine.a))
         : undefined,
     );
+    // Individual stamp scale drag (keim 2027-01-02): the
+    // size (top-edge length, canvas px) moves in 5px steps.
+    // Scale the quad about the drag's fixed anchor so the
+    // width lands exactly on a step.
+    if (drag.stampPlacementIndex !== undefined && drag.kind !== "rotate") {
+      const width = Math.hypot(quad[1].x - quad[0].x, quad[1].y - quad[0].y);
+      if (width > 0) {
+        const target = quantizeStampDragSize(width);
+        const f = target / width;
+        if (Math.abs(f - 1) > 1e-9) {
+          const mid = (a: {x:number;y:number}, b:{x:number;y:number}) => ({
+            x: (a.x + b.x) / 2, y: (a.y + b.y) / 2,
+          });
+          const anchor =
+            drag.kind === "nw" ? quad[2]
+            : drag.kind === "ne" ? quad[3]
+            : drag.kind === "se" ? quad[0]
+            : drag.kind === "sw" ? quad[1]
+            : drag.kind === "e" ? mid(quad[0], quad[3])
+            : drag.kind === "w" ? mid(quad[1], quad[2])
+            : drag.kind === "n" ? mid(quad[2], quad[3])
+            : mid(quad[0], quad[1]);
+          return quad.map((pt) => ({
+            x: anchor.x + (pt.x - anchor.x) * f,
+            y: anchor.y + (pt.y - anchor.y) * f,
+          })) as LayerQuad;
+        }
+      }
+    }
+    return quad;
   }
 
 function applyCropDrag(
@@ -2557,6 +2599,20 @@ function applyCropDrag(
             );
           }
           paintStampLayer(ctx, spec, layerAffine);
+          // Scale drag: the operation panel value follows
+          // the 5px-step size live (keim 2027-01-02), and
+          // the layer size adopts it so deselecting does
+          // not jump back.
+          if (drag.kind !== "move" && drag.kind !== "rotate") {
+            const size = quantizeStampDragSize(
+              Math.hypot(quad[1].x - quad[0].x, quad[1].y - quad[0].y),
+            );
+            if (drag.stampDragSize !== size) {
+              drag.stampDragSize = size;
+              spec.size = size;
+              syncDrawLayerUI();
+            }
+          }
         } else if (data.gradient) paintGradient(ctx, data.gradient, live);
         else if (data.effect) paintEffectLines(ctx, data.effect, live);
         else if (data.stamp) paintStampLayer(ctx, data.stamp, live);
@@ -3468,9 +3524,12 @@ function onCropPointerDown(e: ReactPointerEvent<HTMLElement>) {
             layerId: drawActiveLayerRef.current, index: hit,
           };
           renderDrawBBoxOverlay();
+          // Panel size becomes this stamp's size.
+          syncDrawLayerUI();
           if (stampArm("move", hit)) return;
         } else {
           stampSelectedPlacementRef.current = null;
+          syncDrawLayerUI();
         }
       }
       const bboxBefore = drawBBoxRef.current;

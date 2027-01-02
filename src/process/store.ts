@@ -43,6 +43,12 @@ export type DrawLayerRow = {
   image: DrawImageSpec | null;
   // Stamp spec (keim 2026-12-28); null = not stamp.
   stamp: DrawStampSpec | null;
+  // Canvas width of the individually selected stamp paste
+  // on this layer (keim 2027-01-02): while one stamp is
+  // selected, the operation panel shows / sets that stamp's
+  // size instead of the layer's next-paste size. Null when
+  // no paste of this layer is selected.
+  stampSelectedSize: number | null;
   // Manga-pane placed image (keim 2026-12-29): thumbnail
   // badge shows BG instead of IMG, kept after the layer
   // rasterizes to normal.
@@ -338,7 +344,7 @@ export const useProcessStore = create<ProcessState>()((set, get) => ({
   setMaskBlurPopupOpen: makeSetter<boolean>(set, get, "maskBlurPopupOpen"),
   drawPainted: false,
   setDrawPainted: makeSetter<boolean>(set, get, "drawPainted"),
-  drawLayers: [{ id: 1, thumb: null, visible: true, locked: false, blend: "source-over", alpha: 100, painted: false, outline: null, outlineGeom: null, text: null, effect: null, gradient: null, image: null, stamp: null, mangaPlaced: false }],
+  drawLayers: [{ id: 1, thumb: null, visible: true, locked: false, blend: "source-over", alpha: 100, painted: false, outline: null, outlineGeom: null, text: null, effect: null, gradient: null, image: null, stamp: null, stampSelectedSize: null, mangaPlaced: false }],
   setDrawLayers: makeSetter<DrawLayerRow[]>(set, get, "drawLayers"),
   activeDrawLayerId: 1,
   setActiveDrawLayerId: makeSetter<number>(set, get, "activeDrawLayerId"),

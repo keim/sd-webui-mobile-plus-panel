@@ -38,6 +38,8 @@ import {
   BALLOON_MOVE_HIT_PX,
   VERTEX_OUTWARD_HIT_PX,
   VERTEX_INWARD_HIT_PX,
+  STAMP_SIZE_STOPS,
+  quantizeStampDragSize,
 } from "./geometry";
 
 describe("quad basics", () => {
@@ -367,5 +369,20 @@ describe("guideline detent + font step (keim 2026-12-31)", () => {
     expect(steppedTextFontSize(60.9)).toBe(60);
     expect(steppedTextFontSize(5)).toBe(12);
     expect(steppedTextFontSize(300)).toBe(256);
+  });
+});
+
+describe("stamp size (keim 2027-01-02)", () => {
+  it("slider stops are the 14 specified values", () => {
+    expect(STAMP_SIZE_STOPS).toEqual([
+      30, 40, 60, 80, 100, 120, 160, 200, 250, 300, 350,
+      400, 500, 600,
+    ]);
+  });
+  it("drag size quantizes to 5px steps", () => {
+    expect(quantizeStampDragSize(62)).toBe(60);
+    expect(quantizeStampDragSize(63)).toBe(65);
+    expect(quantizeStampDragSize(1)).toBe(5);
+    expect(quantizeStampDragSize(600)).toBe(600);
   });
 });
