@@ -300,6 +300,12 @@ export interface Capabilities {
   ai: boolean;
   modelManagement: boolean;
   civitai: boolean;
+  // Standalone server control (keim 2027-01-02): true only
+  // in the supervised standalone app; the stop / restart /
+  // update buttons next to リロード appear only then.
+  serverControl?: boolean;
+  // Last supervisor outcome (update / restart), toasted once.
+  serverStatus?: { id: string; ok: boolean; message: string } | null;
 }
 
 export interface Actions {
@@ -353,6 +359,21 @@ export interface Actions {
   refreshSdLists: {
     request: Record<string, never>;
     response: { ok: boolean };
+  };
+  // Standalone stop / restart / update (keim 2027-01-02).
+  // Running generation jobs answer needsConfirm first; the
+  // client warns and resends with confirmed: true.
+  controlServer: {
+    request: {
+      command: "stop" | "restart" | "update";
+      confirmed?: boolean;
+    };
+    response: {
+      ok: boolean;
+      needsConfirm?: boolean;
+      runningJobs?: number;
+      error?: string | null;
+    };
   };
   ackAutoDeleted: {
     request: Record<string, never>;

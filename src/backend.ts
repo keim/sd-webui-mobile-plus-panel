@@ -35,7 +35,14 @@ export async function callAction(
   try {
     res = await fetch(`./api/${action}`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        // CSRF guard for server control: a cross-site simple
+        // POST cannot set this header (keim 2027-01-02).
+        ...(action === "controlServer"
+          ? { "X-Mobile-Plus-Control": "1" }
+          : {}),
+      },
       body: JSON.stringify(args ?? {}),
       signal: controller?.signal,
     });

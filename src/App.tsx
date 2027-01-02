@@ -4054,6 +4054,26 @@ export function App() {
     trash: number;
   } | null>(null);
   const autoDeletedShownRef = useRef(false);
+  // Standalone server control (keim 2027-01-02): the サーバー
+  // button next to リロード (standalone only) opens stop /
+  // restart / update. Running jobs warn first (needsConfirm),
+  // then proceed on OK. Restart / update poll the API until
+  // it answers again, then reload; stop is complete (restart
+  // from Termux). The supervisor outcome toasts once.
+  const [serverControlOpen, setServerControlOpen] = useState(false);
+  const [serverConfirm, setServerConfirm] = useState<{
+    command: "stop" | "restart" | "update";
+    runningJobs: number;
+  } | null>(null);
+  const [serverOverlay, setServerOverlay] = useState<{
+    text: string;
+    closable: boolean;
+  } | null>(null);
+  const [serverStatusToast, setServerStatusToast] = useState<{
+    id: string;
+    ok: boolean;
+    message: string;
+  } | null>(null);
   const initPendingRef = useRef(false);
   // Saved settings could not be loaded (request failed, or the
   // stored value cannot be parsed): saving stays disabled so a
@@ -4355,6 +4375,106 @@ export function App() {
       promptTimerRef.current = null;
     }
     doSavePrompt(promptJsonRef.current);
+  }
+
+  // Supervisor outcome toast (update / restart result written
+  // by standalone.py, read back via capabilities): show each
+  // status id once per browser.
+  const serverStatus = workspaceQuery.data?.capabilities?.serverStatus;
+  useEffect(() => {
+    if (!serverStatus?.id || !serverStatus.message) return;
+    const seenKey = "mobile-plus-server-status-seen";
+    if (window.localStorage.getItem(seenKey) === serverStatus.id)
+      return;
+    window.localStorage.setItem(seenKey, serverStatus.id);
+    setServerStatusToast(serverStatus);
+  }, [serverStatus?.id, serverStatus?.message, serverStatus?.ok]);
+
+  async function pollServerRestart() {
+    const probe = async () => {
+      try {
+        const res = await fetch("./api/getWorkspaceState", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: "{}",
+          cache: "no-store",
+        });
+        return res.ok;
+      } catch {
+        return false;
+      }
+    };
+    // Wait for the old server to actually go down first, so a
+    // still-answering old process is not mistaken for the new
+    // one; then wait for it to come back and reload.
+    const downDeadline = Date.now() + 20_000;
+    while (Date.now() < downDeadline) {
+      if (!(await probe())) break;
+      await new Promise((r) => window.setTimeout(r, 500));
+    }
+    const upDeadline = Date.now() + 180_000;
+    while (Date.now() < upDeadline) {
+      if (await probe()) {
+        window.location.reload();
+        return;
+      }
+      await new Promise((r) => window.setTimeout(r, 1000));
+    }
+    setServerOverlay({
+      text: "サーバーの復帰を確認できませんでした。Termux の状態を確認してください。",
+      closable: true,
+    });
+  }
+
+  async function runServerCommand(
+    command: "stop" | "restart" | "update",
+    confirmed: boolean,
+  ) {
+    flushSettingsSave();
+    flushPromptSave();
+    // Let the flushed saves leave before the server goes down.
+    await new Promise((r) => window.setTimeout(r, 350));
+    let res;
+    try {
+      res = await api.controlServer({ command, confirmed });
+    } catch (e) {
+      setServerOverlay({
+        text: `サーバー制御に失敗しました: ${e instanceof Error ? e.message : String(e)}`,
+        closable: true,
+      });
+      return;
+    }
+    if (res.needsConfirm) {
+      setServerConfirm({
+        command,
+        runningJobs: res.runningJobs ?? 0,
+      });
+      return;
+    }
+    if (!res.ok) {
+      setServerOverlay({
+        text: res.error ?? "サーバー制御に失敗しました。",
+        closable: true,
+      });
+      return;
+    }
+    setServerControlOpen(false);
+    setServerConfirm(null);
+    if (command === "stop") {
+      setServerOverlay({
+        text: "サーバーを停止しました。再起動は Termux で python standalone.py を実行してください。",
+        closable: false,
+      });
+      return;
+    }
+    setServerOverlay({
+      text:
+        command === "update"
+          ? "更新して再起動しています…"
+          : "再起動しています…",
+      closable: false,
+    });
+    void pollServerRestart();
   }
 
   // One-time restore at startup. A load failure (the request
@@ -15305,6 +15425,18 @@ export function App() {
               }}
             >
 {backToEditorButton}
+          <div className="flex shrink-0 items-center gap-2">
+          {capabilities?.serverControl && (
+            <button
+              type="button"
+              aria-label="サーバー制御"
+              onClick={() => setServerControlOpen(true)}
+              className="flex shrink-0 items-center gap-1.5 border border-[var(--border)] bg-[var(--surface)] px-3 text-sm text-[var(--text)]"
+              style={{ borderRadius: "var(--radius)", minHeight: "2.25rem" }}
+            >
+              サーバー
+            </button>
+          )}
           <button
             type="button"
             aria-label="ページをリロード"
@@ -15334,6 +15466,7 @@ export function App() {
             </svg>
             リロード
           </button>
+          </div>
             </div>
             {apiKeyPopupOpen && (
               <div
@@ -17292,6 +17425,157 @@ export function App() {
             className="shrink-0 border border-[var(--border)] bg-[var(--surface-alt)] px-3 py-1.5 text-xs font-medium rounded-[var(--radius)]"
           >
             再読み込み
+          </button>
+        </div>
+      )}
+
+      {/* --- standalone server control (keim 2027-01-02) --- */}
+      {serverControlOpen && !serverConfirm && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4"
+          style={{ backgroundColor: "rgba(38,24,58,0.55)" }}
+          role="dialog"
+          aria-modal="true"
+          aria-label="サーバー制御"
+          onClick={() => setServerControlOpen(false)}
+        >
+          <div
+            className="w-full max-w-sm border border-[var(--border)] bg-[var(--surface)] p-5 rounded-[var(--radius)]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <p className="text-sm leading-relaxed text-[var(--text)]">
+              standalone サーバーの操作
+            </p>
+            <div className="mt-4 flex flex-col gap-2">
+              <button
+                type="button"
+                aria-label="更新して再起動"
+                onClick={() => void runServerCommand("update", false)}
+                className="border border-[var(--border)] bg-[var(--surface-alt)] px-4 py-2.5 text-sm font-medium rounded-[var(--radius)]"
+              >
+                更新して再起動
+              </button>
+              <button
+                type="button"
+                aria-label="サーバーを再起動"
+                onClick={() => void runServerCommand("restart", false)}
+                className="border border-[var(--border)] bg-[var(--surface-alt)] px-4 py-2.5 text-sm font-medium rounded-[var(--radius)]"
+              >
+                再起動
+              </button>
+              <button
+                type="button"
+                aria-label="サーバーを停止"
+                onClick={() => void runServerCommand("stop", false)}
+                className="border border-[var(--border)] bg-[var(--surface-alt)] px-4 py-2.5 text-sm font-medium rounded-[var(--radius)]"
+              >
+                停止
+              </button>
+              <button
+                type="button"
+                aria-label="サーバー制御をキャンセル"
+                onClick={() => setServerControlOpen(false)}
+                className="px-4 py-2.5 text-sm text-[var(--dim)]"
+              >
+                キャンセル
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {serverConfirm && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4"
+          style={{ backgroundColor: "rgba(38,24,58,0.55)" }}
+          role="dialog"
+          aria-modal="true"
+          aria-label="生成中ジョブの確認"
+        >
+          <div className="w-full max-w-sm border border-[var(--border)] bg-[var(--surface)] p-5 rounded-[var(--radius)]">
+            <p className="text-sm leading-relaxed text-[var(--text)]">
+              生成中のジョブが{serverConfirm.runningJobs}件あります。
+              サーバーを
+              {serverConfirm.command === "stop"
+                ? "停止"
+                : serverConfirm.command === "update"
+                  ? "更新して再起動"
+                  : "再起動"}
+              すると結果を取りこぼします。続行しますか？
+            </p>
+            <div className="mt-4 flex gap-2">
+              <button
+                type="button"
+                aria-label="生成中でも続行"
+                onClick={() =>
+                  void runServerCommand(serverConfirm.command, true)
+                }
+                className="flex-1 px-4 py-2.5 text-sm font-semibold rounded-[var(--radius)]"
+                style={{ backgroundColor: "var(--accent)", color: "var(--accent-text)" }}
+              >
+                続行
+              </button>
+              <button
+                type="button"
+                aria-label="サーバー制御を中止"
+                onClick={() => {
+                  setServerConfirm(null);
+                  setServerControlOpen(false);
+                }}
+                className="flex-1 border border-[var(--border)] bg-[var(--surface-alt)] px-4 py-2.5 text-sm font-medium rounded-[var(--radius)]"
+              >
+                中止
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {serverOverlay && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4"
+          style={{ backgroundColor: "rgba(38,24,58,0.55)" }}
+          role="alertdialog"
+          aria-modal="true"
+          aria-label="サーバー状態"
+        >
+          <div className="w-full max-w-sm border border-[var(--border)] bg-[var(--surface)] p-5 rounded-[var(--radius)]">
+            <p className="text-sm leading-relaxed text-[var(--text)]">
+              {serverOverlay.text}
+            </p>
+            {serverOverlay.closable && (
+              <div className="mt-4 flex gap-2">
+                <button
+                  type="button"
+                  aria-label="サーバー状態を閉じる"
+                  onClick={() => setServerOverlay(null)}
+                  className="flex-1 px-4 py-2.5 text-sm font-semibold rounded-[var(--radius)]"
+                  style={{ backgroundColor: "var(--accent)", color: "var(--accent-text)" }}
+                >
+                  閉じる
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+      {serverStatusToast && (
+        <div
+          className="fixed inset-x-0 bottom-0 z-50 flex items-center justify-between gap-2 border-t border-[var(--border)] bg-[var(--surface)] px-3 py-2"
+          style={{
+            paddingBottom: "calc(0.5rem + env(safe-area-inset-bottom))",
+          }}
+          role="status"
+          aria-label="サーバー更新結果"
+        >
+          <span className="text-xs leading-snug text-[var(--text)]">
+            {serverStatusToast.message}
+          </span>
+          <button
+            type="button"
+            aria-label="サーバー更新結果を閉じる"
+            onClick={() => setServerStatusToast(null)}
+            className="shrink-0 border border-[var(--border)] bg-[var(--surface-alt)] px-3 py-1.5 text-xs font-medium rounded-[var(--radius)]"
+          >
+            閉じる
           </button>
         </div>
       )}

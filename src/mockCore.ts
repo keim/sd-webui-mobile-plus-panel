@@ -812,6 +812,8 @@ const ACTIONS: Record<string, (args: Rec) => Promise<unknown>> = {
       ai: true,
       modelManagement: true,
       civitai: true,
+      serverControl: false,
+      serverStatus: null,
     },
   }),
   getSdList: async (args) => {
@@ -825,6 +827,7 @@ const ACTIONS: Record<string, (args: Rec) => Promise<unknown>> = {
     return { ok: false, error: `unknown sd list: ${args.kind}`, entries: [] };
   },
   refreshSdLists: async () => ({ ok: true }),
+  controlServer: async () => ({ ok: false, error: "standalone only" }),
   getColorPalette: async () => ({
     colors: state.colorPalette ?? Array(8).fill(null),
   }),

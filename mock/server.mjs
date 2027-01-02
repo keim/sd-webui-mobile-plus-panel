@@ -827,8 +827,8 @@ const ACTIONS = {
     promptHistoryCap: state.promptHistoryCap ?? 200,
     autoDeleted: state.autoDeleted ?? { downloaded: 0, trash: 0 },
     capabilities: process.env.MOCK_STANDALONE === "1"
-      ? { mode: "standalone", sdapiReachable: false, ai: false, modelManagement: false, civitai: false }
-      : { mode: "mock", sdapiReachable: true, ai: true, modelManagement: true, civitai: true },
+      ? { mode: "standalone", sdapiReachable: false, ai: false, modelManagement: false, civitai: false, serverControl: true, serverStatus: { id: "mock-update-1", ok: true, message: "更新しました（mock）" } }
+      : { mode: "mock", sdapiReachable: true, ai: true, modelManagement: true, civitai: true, serverControl: false, serverStatus: null },
     };
   },
   getSdList: async (args) => {
@@ -844,6 +844,13 @@ const ACTIONS = {
     return { ok: false, error: `unknown sd list: ${args.kind}`, entries: [] };
   },
   refreshSdLists: async () => ({ ok: true }),
+  controlServer: async (args) => {
+    if (process.env.MOCK_STANDALONE !== "1")
+      return { ok: false, error: "standalone only" };
+    if (!args.confirmed)
+      return { ok: false, needsConfirm: true, runningJobs: 1, error: null };
+    return { ok: true, needsConfirm: false, runningJobs: 1, error: null };
+  },
   getColorPalette: async () => ({
     colors: state.colorPalette ?? Array(8).fill(null),
   }),
