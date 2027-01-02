@@ -66,8 +66,6 @@ import {
   stampPatternOf,
   usableStampPatterns,
   STAMP_RANDOM,
-  DEFAULT_STAMP_SIZE,
-  DEFAULT_STAMP_OUTLINE_WIDTH,
   quantizeStampDragSize,
   stampPlacementCanvasWidth,
   type DrawStampSpec,
@@ -114,7 +112,9 @@ import {
   balloonAdjustSettings,
   initialBalloonLettering,
   initialTextLettering,
+  lastStampSettings,
   recordLastBalloonSettings,
+  recordLastStampSettings,
   recordLastTextSettings,
 } from "../manga/model";
 import type { DrawEffectSpec, DrawGradientSpec, DrawTextSpec, TextLayerVariant } from "../geometry";
@@ -470,6 +470,15 @@ function selectProcessTool(tool: ProcessTool) {
     setBlendPopupOpen(false);
     setAlphaPopupOpen(false);
     setNewLayerPopupOpen(false);
+  }
+
+// New stamp / fill / effect layers always move to the
+// layer-edit function (keim 2027-01-02); normal, text,
+// balloon and image layers stay in the current function.
+// selectProcessTool toggles, so only call it when the
+// layer tool is closed.
+function enterLayerToolForNewLayer() {
+    if (!layerOpen) selectProcessTool("layer");
   }
 
 const drawPenType =
@@ -1150,6 +1159,7 @@ function addEffectDrawLayer() {
   setDrawPainted(anyDrawLayerPainted());
   syncDrawLayerUI();
   rebuildDrawComposites();
+  enterLayerToolForNewLayer();
 }
 
 function updateActiveEffectLayer(patch: Partial<DrawEffectSpec>) {
@@ -1243,6 +1253,7 @@ function addGradientDrawLayer() {
   setDrawPainted(anyDrawLayerPainted());
   syncDrawLayerUI();
   rebuildDrawComposites();
+  enterLayerToolForNewLayer();
 }
 
 // Image layer (keim 2026-12-25, own kind 2026-12-26): a
@@ -1399,7 +1410,9 @@ function syncStampRect(id: number) {
 // New stamp layer (keim 2027-01-01): zero stamps are
 // selected at creation — the usable set starts empty and
 // the draw type is ランダム; the user checks stamps in
-// the pattern list before pasting.
+// the pattern list before pasting. Every other stamp
+// setting starts from the last-used values shared
+// app-wide (keim 2027-01-02).
 async function addStampDrawLayer() {
   const order = drawLayerOrderRef.current;
   if (order.length >= DRAW_LAYER_MAX) return;
@@ -1412,13 +1425,14 @@ async function addStampDrawLayer() {
     ? panelMaskBBox(panelMask, drawNatural, panelOriginRef.current)
     : null;
   const rect = bb ?? { minX: 0, minY: 0, maxX: 800, maxY: 800 };
+  const last = lastStampSettings(drawColor);
   const spec: DrawStampSpec = {
     patterns: [],
     activePatternId: STAMP_RANDOM,
-    color: drawColor,
-    outlineColor: "#ffffff",
-    size: DEFAULT_STAMP_SIZE,
-    outlineWidth: DEFAULT_STAMP_OUTLINE_WIDTH,
+    color: last.color,
+    outlineColor: last.outlineColor,
+    size: last.size,
+    outlineWidth: last.outlineWidth,
     rect,
     placements: [],
   };
@@ -1446,13 +1460,33 @@ async function addStampDrawLayer() {
   setDrawPainted(anyDrawLayerPainted());
   syncDrawLayerUI();
   rebuildDrawComposites();
+  enterLayerToolForNewLayer();
 }
 
 function updateActiveStampLayer(patch: Partial<DrawStampSpec>) {
   const id = drawActiveLayerRef.current;
   const data = drawLayerDataRef.current.get(id);
   if (!data?.stamp || data.locked) return;
-  const spec: DrawStampSpec = { ...data.stamp, ...patch };
+  const prev = data.stamp;
+  const spec: DrawStampSpec = { ...prev, ...patch };
+  // Shared stamp settings (keim 2027-01-02): a color /
+  // outline color / size / outline width change records
+  // the whole set as the previous values for the next
+  // new stamp layer. Pattern checks and type selection
+  // (the stamp kind) never record.
+  if (
+    prev.color !== spec.color ||
+    prev.outlineColor !== spec.outlineColor ||
+    prev.size !== spec.size ||
+    prev.outlineWidth !== spec.outlineWidth
+  ) {
+    recordLastStampSettings({
+      color: spec.color,
+      outlineColor: spec.outlineColor,
+      size: spec.size,
+      outlineWidth: spec.outlineWidth,
+    });
+  }
   // A size change also rescales the individually selected
   // paste about its center (keim 2026-12-28 judgment);
   // other pastes keep their matrices.
@@ -2610,6 +2644,14 @@ function applyCropDrag(
             if (drag.stampDragSize !== size) {
               drag.stampDragSize = size;
               spec.size = size;
+              // The drag size is a shared setting too
+              // (keim 2027-01-02).
+              recordLastStampSettings({
+                color: spec.color,
+                outlineColor: spec.outlineColor,
+                size: spec.size,
+                outlineWidth: spec.outlineWidth,
+              });
               syncDrawLayerUI();
             }
           }

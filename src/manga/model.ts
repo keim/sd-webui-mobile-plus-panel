@@ -40,6 +40,8 @@ import {
   clampLineHeight,
   defaultBalloonShapeValue,
   defaultBalloonWidthWobble,
+  DEFAULT_STAMP_OUTLINE_WIDTH,
+  DEFAULT_STAMP_SIZE,
   DRAW_LAYER_MAX,
   newBalloonSeed,
   textAnchorFromRect,
@@ -1094,6 +1096,61 @@ export function recordLastTextSettings(settings: LastTextSettings): void {
   const store = loadLastTextSettings();
   store.text = { ...settings, outline: { ...settings.outline } };
   saveLastTextSettings(store);
+}
+// Last-used stamp settings (keim 2027-01-02): every
+// stamp operation-panel setting except the stamp kind
+// (patterns / active type) is shared app-wide and a new
+// stamp layer starts from the previous values. The kind
+// always starts with zero stamps selected and the draw
+// type on ランダム. Stored in localStorage beside the
+// lettering settings; recorded only when a setting
+// actually changes, so merely selecting or pasting with
+// an old layer never overwrites them.
+export type LastStampSettings = {
+  color: string;
+  outlineColor: string;
+  size: number;
+  outlineWidth: number;
+};
+const LAST_STAMP_SETTINGS_KEY = "mobile-plus-stamp-last-settings";
+export function lastStampSettings(
+  defaultColor = "#000000",
+): LastStampSettings {
+  let saved: Partial<LastStampSettings> | undefined;
+  try {
+    if (typeof window !== "undefined") {
+      const raw = window.localStorage.getItem(LAST_STAMP_SETTINGS_KEY);
+      if (raw) saved = JSON.parse(raw) as Partial<LastStampSettings>;
+    }
+  } catch {
+    saved = undefined;
+  }
+  const num = (v: unknown, fallback: number, min = 0) =>
+    typeof v === "number" && Number.isFinite(v) && v >= min
+      ? v
+      : fallback;
+  return {
+    color: typeof saved?.color === "string" ? saved.color : defaultColor,
+    outlineColor:
+      typeof saved?.outlineColor === "string"
+        ? saved.outlineColor
+        : "#ffffff",
+    size: num(saved?.size, DEFAULT_STAMP_SIZE, 1),
+    outlineWidth: num(saved?.outlineWidth, DEFAULT_STAMP_OUTLINE_WIDTH),
+  };
+}
+export function recordLastStampSettings(
+  settings: LastStampSettings,
+): void {
+  try {
+    if (typeof window === "undefined") return;
+    window.localStorage.setItem(
+      LAST_STAMP_SETTINGS_KEY,
+      JSON.stringify(settings),
+    );
+  } catch {
+    // Storage unavailable: settings simply do not persist.
+  }
 }
 // Per-shape balloon adjustment memory (keim 2026-12-30):
 // each balloon shape's 形状値 / 太さゆれ setting is

@@ -13,7 +13,9 @@ import {
   recordBalloonAdjustSettings,
   initialBalloonLettering,
   initialTextLettering,
+  lastStampSettings,
   recordLastBalloonSettings,
+  recordLastStampSettings,
   recordLastTextSettings,
   duplicateLayer,
   coverAffine,
@@ -1771,6 +1773,37 @@ describe("last-used lettering settings (keim 2026-12-29)", () => {
       expect(text.outline).toMatchObject({ width: 0, enabled: false });
       // Balloon previous value is untouched by the text one.
       expect(initialBalloonLettering(rect, "").params.fontSize).toBe(44);
+    } finally {
+      if (prevWindow === undefined) delete g.window;
+      else g.window = prevWindow;
+    }
+  });
+});
+
+describe("last-used stamp settings (keim 2027-01-02)", () => {
+  it("defaults, then carry over via localStorage; outline width 0 kept", () => {
+    const store = new Map<string, string>();
+    const g = globalThis as Record<string, unknown>;
+    const prevWindow = g.window;
+    g.window = {
+      localStorage: {
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => store.set(k, v),
+      },
+    };
+    try {
+      expect(lastStampSettings("#123456")).toEqual({
+        color: "#123456", outlineColor: "#ffffff",
+        size: 60, outlineWidth: 4,
+      });
+      recordLastStampSettings({
+        color: "#aabbcc", outlineColor: "#ddeeff",
+        size: 115, outlineWidth: 0,
+      });
+      expect(lastStampSettings("#123456")).toEqual({
+        color: "#aabbcc", outlineColor: "#ddeeff",
+        size: 115, outlineWidth: 0,
+      });
     } finally {
       if (prevWindow === undefined) delete g.window;
       else g.window = prevWindow;
